@@ -6,7 +6,8 @@ The experts can also be in a CPU buffer that is not host memory, for example a b
 
 | Argument | |
 |---|---|
-| `--moe-cache-mib N` | cache size in MiB, split among the GPUs like the layers (default: 0, disabled) |
+| `--moe-cache-mib N` | cache size in MiB, split among the GPUs by `--moe-cache-split`, `--tensor-split`, or free memory (default: 0, disabled) |
+| `--moe-cache-split N0,N1,...` | proportion of the cache allocated on each GPU, independent of `--tensor-split` (default: follow `--tensor-split` or free memory) |
 | `--moe-cache-cpu-share F` | share of the cache misses computed on the CPU from the host experts instead of uploaded, once the cache is full (default: 0) |
 
 With the CUDA backend and host experts that are loaded into pinned memory (`-lm none`, `-lm mlock`, `-lm dio`), batches of up to 8 tokens look up the cache and copy the missing experts on the device, within the graph, without a round trip to the host per layer. With a CPU share, the device picks the misses left to the CPU and passes them to the host from within the graph; the CPU computes them while the device computes the other experts. This needs all the cached layers on one device and threads (`-t`, `-tb`) that leave at least 2 CPUs free. When other programs use all the CPUs it is much slower than the lookup on the host. This is not used with mmap'd experts, also when they are pinned in place; `LLAMA_MOE_CACHE_IN_GRAPH=0` turns it off.
