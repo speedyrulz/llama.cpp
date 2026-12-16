@@ -1456,7 +1456,8 @@ void common_moe_cache_fit(common_params & params) {
     };
 
     // the devices without host experts get no part of the cache, find them with a first cache
-    if (m.devs.size() > 1) {
+    // a size that is given is not checked later, so check here that it can hold a cache
+    if (m.devs.size() > 1 || size_user > 0) {
         const int64_t size = split_auto ? set_split(rooms(m)) : room(m);
         params.moe_cache_size = size_user > 0 ? size_user : (size_t) std::max<int64_t>(size, 0);
         measurement mc;
@@ -1467,6 +1468,11 @@ void common_moe_cache_fit(common_params & params) {
             }
         }
         params.moe_cache_size = size_user;
+        if (size_user > 0 && std::count(caches.begin(), caches.end(), true) == 0) {
+            restore();
+            LOG_WRN("%s: no MoE cache can be set up with the given arguments, nothing is changed\n", __func__);
+            return;
+        }
     }
     const size_t n_caching = caches.empty() ? m.devs.size() : std::count(caches.begin(), caches.end(), true);
 
@@ -1638,7 +1644,7 @@ void common_moe_cache_fit(common_params & params) {
         // size_first is 8 MiB under the room: the state of the cache on the device is not part of its size
         int64_t size = split_auto ? size_room : size_first;
         bool    ok   = false;
-        bool    used_cache = true;
+        bool    used_cache = n_caching > 0;
         for (int i = 0; i < 4 && size > 0 && !ok; i++) {
             params.moe_cache_size = (size_t) size;
             measurement mc;
