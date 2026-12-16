@@ -643,8 +643,7 @@ llama_context::llama_context(
         }
 
         if (cparams.moe_cache_size > 0) {
-            // a memory estimate counts the cache also if it starts released, so that it fits later
-            if (!params.moe_cache_released || model.no_alloc() || llama_moe_cache::required(model)) {
+            if (!params.moe_cache_released || llama_moe_cache::required(model)) {
                 moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
             }
         } else if (llama_moe_cache::required(model)) {

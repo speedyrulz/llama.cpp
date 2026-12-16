@@ -1237,7 +1237,7 @@ private:
     // the state of the MoE cache for the HTTP threads, also valid while sleeping
     struct moe_cache_status {
         std::mutex mutex;
-        bool       loaded     = false; // the context exists
+        bool       loaded     = false; // the context exists or is being created
         bool       released   = false; // released on request, also after sleeping
         size_t     configured = 0;     // bytes
         size_t     reclaimed  = 0;     // bytes of device memory
@@ -1274,7 +1274,6 @@ private:
         bool released;
         {
             std::lock_guard<std::mutex> lock(moe_cache.mutex);
-            moe_cache.loaded     = true;
             moe_cache.configured = params_base.moe_cache_size;
             moe_cache.state      = llama_moe_cache_get_state(ctx_tgt);
             release  = moe_cache.released;
@@ -1283,7 +1282,7 @@ private:
                 moe_cache.reclaimed = 0;
             }
         }
-        // a request can come while the model loads
+        // a release requested while sleeping is not possible if some experts are not in host memory
         if (release != released) {
             moe_cache_set(release);
         }
@@ -1459,6 +1458,7 @@ private:
             // the memory of a released cache can be in use by another program
             std::lock_guard<std::mutex> lock(moe_cache.mutex);
             params_base.moe_cache_released = moe_cache.released;
+            moe_cache.loaded = true; // later requests wait for the context
         }
 
         llama_init = common_init_from_params(params_base);
