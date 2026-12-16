@@ -2143,6 +2143,25 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
                 decode_at(model.get(), draft.get(), tokens.data(), 64, 16);
                 decode({ 1 });
             }
+
+            // a context that starts without its cache
+            {
+                llama_context_params released_params = ctx_params;
+                released_params.moe_cache_released = true;
+                lctx_a.reset();
+                lctx_a.reset(llama_init_from_model(model.get(), released_params));
+                a = lctx_a.get();
+                if (a == nullptr) {
+                    throw std::runtime_error("failed to create llama context");
+                }
+                llama_memory_clear(llama_get_memory(lctx_b.get()), true);
+                pos = 0;
+                check((llama_moe_cache_get_state(a) == LLAMA_MOE_CACHE_STATE_RELEASED) == cfg.expect_release, "start released");
+                decode({ 1, 40 });
+                check(llama_moe_cache_restore(a) == cfg.expect_release, "first restore");
+                check(llama_moe_cache_get_state(a) == LLAMA_MOE_CACHE_STATE_ACTIVE, "active after the first restore");
+                decode({ 1, 40, 1 });
+            }
             check(nmse_worst <= nmse_max, "logits");
 
             const bool ok = failed.empty();

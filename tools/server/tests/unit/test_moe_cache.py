@@ -159,6 +159,7 @@ def test_release_survives_sleep(monkeypatch):
     wait_for_sleep()
     assert state()["state"] == "released"
     assert state()["reclaimed_mib"] > 0
+    assert server.make_request("GET", "/props").body["moe_cache"] == state()
     res = post("release")
     assert res["ok"] and res["applied"]
     complete()

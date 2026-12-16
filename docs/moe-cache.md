@@ -36,7 +36,7 @@ Closer to the limit, the page cache still holds most of the experts used in deco
 
 With `--endpoint-moe-cache`, `POST /moe-cache` of `llama-server` frees the device memory of the cache and allocates it again, without reloading the model or losing the KV cache. See the [server README](../tools/server/README.md#post-moe-cache-release-or-restore-the-moe-expert-cache-at-runtime). Applications that use the library call `llama_moe_cache_release()` and `llama_moe_cache_restore()`.
 
-While the cache is released, the experts are read from host memory, as without `--moe-cache-mib`. The part of the cache in the compute buffer is not returned to the system. A restored cache uses it again, unless a draft context that was created while the cache was released shares the compute buffer.
+While the cache is released, the experts are read from host memory, as without `--moe-cache-mib`. The part of the cache in the compute buffer is not returned to the system. A restored cache uses it again, unless the context or a draft context that shares the compute buffer was created while the cache was released.
 
 ## Picking the arguments
 
