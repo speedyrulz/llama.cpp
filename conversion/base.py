@@ -227,6 +227,7 @@ class ModelBase:
         self.hparams = ModelBase.load_hparams(self.dir_model, self.is_mistral_format) if hparams is None else hparams
         # source tensor name to filtered tensor name mapping.
         self._source_tensor_names: dict[str, str | None] = {}
+        self._comfy_filtered: dict[str, Callable[[], Tensor]] = {}
         self.model_tensors = self.index_tensors(remote_hf_model_id=remote_hf_model_id)
         self.metadata_override = metadata_override
         self.model_name = model_name
@@ -286,6 +287,16 @@ class ModelBase:
             return None
         raise KeyError(f"could not find any of: {keys}")
 
+    def _filter_source_tensor(self, name: str, data_gen: Callable[[], Tensor]) -> tuple[str, Callable[[], Tensor]] | None:
+        titem = self.filter_tensors((name, data_gen))
+        if titem is None and name.endswith((".comfy_quant", ".weight_scale")):
+            # a filter that keeps only some weights by name must not lose their int8 config and scale
+            base_name, _, suffix = name.rpartition(".")
+            weight = self.filter_tensors((base_name + ".weight", data_gen))
+            if weight is not None:
+                self._comfy_filtered[weight[0].removesuffix("weight") + suffix] = data_gen
+        return titem
+
     def index_tensors(self, remote_hf_model_id: str | None = None) -> dict[str, Callable[[], Tensor]]:
         tensors: dict[str, Callable[[], Tensor]] = {}
 
@@ -294,7 +305,7 @@ class ModelBase:
             remote_tensors = gguf.utility.SafetensorRemote.get_list_tensors_hf_model(remote_hf_model_id)
             for name, remote_tensor in remote_tensors.items():
                 data_gen = lambda r=remote_tensor: LazyTorchTensor.from_remote_tensor(r)  # noqa: E731
-                titem = self.filter_tensors((name, data_gen))
+                titem = self._filter_source_tensor(name, data_gen)
                 self._source_tensor_names[name] = titem[0] if titem else None
                 if titem:
                     tname, tgen = titem
@@ -361,7 +372,7 @@ class ModelBase:
                             data_gen = lambda data=data_torch: LazyTorchTensor.from_eager(data)  # noqa: E731
                         else:
                             data_gen = lambda data=data_torch: data  # noqa: E731
-                    titem = self.filter_tensors((name, data_gen))
+                    titem = self._filter_source_tensor(name, data_gen)
                     self._source_tensor_names[name] = titem[0] if titem else None
                     if titem:
                         tname, tgen = titem
@@ -764,6 +775,11 @@ class ModelBase:
         def fold(w: Tensor, perm: Tensor, signs: Tensor) -> Tensor:
             gs = perm.shape[0]
             return (w.reshape(w.shape[0], w.shape[1] // gs, gs)[:, :, to_lazy(perm)] * to_lazy(signs)).reshape(w.shape)
+
+        for name in [n for n in self._comfy_filtered if n.endswith(".comfy_quant")]:
+            for n in (name, name.removesuffix(".comfy_quant") + ".weight_scale"):
+                if n in self._comfy_filtered:
+                    self.model_tensors.setdefault(n, self._comfy_filtered[n])
 
         group_sizes: dict[str, int] = {}
         widths: dict[str, int] = {}

@@ -23,7 +23,7 @@ from safetensors.torch import save_file
 from conversion.base import _int8_to_q8_0, gguf
 from conversion.lfm2 import LFM2Model
 from conversion.llama import LlamaModel
-from conversion.qwen import Qwen2Model, Qwen3MoeModel, Qwen3_5TextModel
+from conversion.qwen import Qwen2Model, Qwen3Model, Qwen3MoeModel, Qwen3_5TextModel
 
 Q8_0 = gguf.GGMLQuantizationType.Q8_0
 F16 = gguf.GGMLQuantizationType.F16
@@ -379,6 +379,36 @@ class TestComfyInt8Conversion(unittest.TestCase):
                 self.assertEqual(result.folded(), {"blk.1.ffn_down.weight"} if mtp_only else {"blk.0.ffn_down.weight", "blk.1.ffn_down.weight"})
                 expected = unrotated(tensors, "mtp.layers.0.mlp.down_proj", 256)
                 np.testing.assert_allclose(result.runtime_weight("blk.1.ffn_down.weight"), expected, atol=2 ** -10 * np.abs(expected).max())
+
+    def test_mtp_only_keeps_head_scale(self):
+        tensors = {
+            **convrot("mtp.layers.0.mlp.down_proj", random_int8(256, 512), 256),
+            **convrot("lm_head", random_int8(8, 256, seed=1), 256),
+            **convrot(EMBD, random_int8(8, 256, seed=2), 256),
+            **convrot(DOWN, random_int8(256, 512, seed=3), 256),
+        }
+        hparams = {**self.QWEN35, "architectures": ["Qwen3_5ForCausalLM"], "mtp_num_hidden_layers": 1}
+        with patch.object(Qwen3_5TextModel, "mtp_only", True, create=True), patch.object(Qwen3_5TextModel, "no_mtp", False, create=True):
+            result = self.convert(Qwen3_5TextModel, tensors, hparams)
+        self.assertEqual(set(result.types), {"blk.1.ffn_down.weight", "output.weight", "token_embd.weight"})
+        self.assertEqual(result.folded(), {"blk.1.ffn_down.weight", "output.weight"})
+        for gguf_name, name in (("output.weight", "lm_head"), ("token_embd.weight", EMBD)):
+            expected = unrotated(tensors, name, 256)
+            np.testing.assert_allclose(result.runtime_weight(gguf_name), expected, atol=2 ** -9 * np.abs(expected).max())
+
+    def test_rerank_head_is_not_folded(self):
+        tensors = {**convrot("lm_head", random_int8(8, 256), 256), **convrot(DOWN, random_int8(256, 512), 256)}
+
+        def set_rerank(model):
+            model.is_rerank, model.is_tied_embeddings = True, False
+            model.token_false_id, model.token_true_id = 3, 5
+
+        with patch.object(Qwen3Model, "_is_qwen3_reranker", return_value=True), \
+                patch.object(Qwen3Model, "_find_rerank_config", autospec=True, side_effect=set_rerank):
+            result = self.convert(Qwen3Model, tensors, {"architectures": ["Qwen3ForCausalLM"]})
+        self.assertEqual(result.folded(), {"blk.0.ffn_down.weight"})
+        expected = unrotated(tensors, "lm_head", 256)[[5, 3]]
+        np.testing.assert_allclose(result.weight("cls.output.weight"), expected, atol=2 ** -9 * np.abs(expected).max())
 
     def test_lfm2_is_not_folded(self):
         tensors = convrot("model.layers.0.self_attn.q_proj", random_int8(256, 256), 256)
