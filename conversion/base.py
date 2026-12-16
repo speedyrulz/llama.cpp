@@ -80,6 +80,57 @@ class ModelType(IntEnum):
     MMPROJ = 2
 
 
+def _int8_to_q8_0_rows(rows: np.ndarray) -> np.ndarray:
+    # find the scale s of each row with rows = s*q and q int8, then store q and s in every Q8_0 block of the row
+    # Q8_0 keeps s as F16, and q = +/-128 becomes +/-127
+    rows = rows.astype(np.float32, copy=False)
+    n_blocks = rows.shape[-1] // 32
+    flat = rows.reshape(-1, rows.shape[-1])
+    mag = np.abs(flat)
+    row_max = mag.max(axis=-1)
+    row_min = np.where(mag > 0, mag, np.inf).min(axis=-1)
+    scale = np.zeros_like(row_max)
+    q = np.zeros(flat.shape, dtype=np.int8)
+    todo = np.flatnonzero(row_max > 0)
+    failed = np.ones(len(flat), dtype=bool)
+    failed[row_max == 0] = False
+    # the smallest value of a row is k*s, and k is 1 in almost all rows
+    for k in range(1, 129):
+        todo = todo[row_min[todo] * 128.5 >= row_max[todo] * k]
+        if len(todo) == 0:
+            break
+        ratio = flat[todo] / (row_min[todo] / k)[:, None]
+        rounded = np.round(ratio)
+        found = (np.abs(ratio - rounded) < 1e-3).all(axis=-1)
+        idx = todo[found]
+        scale[idx] = row_max[idx] / np.abs(rounded[found]).max(axis=-1)
+        q[idx] = np.clip(rounded[found], -127, 127).astype(np.int8)
+        failed[idx] = False
+        todo = todo[~found]
+    d = np.repeat(scale.astype("<f2")[:, None], n_blocks, axis=-1).view(np.uint8).reshape(-1, n_blocks, 2)
+    out = np.concatenate([d, q.view(np.uint8).reshape(-1, n_blocks, 32)], axis=-1).reshape(-1, n_blocks * 34)
+    if failed.any():
+        out[failed] = gguf.quants.quantize(flat[failed], gguf.GGMLQuantizationType.Q8_0)
+    return out.reshape(*rows.shape[:-1], n_blocks * 34)
+
+
+def _int8_to_q8_0_array(data: np.ndarray) -> np.ndarray:
+    oshape = gguf.quant_shape_to_byte_shape(data.shape, gguf.GGMLQuantizationType.Q8_0)
+    return gguf.quants._apply_over_grouped_rows(_int8_to_q8_0_rows, data, np.uint8, oshape)
+
+
+_int8_to_q8_0_lazy = gguf.LazyNumpyTensor._wrap_fn(
+    _int8_to_q8_0_array,
+    meta_noop=(np.uint8, lambda shape: gguf.quant_shape_to_byte_shape(shape, gguf.GGMLQuantizationType.Q8_0)),
+)
+
+
+def _int8_to_q8_0(data: np.ndarray) -> np.ndarray:
+    if data.shape[-1] % 32 != 0:
+        raise gguf.QuantError(f"Can't quantize tensor with shape {data.shape} to Q8_0")
+    return _int8_to_q8_0_lazy(data) if isinstance(data, gguf.LazyNumpyTensor) else _int8_to_q8_0_array(data)
+
+
 class ModelBase:
     _model_classes: dict[ModelType, dict[str, type[ModelBase]]] = {
         ModelType.TEXT: {},
@@ -189,6 +240,10 @@ class ModelBase:
         self._preserve_fp8 = ftype == gguf.LlamaFileType.GUESSED and not fp8_as_q8
         self._fp8_dequantized: set[str] = set()
         self._fp8_e4m3_preserved: set[str] = set()
+        self._preserve_int8 = ftype == gguf.LlamaFileType.GUESSED
+        self._comfy_int8: set[str] = set() # int8 weights that can go to Q8_0 without a second rounding
+        self._comfy_int8_written = False
+        self._convrot_manifest: dict[str, Any] | None = None
 
         # Apply heuristics to figure out typical tensor encoding based on first tensor's dtype
         # NOTE: can't use field "torch_dtype" in config.json, because some finetunes lie.
@@ -685,6 +740,94 @@ class ModelBase:
         for name, value in new_tensors.items():
             self.model_tensors[name] = value
 
+    # ComfyUI int8 checkpoints have a JSON config in a ".comfy_quant" tensor per layer instead of quantization_config
+    def _dequant_comfy_int8(self) -> None:
+        # ConvRot stores W_rot = W @ H, with H the block-diagonal regular Hadamard matrix (symmetric and orthogonal)
+        h4 = [[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]]
+
+        def hadamard(base: list[list[int]], n: int) -> Tensor:
+            b = torch.tensor(base, dtype=torch.float32)
+            h = b
+            while h.shape[0] < n:
+                h = torch.kron(h, b)
+            return h / (n ** 0.5)
+
+        def dequant(weight: Tensor, scale: Tensor) -> Tensor:
+            return weight.float() * scale.float().reshape(-1, *(1 for _ in weight.shape[1:]))
+
+        def to_lazy(t: Tensor) -> Tensor:
+            return LazyTorchTensor.from_eager(t) if self.lazy else t
+
+        def unrotate(w: Tensor, h: Tensor) -> Tensor:
+            return torch.matmul(w.reshape(w.shape[0], w.shape[1] // h.shape[0], h.shape[0]), to_lazy(h)).reshape(w.shape)
+
+        def fold(w: Tensor, perm: Tensor, signs: Tensor) -> Tensor:
+            gs = perm.shape[0]
+            return (w.reshape(w.shape[0], w.shape[1] // gs, gs)[:, :, to_lazy(perm)] * to_lazy(signs)).reshape(w.shape)
+
+        group_sizes: dict[str, int] = {}
+        widths: dict[str, int] = {}
+        fold_size: dict[int, int] = {}
+        for config_name in [n for n in self.model_tensors if n.endswith(".comfy_quant")]:
+            base_name = config_name.removesuffix(".comfy_quant")
+            weight_name = base_name + ".weight"
+            config = json.loads(bytes(LazyTorchTensor.to_eager(self.model_tensors.pop(config_name)()).tolist()).decode("utf-8"))
+            if weight_name not in self.model_tensors:
+                continue
+            if config.get("format") != "int8_tensorwise":
+                raise NotImplementedError(f"ComfyUI quant format of {weight_name!r} is not yet supported: {config.get('format')!r}")
+            if base_name + ".weight_scale" not in self.model_tensors:
+                raise ValueError(f"ComfyUI int8 weight {weight_name!r} has no weight_scale")
+            w = self.model_tensors[weight_name]
+            s = self.model_tensors.pop(base_name + ".weight_scale")
+            self.model_tensors.pop(base_name + ".input_scale", None)
+            shape, scale_shape = w().shape, s().shape
+            if w().dtype != torch.int8 or prod(scale_shape) not in (1, shape[0]):
+                raise ValueError(f"ComfyUI int8 weight {weight_name!r} has dtype {w().dtype}, shape {list(shape)} and scale shape {list(scale_shape)}")
+            self.model_tensors[weight_name] = lambda w=w, s=s: dequant(w(), s())
+            if config.get("convrot"):
+                gs = config.get("convrot_groupsize", 256)
+                if not isinstance(gs, int) or gs < 4 or gs.bit_count() != 1 or gs.bit_length() % 2 == 0:
+                    raise ValueError(f"ConvRot group size of {weight_name!r} must be a power of 4: {gs!r}")
+                if len(shape) != 2 or shape[1] % gs != 0:
+                    raise ValueError(f"ConvRot weight {weight_name!r} with shape {list(shape)} does not fit group size {gs}")
+                group_sizes[weight_name] = gs
+                widths[weight_name] = shape[1]
+                if self._hadamard_can_fold(weight_name):
+                    fold_size[gs] = fold_size.get(gs, 0) + prod(shape)
+            else:
+                self._comfy_int8.add(weight_name)
+
+        # prism.hadamard has one block size: fold the one with the most weights, and undo the rotation of the others
+        fold_gs = max(fold_size, key=lambda gs: fold_size[gs]) if fold_size else None
+        h_reg = {gs: hadamard(h4, gs) for gs in set(group_sizes.values())}
+        folded = sorted(n for n, gs in group_sizes.items() if gs == fold_gs and self._hadamard_can_fold(n))
+        if fold_gs is not None:
+            # with D = signs of the first row of H, H @ D @ H_syl is a signed permutation P
+            # so W_rot @ P = W @ D @ H_syl is a prism.hadamard fold with the same int8 values
+            d = torch.sign(h_reg[fold_gs][0])
+            p = ((h_reg[fold_gs] * d) @ hadamard([[1, 1], [1, -1]], fold_gs)).round()
+            assert (p.abs().sum(0) == 1).all() and (p.abs().sum(1) == 1).all()
+            perm = p.abs().argmax(0)
+            signs = p.sum(0)
+            for name in folded:
+                self.model_tensors[name] = lambda w=self.model_tensors[name]: fold(w(), perm, signs)
+            self._comfy_int8.update(folded)
+            self._convrot_manifest = {
+                "schema_version": 1,
+                "kind": "hadamard-weight-fold",
+                "status": "requires-matching-runtime",
+                "transform": {"name": "normalized-signed-sylvester-walsh-hadamard", "block_size": fold_gs, "sign_mode": "explicit"},
+                "signs": {str(width): d.int().tolist() * (width // fold_gs) for width in {widths[n] for n in folded}},
+                "tensors": [{"name": n, "axis": -1} for n in folded],
+            }
+            self._hadamard_folded_names = None
+        for name in group_sizes.keys() - set(folded):
+            self.model_tensors[name] = lambda w=self.model_tensors[name], h=h_reg[group_sizes[name]]: unrotate(w(), h)
+
+        if group_sizes:
+            logger.info(f"ConvRot: {len(folded)} weight(s) keep int8 values with a runtime H{fold_gs} rotation, {len(group_sizes) - len(folded)} weight(s) lose the rotation and are rounded again")
+
     def _map_fp8_weight_names(self, name: str) -> tuple[str, ...]:
         new_name = self.tensor_map.get_name(name, try_suffixes=(".weight",))
         return (new_name,) if new_name is not None else ()
@@ -1000,33 +1143,64 @@ class ModelBase:
         if algo == "W4A16_NVFP4":
             self._prec_a4[gguf_name] = False
 
+    # only build_lora_mm/build_lora_mm_id apply the transform: refuse archs and tensor kinds that can skip them
+    _HADAMARD_ARCHS = {
+        gguf.MODEL_ARCH.LLAMA,
+        gguf.MODEL_ARCH.QWEN3,
+        gguf.MODEL_ARCH.QWEN3MOE,
+        gguf.MODEL_ARCH.QWEN35,
+        gguf.MODEL_ARCH.QWEN35MOE,
+        gguf.MODEL_ARCH.QWEN3NEXT,
+        gguf.MODEL_ARCH.LFM3,
+    }
+    _HADAMARD_KINDS = re.compile(
+        r"output\.weight|"
+        r"blk\.\d+\.("
+        r"attn_q|attn_k|attn_v|attn_qkv|attn_gate|attn_output"
+        r"|ffn_gate|ffn_up|ffn_down"
+        r"|ffn_gate_exps|ffn_up_exps|ffn_down_exps|ffn_gate_up_exps"
+        r"|ffn_gate_shexp|ffn_up_shexp|ffn_down_shexp"
+        r"|ssm_out"
+        r"|shortconv\.in_proj|shortconv\.out_proj"
+        r")\.weight"
+    )
+
+    def _hadamard_can_fold(self, name: str) -> bool:
+        if self.model_arch not in self._HADAMARD_ARCHS:
+            return False
+        mapped = self.tensor_map.get_name(name, try_suffixes=(".weight",))
+        return mapped is not None and self._HADAMARD_KINDS.fullmatch(mapped) is not None
+
+    def _hadamard_manifest(self) -> dict[str, Any] | None:
+        manifest_path = self.dir_model / "hadamard_packing.json"
+        if not manifest_path.is_file():
+            return self._convrot_manifest
+        if self._convrot_manifest is not None:
+            raise ValueError(f"{manifest_path} cannot be used with ConvRot weights")
+        with manifest_path.open("r", encoding="utf-8") as f:
+            return json.load(f)
+
     def hadamard_folded_names(self) -> set[str]:
         """Source-tensor names folded under a Hadamard manifest, or empty."""
         cached = getattr(self, "_hadamard_folded_names", None)
         if cached is not None:
             return cached
         names: set[str] = set()
-        manifest_path = self.dir_model / "hadamard_packing.json"
-        if manifest_path.is_file():
-            with manifest_path.open("r", encoding="utf-8") as f:
-                for record in json.load(f).get("tensors", []):
-                    if isinstance(record, dict) and isinstance(record.get("name"), str):
-                        names.add(record["name"])
+        for record in (self._hadamard_manifest() or {}).get("tensors", []):
+            if isinstance(record, dict) and isinstance(record.get("name"), str):
+                names.add(record["name"])
         self._hadamard_folded_names = names
         return names
 
     def add_hadamard_metadata(self) -> None:
         """Transfer a packed-checkpoint transform contract into GGUF metadata."""
-        manifest_path = self.dir_model / "hadamard_packing.json"
-        if not manifest_path.is_file():
+        manifest = self._hadamard_manifest()
+        if manifest is None:
             return
-
-        with manifest_path.open("r", encoding="utf-8") as f:
-            manifest = json.load(f)
 
         schema_version = manifest.get("schema_version")
         if schema_version not in (1, 2, 3) or manifest.get("kind") != "hadamard-weight-fold":
-            raise ValueError(f"Unsupported Hadamard manifest: {manifest_path}")
+            raise ValueError(f"Unsupported Hadamard manifest: schema_version={schema_version!r}, kind={manifest.get('kind')!r}")
         if manifest.get("status") != "requires-matching-runtime":
             raise ValueError(f"Unexpected Hadamard manifest status: {manifest.get('status')!r}")
 
@@ -1063,32 +1237,11 @@ class ModelBase:
         if not isinstance(tensor_records, list) or not tensor_records:
             raise ValueError("Hadamard manifest has no folded tensors")
 
-        # only build_lora_mm/build_lora_mm_id apply the transform: refuse archs and tensor kinds that can skip them
-        _HADAMARD_ARCHS = {
-            gguf.MODEL_ARCH.LLAMA,
-            gguf.MODEL_ARCH.QWEN3,
-            gguf.MODEL_ARCH.QWEN3MOE,
-            gguf.MODEL_ARCH.QWEN35,
-            gguf.MODEL_ARCH.QWEN35MOE,
-            gguf.MODEL_ARCH.QWEN3NEXT,
-            gguf.MODEL_ARCH.LFM3,
-        }
-        if self.model_arch not in _HADAMARD_ARCHS:
+        if self.model_arch not in self._HADAMARD_ARCHS:
             raise ValueError(
                 f"Hadamard folding is not verified for arch {self.model_arch.name}; "
                 "the runtime would load the GGUF without applying the activation transform"
             )
-        _HADAMARD_KINDS = re.compile(
-            r"output\.weight|"
-            r"blk\.\d+\.("
-            r"attn_q|attn_k|attn_v|attn_qkv|attn_gate|attn_output"
-            r"|ffn_gate|ffn_up|ffn_down"
-            r"|ffn_gate_exps|ffn_up_exps|ffn_down_exps|ffn_gate_up_exps"
-            r"|ffn_gate_shexp|ffn_up_shexp|ffn_down_shexp"
-            r"|ssm_out"
-            r"|shortconv\.in_proj|shortconv\.out_proj"
-            r")\.weight"
-        )
         weight_names: list[str] = []
         inverse_weight_names: list[str] = []
         for record in tensor_records:
@@ -1099,7 +1252,9 @@ class ModelBase:
             role = record.get("role", "fold-before-matmul")
             if role not in ("fold-before-matmul", "inverse-after-lookup"):
                 raise ValueError(f"Unsupported Hadamard tensor role for {record['name']!r}: {role!r}")
-            filtered = self.filter_tensors((record["name"], lambda: torch.empty(0)))
+            filtered: tuple[str, Any] | None = (record["name"], None)
+            if manifest is not self._convrot_manifest: # ConvRot names come from model_tensors and are already filtered
+                filtered = self.filter_tensors((record["name"], lambda: torch.empty(0)))
             if filtered is None:
                 raise ValueError(f"Hadamard tensor is filtered out: {record['name']!r}")
             mapped = self.map_tensor_name(filtered[0])
@@ -1112,7 +1267,7 @@ class ModelBase:
                     )
                 inverse_weight_names.append(mapped)
             else:
-                if not _HADAMARD_KINDS.fullmatch(mapped):
+                if not self._HADAMARD_KINDS.fullmatch(mapped):
                     raise ValueError(
                         f"Hadamard tensor {record['name']!r} maps to {mapped!r}, which is not on a "
                         "verified Hadamard-aware matmul path"
@@ -1513,6 +1668,8 @@ class ModelBase:
         return any(scale_name in self.model_tensors for scale_name in scale_names)
 
     def prepare_tensors(self):
+        self._dequant_comfy_int8()
+
         for name, load in self.model_tensors.items():
             if not name.endswith(".weight"):
                 continue
@@ -1687,7 +1844,10 @@ class ModelBase:
 
                 # No override (data_qtype is False), or wants to be quantized (data_qtype is True)
                 if isinstance(data_qtype, bool):
-                    if self.ftype == gguf.LlamaFileType.ALL_F32:
+                    if self._preserve_int8 and name in self._comfy_int8 and data_torch.shape[-1] % 32 == 0:
+                        data_qtype = gguf.GGMLQuantizationType.Q8_0
+                        self._comfy_int8_written = True
+                    elif self.ftype == gguf.LlamaFileType.ALL_F32:
                         data_qtype = gguf.GGMLQuantizationType.F32
                     elif self.ftype == gguf.LlamaFileType.MOSTLY_F16:
                         data_qtype = gguf.GGMLQuantizationType.F16
@@ -1710,6 +1870,8 @@ class ModelBase:
                 # a chunked tensor quantizes as one chunk at a time, while it is written
                 quantize = data.quantize if isinstance(data, gguf.LazyChunkedTensor) else (
                     lambda qtype, d=data: gguf.quants.quantize(d, qtype))
+                if data_qtype == gguf.GGMLQuantizationType.Q8_0 and name in self._comfy_int8 and not isinstance(data, gguf.LazyChunkedTensor):
+                    quantize = lambda qtype, d=data: _int8_to_q8_0(d) if qtype == gguf.GGMLQuantizationType.Q8_0 else gguf.quants.quantize(d, qtype)  # noqa: E731
 
                 if not (data_qtype == gguf.GGMLQuantizationType.F8_E4M3 and data.dtype == np.uint8):
                     try:
@@ -1772,6 +1934,8 @@ class ModelBase:
                 self.ftype = gguf.LlamaFileType.MOSTLY_MXFP4_MOE
             elif self._fp8_e4m3_preserved:
                 self.ftype = gguf.LlamaFileType.MOSTLY_F8_E4M3
+            elif self._comfy_int8_written:
+                self.ftype = gguf.LlamaFileType.MOSTLY_Q8_0
 
         # Generate parameter weight class (useful for leader boards) if not yet determined
         if self.metadata.size_label is None and total_params > 0:
