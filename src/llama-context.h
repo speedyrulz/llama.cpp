@@ -329,6 +329,12 @@ private:
     // reserve a small ubatch graph on a new scheduler, returns the compute buffer size it needs on each device that can lend it to the MoE cache
     std::vector<std::pair<ggml_backend_t, size_t>> moe_cache_borrow_reserve(const llama_memory_context_i * mctx);
 
+    // false if a new MoE cache does not fit in the free device memory
+    bool moe_cache_fits() const;
+
+    // drop the MoE cache and the graphs that use it
+    void moe_cache_drop();
+
     // ctx_parent if the scheduler can allocate its graphs in the compute buffers of the parent, see ggml_backend_sched_new_child
     llama_context * sched_shared_parent() const;
 
@@ -367,6 +373,10 @@ private:
 
     llama_memory_ptr memory;
     llama_moe_cache_ptr moe_cache;
+
+    // the part of the compute buffers that the small ubatches need, measured while the scheduler is new (see moe_cache_borrow_reserve)
+    std::vector<std::pair<ggml_backend_t, size_t>> moe_cache_borrow_need;
+    bool moe_cache_borrow_again = false; // the next reserve lends the compute buffers to a restored cache
 
     // decode output (2-dimensional array: [n_outputs][n_vocab])
     buffer_view<float> logits = {nullptr, 0};

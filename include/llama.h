@@ -570,6 +570,7 @@ extern "C" {
     // Generation continues on the host experts. Call while no graph runs (same contract as llama_decode).
     // False when there is nothing to do, or when some experts are not in host memory: only the cache reads them.
     LLAMA_API bool llama_moe_cache_release(struct llama_context * ctx);
+    // Allocate the cache again, it starts empty. False when there is nothing to restore, or when it does not fit in the free device memory: the context then stays usable without the cache.
     LLAMA_API bool llama_moe_cache_restore(struct llama_context * ctx);
 
     // Runtime state of the MoE expert cache (for external schedulers / observability)
