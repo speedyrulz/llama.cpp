@@ -1323,10 +1323,6 @@ void common_moe_cache_fit(common_params & params) {
     auto host_weights = [](const measurement & m) {
         return (int64_t) m.mem.back().model - (int64_t) m.mem.back().model_lazy;
     };
-    // the memory that device i has for the cache: what the cache gets when it is created, after the model and the context
-    auto weight = [&](const measurement & m, size_t i) {
-        return (double) std::max<int64_t>(m.mem[i].free - (int64_t) (m.mem[i].model + m.mem[i].context), 1);
-    };
     // what device i has left after the margin, and 64 MiB less so that --fit still sees the margin when the free memory moves a little
     // the free memory of an integrated GPU is the RAM, which the host weights need too
     auto room_dev = [&](const measurement & m, size_t i) {
@@ -1334,21 +1330,47 @@ void common_moe_cache_fit(common_params & params) {
         const int64_t shared = ggml_backend_dev_type(m.devs[i]) == GGML_BACKEND_DEVICE_TYPE_IGPU ? host_weights(m) + (int64_t) (host.context + host.compute) : 0;
         return m.mem[i].free - used(m.mem[i]) - margin(i) - 64*MiB - shared;
     };
-    // the largest cache that leaves this on every device, the cache splits its size among the devices by their free memory
+    const std::vector<float> split_user(std::begin(params.moe_cache_split), std::end(params.moe_cache_split));
+    const bool split_given = std::any_of(split_user.begin(), split_user.end(), [](float x) { return x > 0.0f; });
+    // the devices that get a part of the cache, from a measurement with a cache: all until then
+    std::vector<bool> caches;
+    auto is_caching = [&](size_t i) {
+        return caches.empty() || caches[i];
+    };
+    // the largest cache that leaves this on every device
+    // without a split that is given, every device gets what it has left (see set_split)
     auto room = [&](const measurement & m) {
-        double sum = 0.0;
+        double split_sum = 0.0;
         for (size_t i = 0; i < m.devs.size(); i++) {
-            sum += weight(m, i);
+            split_sum += is_caching(i) ? split_user[i] : 0.0;
         }
+        int64_t sum = 0;
         int64_t res = INT64_MAX;
         for (size_t i = 0; i < m.devs.size(); i++) {
             const int64_t r = room_dev(m, i);
             if (r <= 0) {
                 return r;
             }
-            res = std::min(res, (int64_t) std::min((double) r*sum/weight(m, i), 1e18));
+            if (!is_caching(i)) {
+                continue;
+            }
+            sum += r;
+            if (split_user[i] > 0.0f) {
+                res = std::min(res, (int64_t) std::min((double) r*split_sum/split_user[i], 1e18));
+            }
         }
-        return res;
+        return !split_given ? sum : split_sum > 0.0 ? res : 0;
+    };
+    // the cache follows --tensor-split or the free memory by default, and neither is what the devices have left: split it by the size that each device gets
+    // returns the size of the cache, whole MiB for each device so that the logged arguments give the same split
+    auto set_split = [&](const std::vector<int64_t> & sizes) {
+        int64_t sum = 0;
+        for (size_t i = 0; i < sizes.size(); i++) {
+            const int64_t mib = std::max<int64_t>(sizes[i], 0)/MiB;
+            params.moe_cache_split[i] = (float) mib;
+            sum += mib*MiB;
+        }
+        return sum;
     };
 
     auto & tbo = params.tensor_buft_overrides;
@@ -1366,6 +1388,7 @@ void common_moe_cache_fit(common_params & params) {
             tbo[0] = { nullptr, nullptr };
         }
         params.moe_cache_size            = size_user;
+        std::copy(split_user.begin(), split_user.end(), params.moe_cache_split);
         params.n_ubatch                  = n_ubatch_user;
         params.n_batch                   = n_batch_user;
         params.load_mode                 = load_mode_user;
@@ -1419,6 +1442,34 @@ void common_moe_cache_fit(common_params & params) {
         }
         line_placement = string_format("all, as -cmoe (the model needs %" PRId64 " MiB, the devices have %" PRId64 " MiB free)", used_sum/MiB, free_sum/MiB);
     }
+    const bool split_auto = m.devs.size() > 1 && !split_given;
+
+    // what each device has left for the cache, with 8 MiB for the state of the cache on the device, which is not part of its size
+    auto rooms = [&](const measurement & m) {
+        std::vector<int64_t> res(m.devs.size(), 0);
+        for (size_t i = 0; i < m.devs.size(); i++) {
+            if (is_caching(i)) {
+                res[i] = std::min(room_dev(m, i) - 8*MiB, host_weights(m));
+            }
+        }
+        return res;
+    };
+
+    // the devices without host experts get no part of the cache, find them with a first cache
+    if (m.devs.size() > 1) {
+        const int64_t size = split_auto ? set_split(rooms(m)) : room(m);
+        params.moe_cache_size = size_user > 0 ? size_user : (size_t) std::max<int64_t>(size, 0);
+        measurement mc;
+        if (params.moe_cache_size > 0 && measure(mc)) {
+            caches.resize(m.devs.size());
+            for (size_t i = 0; i < m.devs.size(); i++) {
+                caches[i] = mc.mem[i].context > m.mem[i].context;
+            }
+        }
+        params.moe_cache_size = size_user;
+    }
+    const size_t n_caching = caches.empty() ? m.devs.size() : std::count(caches.begin(), caches.end(), true);
+
     const int64_t host_model   = host_weights(m);
     const int64_t host_experts = placement_user ? host_model : host_model - host_before;
 
@@ -1486,9 +1537,20 @@ void common_moe_cache_fit(common_params & params) {
     }
     const int64_t ram_avail = (int64_t) llama_get_memory_available();
     const int64_t ram_need  = host_model + (int64_t) (m.mem.back().context + m.mem.back().compute);
+    int64_t pin_max = INT64_MAX;
+#ifdef _WIN32
+    // the same limit as for weights that are pinned in place (see moe_cache_pins::pin): WDDM counts pinned memory against the shared memory of every GPU
+    // above it the pinned allocations can fail, and the experts are then in pageable memory without a warning
+    {
+        size_t ram_free  = 0;
+        size_t ram_total = 0;
+        ggml_backend_dev_memory(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU), &ram_free, &ram_total);
+        pin_max = std::max<int64_t>((int64_t) (ram_total/2) - 4096*MiB, 0)/(int64_t) m.devs.size();
+    }
+#endif
     std::string line_load = string_format("%s, kept as given", llama_load_mode_name(params.load_mode));
     if (!keep.load_mode) {
-        if (cuda && !params.no_host && ram_avail > 0 && ram_need + 4096*MiB <= ram_avail) {
+        if (cuda && !params.no_host && ram_avail > 0 && ram_need + 4096*MiB <= ram_avail && ram_need <= pin_max) {
             // without direct I/O the file stays in the page cache and the next load is fast, if the RAM holds it next to the pinned copy
             params.load_mode = 2*ram_need + 4096*MiB <= ram_avail ? LLAMA_LOAD_MODE_NONE : LLAMA_LOAD_MODE_DIRECT_IO;
             line_load = string_format("%s (%" PRId64 " MiB of host weights in pinned memory, %" PRId64 " MiB of RAM available)",
@@ -1496,7 +1558,9 @@ void common_moe_cache_fit(common_params & params) {
         } else {
             line_load = string_format("%s (%s)", llama_load_mode_name(params.load_mode),
                 !cuda ? "pinned host experts only help the CUDA backend" :
-                params.no_host ? "--no-host" : "the host weights + 4096 MiB do not fit in the available RAM");
+                params.no_host ? "--no-host" :
+                ram_need > pin_max ? string_format("%" PRId64 " MiB of host weights, Windows can pin about %" PRId64 " MiB with %zu GPUs", host_model/MiB, pin_max/MiB, m.devs.size()).c_str() :
+                "the host weights + 4096 MiB do not fit in the available RAM");
         }
     }
     const bool pinned = cuda && !params.no_host && (params.load_mode == LLAMA_LOAD_MODE_NONE ||
@@ -1505,7 +1569,9 @@ void common_moe_cache_fit(common_params & params) {
     // CPU share: the CPU takes the misses that the upload link is too slow for, and they are not cached
     // so the share falls as the cache holds more of the experts, and with most of them cached a share only costs
     // the compute buffers that are lent to the cache hold experts during generation too
-    const int64_t size_first = size_user > 0 ? (int64_t) size_user : std::min(room(m) - 8*MiB, host_model);
+    std::vector<int64_t> sizes = rooms(m);
+    const int64_t size_room  = split_auto ? set_split(sizes) : room(m) - 8*MiB;
+    const int64_t size_first = size_user > 0 ? (int64_t) size_user : std::min(size_room, host_model);
     const double  cached     = host_experts > 0 ? std::min((double) (size_first + lent)/(double) host_experts, 1.0) : 1.0;
     std::string line_share = string_format("%.2f, kept as given", (double) params.moe_cache_cpu_share);
     if (!keep.cpu_share) {
@@ -1520,6 +1586,10 @@ void common_moe_cache_fit(common_params & params) {
         } else if (!pinned && (ram_avail == 0 || ram_need > ram_avail)) {
             params.moe_cache_cpu_share = 0.0f;
             why = "the host experts do not fit in the available RAM";
+        } else if (pinned && n_caching > 1) {
+            // a share keeps all the devices from the lookup within the graph
+            params.moe_cache_cpu_share = 0.0f;
+            why = string_format("%zu devices have a cache, the CPU share runs within the graph with one only", n_caching);
         } else if (cached >= 0.5) {
             params.moe_cache_cpu_share = 0.0f;
             why = string_format("the cache holds %.0f%% of the experts", 100.0*cached);
@@ -1537,7 +1607,7 @@ void common_moe_cache_fit(common_params & params) {
     // decode runs on --threads; --threads-batch only matters for ubatches of 2 to 8 tokens
     const int32_t n_cpu = (int32_t) std::thread::hardware_concurrency();
     std::string line_threads = string_format("%d, batch %d (not changed)", params.cpuparams.n_threads, params.cpuparams_batch.n_threads);
-    if (params.moe_cache_cpu_share > 0.0f && pinned && m.devs.size() == 1 && n_cpu > 2) {
+    if (params.moe_cache_cpu_share > 0.0f && pinned && n_caching == 1 && n_cpu > 2) {
         const int32_t limit = n_cpu - 2;
         if (params.cpuparams.n_threads > limit && keep.threads) {
             if (!keep.cpu_share) {
@@ -1566,7 +1636,7 @@ void common_moe_cache_fit(common_params & params) {
     std::string line_size = string_format("%zu, kept as given", (size_t) (size_user/MiB));
     if (size_user == 0) {
         // size_first is 8 MiB under the room: the state of the cache on the device is not part of its size
-        int64_t size = size_first;
+        int64_t size = split_auto ? size_room : size_first;
         bool    ok   = false;
         bool    used_cache = true;
         for (int i = 0; i < 4 && size > 0 && !ok; i++) {
@@ -1575,20 +1645,25 @@ void common_moe_cache_fit(common_params & params) {
             if (!measure(mc)) {
                 break;
             }
-            // the device that is short lowers the size by its part of the cache
+            // a device that is short lowers its own part, or with a split that is given the size by its part of the cache
             double scale = 1.0;
             int64_t cache = 0;
             for (size_t id = 0; id < mc.devs.size(); id++) {
                 const int64_t cache_dev = (int64_t) mc.mem[id].context - (int64_t) m.mem[id].context;
                 const int64_t deficit   = -room_dev(mc, id);
                 cache += cache_dev;
+                if (split_auto) {
+                    sizes[id] = deficit > 0 ? std::min(sizes[id], cache_dev) - deficit - MiB : cache_dev > 0 ? sizes[id] : 0;
+                }
                 if (deficit > 0) {
                     scale = std::min(scale, cache_dev > deficit ? (double) (cache_dev - deficit)/(double) cache_dev : 0.0);
                 }
             }
             used_cache = cache > 0;
             ok         = used_cache && scale == 1.0;
-            if (!ok) {
+            if (!ok && split_auto) {
+                size = used_cache ? set_split(sizes) : 0;
+            } else if (!ok) {
                 size = used_cache ? (int64_t) ((double) size*scale) - MiB : 0;
             }
         }
@@ -1604,7 +1679,13 @@ void common_moe_cache_fit(common_params & params) {
             line_size = string_format("%" PRId64 " (%" PRId64 " free - %" PRId64 " model - %" PRId64 " context - %" PRId64 " compute - %" PRId64 " margin - 72, at most the %" PRId64 " MiB of host weights)",
                 size/MiB, d.free/MiB, (int64_t) d.model/MiB, (int64_t) d.context/MiB, (int64_t) d.compute/MiB, margin(0)/MiB, host_model/MiB);
         } else {
-            line_size = string_format("%" PRId64 " (what %zu devices have free after the model, the context, the compute buffers and the margins)", size/MiB, m.devs.size());
+            line_size = string_format("%" PRId64 " (what %zu devices have free after the model, the context, the compute buffers and the margins)", size/MiB, n_caching);
+        }
+    }
+    std::string arg_split;
+    if (m.devs.size() > 1) {
+        for (size_t i = 0; i < m.devs.size(); i++) {
+            arg_split += string_format("%s%.7g", i > 0 ? "," : "", (double) params.moe_cache_split[i]);
         }
     }
 
@@ -1615,10 +1696,14 @@ void common_moe_cache_fit(common_params & params) {
     LOG_INF("%s:   --moe-cache-cpu-share  : %s\n", __func__, line_share.c_str());
     LOG_INF("%s:   --threads              : %s\n", __func__, line_threads.c_str());
     LOG_INF("%s:   --moe-cache-mib        : %s\n", __func__, line_size.c_str());
-    LOG_INF("%s: same as: %s--moe-cache-mib %zu --moe-cache-cpu-share %.2f -lm %s -t %d -tb %d -ub %d%s\n", __func__, placement_user ? "" : "-cmoe ",
+    if (!arg_split.empty()) {
+        LOG_INF("%s:   --moe-cache-split      : %s (%s)\n", __func__, arg_split.c_str(), split_given ? "kept as given" : "MiB for each device");
+    }
+    LOG_INF("%s: same as: %s--moe-cache-mib %zu --moe-cache-cpu-share %.2f -lm %s -t %d -tb %d -ub %d%s%s\n", __func__, placement_user ? "" : "-cmoe ",
         (size_t) (params.moe_cache_size/MiB), (double) params.moe_cache_cpu_share, llama_load_mode_name(params.load_mode),
         params.cpuparams.n_threads, params.cpuparams_batch.n_threads, params.n_ubatch,
-        params.n_batch != n_batch_user ? string_format(" -b %d", params.n_batch).c_str() : "");
+        params.n_batch != n_batch_user ? string_format(" -b %d", params.n_batch).c_str() : "",
+        arg_split.empty() ? "" : (" --moe-cache-split " + arg_split).c_str());
 }
 
 void common_fit_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams) {

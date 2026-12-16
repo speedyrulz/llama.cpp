@@ -1372,6 +1372,9 @@ struct llama_moe_cache::impl {
             }
             split_sum += d.split;
         }
+        if (split_sum == 0.0 && has_cache_split) {
+            throw std::runtime_error("the MoE cache split gives nothing to the devices with experts in CPU memory");
+        }
         if (split_sum == 0.0) {
             // the devices do not report their free memory
             for (device & d : devices) {
