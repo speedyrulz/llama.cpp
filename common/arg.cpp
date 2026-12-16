@@ -3695,7 +3695,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_ENDPOINT_METRICS"));
     add_opt(common_arg(
         {"--endpoint-moe-cache"},
-        string_format("enable runtime release/restore of the MoE expert cache via POST /moe-cache (default: %s)", params.endpoint_moe_cache ? "enabled" : "disabled"),
+        string_format("enable the /moe-cache endpoint, which frees the MoE cache at runtime and allocates it again (default: %s)", params.endpoint_moe_cache ? "enabled" : "disabled"),
         [](common_params & params) {
             params.endpoint_moe_cache = true;
         }

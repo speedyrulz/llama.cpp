@@ -35,8 +35,6 @@
 #include <random>
 #include <utility>
 #include <fstream>
-#include <chrono>
-#include <condition_variable>
 #include <mutex>
 
 // fix problem with std::min and std::max
@@ -1050,44 +1048,6 @@ static bool add_mtmd_chunk(const server_slot & slot, const mtmd_input_chunk * ch
 // server_context_impl (private implementation)
 //
 
-// MoE expert-cache release/restore: an HTTP handler stores the command here and the decode thread applies it at the top of update_slots(), where no graph runs. The mirrors are written on the decode thread and read by the HTTP threads.
-static std::atomic<int>        g_moe_cache_cmd{0};       // 0 = none, 1 = release, 2 = restore
-static std::atomic<int>        g_moe_cache_state{LLAMA_MOE_CACHE_STATE_DISABLED};
-static std::atomic<size_t>     g_moe_cache_reclaimed{0};  // MiB
-static std::atomic<size_t>     g_moe_cache_configured{0}; // bytes, set when the context is created
-static std::mutex              g_moe_cache_mutex;
-static std::condition_variable g_moe_cache_cv;
-static uint64_t                g_moe_cache_seq = 0; // guarded by g_moe_cache_mutex; bumped per applied transition
-
-static json get_moe_cache_json() {
-    const char * state = "disabled";
-    switch (g_moe_cache_state.load()) {
-        case LLAMA_MOE_CACHE_STATE_ACTIVE:   state = "active";   break;
-        case LLAMA_MOE_CACHE_STATE_RELEASED: state = "released"; break;
-        default: break;
-    }
-    return json {
-        { "state",          state },
-        { "configured_mib", g_moe_cache_configured.load() >> 20 },
-        { "reclaimed_mib",  g_moe_cache_reclaimed.load() },
-    };
-}
-
-// hand a transition to the decode thread and wait for it; on timeout the command stays queued and the caller polls GET /moe-cache
-static bool moe_cache_transition(server_queue & queue_tasks, int cmd) {
-    queue_tasks.wait_until_no_sleep();
-    bool applied;
-    {
-        std::unique_lock<std::mutex> lock(g_moe_cache_mutex);
-        const uint64_t seq = g_moe_cache_seq;
-        g_moe_cache_cmd.store(cmd);
-        // update_slots() runs at least once per second while the queue is awake
-        applied = g_moe_cache_cv.wait_for(lock, std::chrono::seconds(5), [&] { return g_moe_cache_seq != seq; });
-    }
-    queue_tasks.release_inflight();
-    return applied;
-}
-
 struct server_context_impl {
     friend struct server_context;
 
@@ -1145,6 +1105,34 @@ public:
 
     void reset_metrics_bucket() {
         metrics.reset_bucket();
+    }
+
+    // thread-safe, also while sleeping
+    json moe_cache_to_json() {
+        std::lock_guard<std::mutex> lock(moe_cache.mutex);
+        const char * state = "disabled";
+        switch (moe_cache.state) {
+            case LLAMA_MOE_CACHE_STATE_DISABLED: break;
+            case LLAMA_MOE_CACHE_STATE_ACTIVE:   state = "active";   break;
+            case LLAMA_MOE_CACHE_STATE_RELEASED: state = "released"; break;
+        }
+        return json {
+            { "state",          state },
+            { "configured_mib", moe_cache.configured >> 20 },
+            { "reclaimed_mib",  moe_cache.reclaimed >> 20 },
+        };
+    }
+
+    // while sleeping there is no context: only keep the request for when the server wakes up
+    // returns false if the context exists
+    bool moe_cache_set_sleeping(bool release, bool & ok) {
+        std::lock_guard<std::mutex> lock(moe_cache.mutex);
+        if (moe_cache.loaded) {
+            return false;
+        }
+        ok = moe_cache.state != LLAMA_MOE_CACHE_STATE_DISABLED;
+        moe_cache.released = ok && release;
+        return true;
     }
 
 private:
@@ -1242,12 +1230,59 @@ private:
         ctx_tgt = nullptr;
         model_tgt = nullptr;
 
-        // the context (and with it the MoE expert cache) is gone: everything is back to the caller
-        g_moe_cache_state.store(g_moe_cache_configured.load() > 0 ? LLAMA_MOE_CACHE_STATE_RELEASED : LLAMA_MOE_CACHE_STATE_DISABLED);
-        g_moe_cache_reclaimed.store(g_moe_cache_configured.load() >> 20);
-
         mtmd_free(mctx);
         mctx = nullptr;
+    }
+
+    // the state of the MoE cache for the HTTP threads, also valid while sleeping
+    struct moe_cache_status {
+        std::mutex mutex;
+        bool       loaded     = false; // the context exists
+        bool       released   = false; // released on request, also after sleeping
+        size_t     configured = 0;     // bytes
+        size_t     reclaimed  = 0;     // bytes of device memory
+        enum llama_moe_cache_state state = LLAMA_MOE_CACHE_STATE_DISABLED;
+    } moe_cache;
+
+    // the caller holds moe_cache.mutex and no graph runs
+    bool moe_cache_set(bool release) {
+        const size_t held = llama_moe_cache_size(ctx_tgt);
+        const bool changed = release ? llama_moe_cache_release(ctx_tgt) : llama_moe_cache_restore(ctx_tgt);
+        moe_cache.state    = llama_moe_cache_get_state(ctx_tgt);
+        moe_cache.released = moe_cache.state == LLAMA_MOE_CACHE_STATE_RELEASED;
+        if (!moe_cache.released) {
+            moe_cache.reclaimed = 0;
+        } else if (changed) {
+            moe_cache.reclaimed = held;
+        }
+        const bool ok = moe_cache.state == (release ? LLAMA_MOE_CACHE_STATE_RELEASED : LLAMA_MOE_CACHE_STATE_ACTIVE);
+        if (ok) {
+            SRV_INF("MoE cache %s\n", release ? "released" : "restored");
+        } else {
+            SRV_WRN("failed to %s the MoE cache\n", release ? "release" : "restore");
+        }
+        return ok;
+    }
+
+    void moe_cache_on_load() {
+        std::lock_guard<std::mutex> lock(moe_cache.mutex);
+        moe_cache.loaded     = true;
+        moe_cache.configured = params_base.moe_cache_size;
+        moe_cache.reclaimed  = 0;
+        moe_cache.state      = llama_moe_cache_get_state(ctx_tgt);
+        if (moe_cache.released) {
+            moe_cache_set(true);
+        }
+    }
+
+    // the cache is freed with the context
+    void moe_cache_on_sleep() {
+        std::lock_guard<std::mutex> lock(moe_cache.mutex);
+        moe_cache.loaded = false;
+        if (moe_cache.state == LLAMA_MOE_CACHE_STATE_ACTIVE) {
+            moe_cache.reclaimed = llama_moe_cache_size(ctx_tgt);
+            moe_cache.state     = LLAMA_MOE_CACHE_STATE_RELEASED;
+        }
     }
 
     void handle_sleeping_state(bool new_state) {
@@ -1258,6 +1293,7 @@ private:
                 // note: for sleeping == false, event is emitted by load_model()
             }
             SRV_INF("%s", "server is entering sleeping state\n");
+            moe_cache_on_sleep();
             destroy();
         } else {
             SRV_INF("%s", "server is exiting sleeping state\n");
@@ -1427,11 +1463,6 @@ private:
             SRV_ERR("%s", "encoder-decoder models only support one slot (-np 1)\n");
             return false;
         }
-
-        // the observability mirrors start from the real state of the fresh context
-        g_moe_cache_configured.store(params_base.moe_cache_size);
-        g_moe_cache_state.store(llama_moe_cache_get_state(ctx_tgt));
-        g_moe_cache_reclaimed.store(0);
 
         try {
             decision.init(model_tgt);
@@ -1756,6 +1787,8 @@ private:
 
         // propagate new defaults back to caller
         params = params_base;
+
+        moe_cache_on_load();
 
         if (!is_resume) {
             return init();
@@ -3518,6 +3551,17 @@ private:
                     res->id = task.id;
                     queue_results.send(std::move(res));
                 } break;
+            case SERVER_TASK_TYPE_MOE_CACHE:
+                {
+                    auto res = std::make_unique<server_task_result_moe_cache>();
+                    res->id = task.id;
+                    {
+                        std::lock_guard<std::mutex> lock(moe_cache.mutex);
+                        res->ok = moe_cache_set(task.moe_cache_release);
+                    }
+                    res->moe_cache = moe_cache_to_json();
+                    queue_results.send(std::move(res));
+                } break;
         }
 
         return true;
@@ -3658,21 +3702,6 @@ private:
     }
 
     void update_slots() {
-        // apply a queued transition before anything decodes in this iteration: no graph runs here
-        if (const int cmd = g_moe_cache_cmd.exchange(0)) {
-            if (ctx_tgt) {
-                const bool ok  = cmd == 1 ? llama_moe_cache_release(ctx_tgt) : llama_moe_cache_restore(ctx_tgt);
-                const int  state = llama_moe_cache_get_state(ctx_tgt);
-                g_moe_cache_state.store(state);
-                g_moe_cache_reclaimed.store(state == LLAMA_MOE_CACHE_STATE_RELEASED ? g_moe_cache_configured.load() >> 20 : 0);
-                SRV_INF("moe_cache: %s (ok=%d)\n", cmd == 1 ? "released" : "restored", (int) ok);
-            }
-            {
-                std::lock_guard<std::mutex> lock(g_moe_cache_mutex);
-                g_moe_cache_seq++;
-            }
-            g_moe_cache_cv.notify_all();
-        }
 #ifdef DEBUG_TIMINGS
         static int64_t t_prev = 0;
         int64_t t_start = ggml_time_us();
@@ -5807,7 +5836,7 @@ static json get_res_models(const server_context_meta & meta) {
     };
 }
 
-static json get_res_props(const server_context_meta & meta, const common_params & params, bool is_sleeping) {
+static json get_res_props(const server_context_meta & meta, const common_params & params, const json & moe_cache, bool is_sleeping) {
     // note: do NOT use ctx_server here, otherwise it's not possible to use this during sleep
 
     task_params tparams;
@@ -5835,7 +5864,7 @@ static json get_res_props(const server_context_meta & meta, const common_params 
         { "endpoint_slots",              params.endpoint_slots },
         { "endpoint_props",              params.endpoint_props },
         { "endpoint_metrics",            params.endpoint_metrics },
-        { "moe_cache",                   get_moe_cache_json() },
+        { "moe_cache",                   moe_cache },
         { "ui",                          params.ui },
         { "ui_settings",                 meta.json_ui_settings },
         { "chat_template",               tmpl_default },
@@ -6046,7 +6075,7 @@ void server_routes::init_routes() {
             std::unique_lock<std::mutex> lock(mutex_cache);
             res->ok(cached_props);
         } else {
-            res->ok(get_res_props(*meta, params, false));
+            res->ok(get_res_props(*meta, params, ctx_server.moe_cache_to_json(), false));
         }
         return res;
     };
@@ -6065,35 +6094,65 @@ void server_routes::init_routes() {
 
     this->get_moe_cache = [this](const server_http_req &) {
         auto res = create_response(true);
-        res->ok({{ "moe_cache", get_moe_cache_json() }});
+        // note: of ctx_server only use the MoE cache status here, this endpoint must be accessible during sleep
+        if (!params.endpoint_moe_cache) {
+            res->error(format_error_response("This server does not support the MoE cache endpoint. Start it with `--endpoint-moe-cache`", ERROR_TYPE_NOT_SUPPORTED));
+            return res;
+        }
+        res->ok({{ "moe_cache", ctx_server.moe_cache_to_json() }});
         return res;
     };
 
     this->post_moe_cache = [this](const server_http_req & req) {
-        auto res = create_response();
+        // a sleeping server has already freed the cache, do not load the model for it
+        auto res = create_response(true);
         if (!params.endpoint_moe_cache) {
-            res->error(format_error_response("This server does not support changing the MoE expert cache. Start it with `--endpoint-moe-cache`", ERROR_TYPE_NOT_SUPPORTED));
+            res->error(format_error_response("This server does not support the MoE cache endpoint. Start it with `--endpoint-moe-cache`", ERROR_TYPE_NOT_SUPPORTED));
             return res;
         }
-        json data = json::parse(req.body);
-        const std::string action = data.value("action", "");
-        int cmd = 0;
-        if (action == "release") {
-            cmd = 1;
-        } else if (action == "restore") {
-            cmd = 2;
-        }
-        if (cmd == 0) {
+        const json body = json::parse(req.body);
+        const std::string action = json_value(body, "action", std::string());
+        if (action != "release" && action != "restore") {
             res->error(format_error_response("\"action\" must be \"release\" or \"restore\"", ERROR_TYPE_INVALID_REQUEST));
             return res;
         }
-        // on timeout the transition stays queued, so report the state as it is
-        const bool applied = moe_cache_transition(queue_tasks, cmd);
-        res->ok({
-            { "applied",   applied },
-            { "moe_cache", get_moe_cache_json() },
-        });
-        return res;
+        const bool release = action == "release";
+
+        while (true) {
+            bool ok;
+            if (ctx_server.moe_cache_set_sleeping(release, ok)) {
+                res->ok({
+                    { "applied",   release || !ok }, // a restore waits until the server wakes up
+                    { "ok",        ok },
+                    { "moe_cache", ctx_server.moe_cache_to_json() },
+                });
+                return res;
+            }
+
+            {
+                server_task task(SERVER_TASK_TYPE_MOE_CACHE);
+                task.id = res->rd.get_new_id();
+                task.moe_cache_release = release;
+                res->rd.post_task(std::move(task), true); // high-priority task
+            }
+
+            // a task posted right before sleeping is never processed, do not wait for it
+            auto result = res->rd.next([&]{
+                return req.should_stop() || queue_tasks.is_sleeping();
+            });
+            if (result) {
+                if (result->is_error()) {
+                    res->error(result->to_json());
+                } else {
+                    res->ok(result->to_json());
+                }
+                return res;
+            }
+            if (req.should_stop()) {
+                return res;
+            }
+            res = create_response(true);
+        }
     };
 
     this->post_infill = [this](const server_http_req & req) {
@@ -7486,7 +7545,7 @@ void server_routes::update_cached_responses(bool is_sleeping) {
 
     if (is_sleeping) {
         cached_models  = get_res_models(*meta);
-        cached_props   = get_res_props(*meta, params, true);
+        cached_props   = get_res_props(*meta, params, ctx_server.moe_cache_to_json(), true);
         cached_metrics = ctx_server.get_metrics();
 
         should_reset_buckets = false;

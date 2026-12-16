@@ -230,6 +230,7 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `--cache-prompt, --no-cache-prompt` | whether to enable prompt caching (default: enabled)<br/>(env: LLAMA_ARG_CACHE_PROMPT) |
 | `--cache-reuse N` | min chunk size to attempt reusing from the cache via KV shifting, requires prompt caching to be enabled (default: 0)<br/>[(card)](https://ggml.ai/f0.png)<br/>(env: LLAMA_ARG_CACHE_REUSE) |
 | `--metrics` | enable prometheus compatible metrics endpoint (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_METRICS) |
+| `--endpoint-moe-cache` | enable the /moe-cache endpoint, which frees the MoE cache at runtime and allocates it again (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_MOE_CACHE) |
 | `--props` | enable changing global properties via POST /props (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_PROPS) |
 | `--slots, --no-slots` | expose slots monitoring endpoint (default: enabled)<br/>(env: LLAMA_ARG_ENDPOINT_SLOTS) |
 | `--slot-save-path PATH` | path to save slot kv cache (default: disabled)<br/>(env: LLAMA_ARG_SLOT_SAVE_PATH) |
@@ -1089,25 +1090,44 @@ To use this endpoint with POST method, you need to start server with `--props`
 
 ### GET `/moe-cache`: Report the state of the MoE expert cache.
 
-Returns the same `moe_cache` object that `/props` carries:
+To use this endpoint and the POST one, you need to start the server with `--endpoint-moe-cache`. With `--api-key`, both need the key.
+
+It returns the same `moe_cache` object as `/props`:
 
 ```json
 {"moe_cache": {"state": "active", "configured_mib": 8192, "reclaimed_mib": 0}}
 ```
 
-`state` is `disabled` (no cache configured), `active` (allocated and serving) or `released` (configured but currently freed). `reclaimed_mib` is the memory a release has returned: `configured_mib` while released, `0` while active. An external scheduler can poll this before loading a second model to confirm the VRAM is actually back.
+- `state`: `disabled` (no `--moe-cache-mib`), `active` or `released`
+- `configured_mib`: the size from `--moe-cache-mib`
+- `reclaimed_mib`: the device memory that the release gave back, 0 while the cache is active
+
+This request does not wait for a running batch and does not wake up a [sleeping](#sleeping-on-idle) server. While the server sleeps, the state is `released`, because the context and its cache are freed.
 
 ### POST `/moe-cache`: Release or restore the MoE expert cache at runtime.
 
-To use this endpoint with POST method, you need to start server with `--endpoint-moe-cache`
-
-The body selects the action:
+Use it to lend the device memory of the cache to another program. The model, the context and the KV cache of every slot stay, and running requests continue, slower while the cache is released.
 
 ```sh
 curl http://localhost:8080/moe-cache -H 'Content-Type: application/json' -d '{"action": "release"}'
 ```
 
-`action` is `release` (free the cache device memory while every slot's KV stays intact; decoding continues on the host experts) or `restore` (allocate it again). The response carries `applied` - `false` means the transition is still queued, poll `GET /moe-cache` until the state changes - and the resulting `moe_cache` object. The transition is applied on the decode thread between decode steps, so running streams keep decoding through it, just slower while released.
+`action` is `release` or `restore`. The change is applied between two batches, and the response is sent after it:
+
+```json
+{"applied": true, "ok": true, "moe_cache": {"state": "released", "configured_mib": 8192, "reclaimed_mib": 8190}}
+```
+
+- `ok`: `true` if the cache is now in the requested state, also if it was before the request. Check it, the HTTP status is 200 in both cases
+- `applied`: `false` only for a `restore` while the server sleeps: the cache comes back when the server wakes up
+
+`release` fails if some experts are not in host memory, because only the cache can read them. `restore` fails if the cache does not fit in the free device memory. The server then continues without the cache, and you can try again later. A restored cache starts empty and fills during generation.
+
+A release stays in effect when the server sleeps and wakes up. On wake-up the server allocates the cache for a short time before it frees it again.
+
+The compute buffers are not freed. With several GPUs and no `--tensor-split`, a restore splits the cache by the memory that is free at that time.
+
+In router mode, name the model: `"model"` in the POST body, or the `model` query parameter of `GET /moe-cache`.
 
 ### POST `/embeddings`: non-OpenAI-compatible embeddings API
 
