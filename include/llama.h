@@ -566,7 +566,9 @@ extern "C" {
                      struct llama_model * model,
             struct llama_context_params   params);
 
-    // Release the device-resident MoE expert cache, returning its memory while the context, its weights and its KV stay alive; generation continues on the host experts. Call only while no graph is executing (same contract as llama_decode). Returns false when there is nothing to do.
+    // Release the MoE expert cache: its device memory comes back while the context, weights and KV stay alive.
+    // Generation continues on the host experts. Call while no graph runs (same contract as llama_decode).
+    // False when there is nothing to do, or when some experts are not in host memory: only the cache reads them.
     LLAMA_API bool llama_moe_cache_release(struct llama_context * ctx);
     LLAMA_API bool llama_moe_cache_restore(struct llama_context * ctx);
 

@@ -678,6 +678,11 @@ bool llama_context::moe_cache_release() {
         return false;
     }
 
+    // the graph reads experts that are not in host memory only from the cache, so it cannot be released
+    if (llama_moe_cache::required(model)) {
+        return false;
+    }
+
     // drain any in-flight async work (e.g. queued expert copies) before freeing the buffer
     synchronize();
 
