@@ -53,9 +53,9 @@ enum llama_moe_cache_scale {
 class llama_moe_cache {
 public:
     // backends are all the backends of the context, each GPU gets its own cache of the given size for the layers assigned to it
-    // cpu_share is the share of the misses computed on the CPU instead of uploaded
+    // cpu_share is the share of the misses computed on the CPU instead of uploaded; split overrides how size is divided across devices (size: llama_max_devices())
     // when the mmap'd experts do not fit in the RAM, the uploaded experts are read from the model files with direct I/O instead of through mmap
-    llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share);
+    llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, const float * split = nullptr);
     ~llama_moe_cache();
 
     // true if some experts are in a CPU buffer that is not host memory: they can only be read from the cache
@@ -107,6 +107,9 @@ public:
 
     // the largest ubatch that copies no host experts to a device, 0 if none
     uint32_t borrow_n_tokens() const;
+
+    // the same for one device of a model, before a cache exists: 0 also if the device cannot lend its compute buffer (see borrow_backends)
+    static uint32_t borrow_n_tokens(const llama_model & model, ggml_backend_dev_t dev);
 
     // the devices that can lend their compute buffer
     std::vector<ggml_backend_t> borrow_backends() const;
