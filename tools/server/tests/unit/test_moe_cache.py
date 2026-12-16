@@ -137,10 +137,16 @@ def test_running_request_continues(monkeypatch):
 
 
 @needs_gpu
-def test_release_survives_sleep(monkeypatch):
+@pytest.mark.parametrize("fit", [False, True])
+def test_release_survives_sleep(monkeypatch, fit: bool):
     start_moe(monkeypatch)
+    if fit:
+        monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_MIB")
+        monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_FIT", "1")
     server.sleep_idle_seconds = 1
     server.start()
+    configured = state()["configured_mib"]
+    assert state() == {"state": "active", "configured_mib": configured, "reclaimed_mib": 0} and configured > 0
     assert post("release")["ok"]
     wait_for_sleep()
     assert state()["state"] == "released"
@@ -153,7 +159,7 @@ def test_release_survives_sleep(monkeypatch):
     assert res["ok"] and not res["applied"]
     assert server.make_request("GET", "/props").body["is_sleeping"] is True
     complete()
-    assert state()["state"] == "active"
+    assert state() == {"state": "active", "configured_mib": configured, "reclaimed_mib": 0}
 
     # sleeping frees the cache, a release while sleeping keeps it free
     wait_for_sleep()

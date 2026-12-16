@@ -329,6 +329,8 @@ private:
     // reserve a small ubatch graph on a new scheduler, returns the compute buffer size it needs on each device that can lend it to the MoE cache
     std::vector<std::pair<ggml_backend_t, size_t>> moe_cache_borrow_reserve(const llama_memory_context_i * mctx);
 
+    std::unique_ptr<llama_moe_cache> moe_cache_create(bool no_alloc) const;
+
     // false if a new MoE cache does not fit in the free device memory
     bool moe_cache_fits() const;
 
@@ -373,6 +375,7 @@ private:
 
     llama_memory_ptr memory;
     llama_moe_cache_ptr moe_cache;
+    std::vector<float> moe_cache_split; // a copy to restore the cache, the caller can free its own
 
     // the part of the compute buffers that the small ubatches need, measured while the scheduler is new (see moe_cache_borrow_reserve)
     std::vector<std::pair<ggml_backend_t, size_t>> moe_cache_borrow_need;

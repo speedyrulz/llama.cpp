@@ -268,6 +268,10 @@ class Qwen3Model(Qwen2Model):
         true_row = data_torch[self.token_true_id]
         return torch.stack([true_row, false_row], dim=0)
 
+    def _hadamard_can_fold(self, name: str) -> bool:
+        # the rerank head is written as cls.output, without the transform
+        return not (self.is_rerank and "lm_head" in name) and super()._hadamard_can_fold(name)
+
     def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
         if self.is_rerank:
             is_tied_head = self.is_tied_embeddings and "embed_tokens" in name

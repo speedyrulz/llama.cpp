@@ -1991,11 +1991,13 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
         float    cpu_share;
         uint32_t n_ubatch; // the MoE cache is only used for small ubatches
         bool     all_devs;
+        bool     cache_split = false; // give a split instead of following the free memory
     };
     const experts_config experts_configs[] = {
         { host_experts_overrides,     "host",      true,    cache_size, 0.0f,   2, false },
         { host_experts_overrides,     "CPU share", true,     2304*1024, 0.5f,   2, false },
         { host_experts_overrides,     "split",     true,  2*cache_size, 0.0f,   2, true  },
+        { host_experts_overrides,     "uneven",    true,  3*cache_size, 0.0f,   2, true, true },
         { host_experts_overrides,     "large ub",  true,    cache_size, 0.0f, 256, false }, // can borrow the compute buffer
         { non_host_experts_overrides, "non-host",  false,   cache_size, 0.0f,   2, false },
     };
@@ -2051,6 +2053,14 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
             ctx_params.moe_cache_size      = cfg.cache_size;
             ctx_params.moe_cache_cpu_share = cfg.cpu_share;
 
+            // only the first context reads the split from here
+            std::vector<float> cache_split(llama_max_devices(), 0.0f);
+            if (cfg.cache_split) {
+                cache_split[0] = 1.0f;
+                cache_split[1] = 2.0f;
+                ctx_params.moe_cache_split = cache_split.data();
+            }
+
             // b is never released
             llama_context_ptr lctx_a(llama_init_from_model(model.get(), ctx_params));
             llama_context_ptr lctx_b(llama_init_from_model(model.get(), ctx_params));
@@ -2058,6 +2068,7 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
                 throw std::runtime_error("failed to create llama context");
             }
             llama_context * a = lctx_a.get();
+            std::fill(cache_split.begin(), cache_split.end(), -1.0f);
 
             const std::vector<llama_token> tokens = get_tokens(256, 128, seed);
             llama_pos pos = 0;
@@ -2070,6 +2081,13 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
                     nmse_worst = std::isfinite(err) ? std::max(nmse_worst, err) : INFINITY;
                     pos += n;
                 }
+            };
+            auto sizes_dev = [&]() {
+                std::vector<size_t> res;
+                for (const auto & [buft, data] : llama_get_memory_breakdown(a)) {
+                    res.push_back(data.context);
+                }
+                return res;
             };
             auto n_borrowed = [&]() {
                 int32_t res = 0;
@@ -2091,6 +2109,7 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
 
             const size_t  size_active = llama_moe_cache_size(a);
             const int32_t borrowed    = n_borrowed();
+            const std::vector<size_t> sizes_active = sizes_dev();
             check(llama_moe_cache_get_state(a) == LLAMA_MOE_CACHE_STATE_ACTIVE && size_active > 0, "active at start");
             check(!llama_moe_cache_restore(a), "restore of an active cache is refused");
 
@@ -2117,8 +2136,8 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
 
                 check(llama_moe_cache_restore(a), "restore");
                 check(llama_moe_cache_get_state(a) == LLAMA_MOE_CACHE_STATE_ACTIVE && llama_moe_cache_size(a) > 0, "active after restore");
-                // with more devices the split follows their free memory
-                check(cfg.all_devs || llama_moe_cache_size(a) == size_active, "size after restore");
+                // with more devices and no given split, the cache follows their free memory
+                check((cfg.all_devs && !cfg.cache_split) || (llama_moe_cache_size(a) == size_active && sizes_dev() == sizes_active), "size after restore");
                 check(n_borrowed() == borrowed, "borrowed layers after restore");
                 decode({ 1, 40, 1 });
             }
@@ -2148,6 +2167,10 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
             {
                 llama_context_params released_params = ctx_params;
                 released_params.moe_cache_released = true;
+                if (cfg.cache_split) {
+                    cache_split[0] = 1.0f;
+                    cache_split[1] = 2.0f;
+                }
                 lctx_a.reset();
                 lctx_a.reset(llama_init_from_model(model.get(), released_params));
                 a = lctx_a.get();

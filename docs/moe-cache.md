@@ -6,8 +6,10 @@ The experts can also be in a CPU buffer that is not host memory, for example a b
 
 | Argument | |
 |---|---|
-| `--moe-cache-mib N` | cache size in MiB, split among the GPUs like the layers (default: 0, disabled) |
+| `--moe-cache-mib N` | cache size in MiB, split among the GPUs by `--moe-cache-split`, `--tensor-split`, or free memory (default: 0, disabled) |
+| `--moe-cache-split N0,N1,...` | proportion of the cache allocated on each GPU, independent of `--tensor-split` (default: follow `--tensor-split` or free memory) |
 | `--moe-cache-cpu-share F` | share of the cache misses computed on the CPU from the host experts instead of uploaded, once the cache is full (default: 0) |
+| `--moe-cache-fit` | pick the arguments that are not given, see [Picking the arguments](#picking-the-arguments) |
 
 With the CUDA backend and host experts that are loaded into pinned memory (`-lm none`, `-lm mlock`, `-lm dio`), batches of up to 8 tokens look up the cache and copy the missing experts on the device, within the graph, without a round trip to the host per layer. With a CPU share, the device picks the misses left to the CPU and passes them to the host from within the graph; the CPU computes them while the device computes the other experts. This needs all the cached layers on one device and threads (`-t`, `-tb`) that leave at least 2 CPUs free. When other programs use all the CPUs it is much slower than the lookup on the host. This is not used with mmap'd experts, also when they are pinned in place; `LLAMA_MOE_CACHE_IN_GRAPH=0` turns it off.
 
@@ -39,6 +41,24 @@ With `--endpoint-moe-cache`, `POST /moe-cache` of `llama-server` frees the devic
 While the cache is released, the experts are read from host memory, as without `--moe-cache-mib`. The part of the cache in the compute buffer is not returned to the system. A restored cache uses it again, unless the context or a draft context that shares the compute buffer was created while the cache was released.
 
 ## Picking the arguments
+
+`--moe-cache-fit` picks the arguments from the free memory and the CPUs when the model is loaded. An argument that you give is kept. The choices are logged in one block, with a command line that gives the same result.
+
+```bash
+build/bin/llama-server -m model.gguf --moe-cache-fit
+```
+
+| Argument | Choice |
+|---|---|
+| experts in host memory | none and no cache, when the model fits in the free device memory with the margin of `--fit-target`; all of them (as `-cmoe`) otherwise |
+| `--ubatch-size`, `--batch-size` | A prompt uploads the experts that it uses once per ubatch, so a larger ubatch is faster, and its compute buffers take memory from the cache. Where the cache keeps experts in the compute buffers while only small ubatches run (CUDA and HIP, up to 31 sequences), that memory is not lost during generation: the largest of 8192, 4096, 2048 and 1024 whose larger compute buffers take at most half of the memory left for the cache, and `--batch-size` is raised to it. A given `--batch-size` is kept and limits the ubatch. On other devices: `--batch-size` (at most 2048), when they take at most a quarter; else 1024 by the same test |
+| `--load-mode` | `none`, with the CUDA backend and when the host weights and 4 GiB more fit in the available RAM (on Windows also in half of the RAM minus 4 GiB, divided among the GPUs): the host experts are in pinned memory, which the lookup within the graph needs. `dio` when the RAM cannot hold the file in the page cache next to the pinned copy. Tensors that are read on demand (`--lazy-mode`) are not loaded and do not count |
+| `--moe-cache-cpu-share` | by the part of the host experts that the cache holds during generation, with the compute buffers that it uses. With pinned host experts: 0.75 below a quarter, 0.5 below a half. With mmap'd host experts that fit in the available RAM: 0.9 below a half. 0 from a half on, with pinned host experts and a cache on more than one device, on an integrated GPU, with other backends, and when the given `--threads` leave fewer than 2 CPUs free |
+| `--threads`, `--threads-batch` | lowered to the number of CPUs minus 2, if they are higher and the CPU share can run within the graph |
+| `--moe-cache-mib` | the free device memory minus the model, the context, the compute buffers and the margin of `--fit-target` |
+| `--moe-cache-split` | with more than one GPU: what each GPU has left by the same rule, and nothing for a GPU without experts in host memory. A split that is given is kept, and the cache is then as large as the GPU with the least room for its part allows |
+
+The CPU share is not measured on the machine: the best value is higher when the RAM is fast against the link to the device, and lower when it is slow. The script below measures it, with the lookup on the host.
 
 Put the script in front of your server command:
 

@@ -643,8 +643,11 @@ llama_context::llama_context(
         }
 
         if (cparams.moe_cache_size > 0) {
+            if (params.moe_cache_split != nullptr) {
+                moe_cache_split.assign(params.moe_cache_split, params.moe_cache_split + model.n_devices());
+            }
             if (!params.moe_cache_released || llama_moe_cache::required(model)) {
-                moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
+                moe_cache = moe_cache_create(model.no_alloc());
             }
         } else if (llama_moe_cache::required(model)) {
             throw std::runtime_error("the experts that are not in host memory need a MoE cache (moe_cache_size > 0)");
@@ -673,6 +676,11 @@ llama_context::llama_context(
     if (sched_child) {
         ctx_parent->ctx_children.push_back(this);
     }
+}
+
+std::unique_ptr<llama_moe_cache> llama_context::moe_cache_create(bool no_alloc) const {
+    return std::make_unique<llama_moe_cache>(model, no_alloc, backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share,
+            moe_cache_split.empty() ? nullptr : moe_cache_split.data());
 }
 
 bool llama_context::moe_cache_release() {
@@ -707,8 +715,7 @@ void llama_context::moe_cache_drop() {
 }
 
 bool llama_context::moe_cache_fits() const {
-    const llama_moe_cache probe(model, true, backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
-    const auto need = probe.memory_breakdown();
+    const auto need = moe_cache_create(true)->memory_breakdown();
 
     for (size_t i = 0; i < backend_ptrs.size(); ++i) {
         ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
@@ -742,7 +749,7 @@ bool llama_context::moe_cache_restore() {
             return false;
         }
 
-        moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
+        moe_cache = moe_cache_create(model.no_alloc());
 
         moe_cache_borrow_again = true;
         sched_need_reserve = true;
@@ -4911,6 +4918,7 @@ llama_context_params llama_context_default_params() {
         /*.type_v                      =*/ GGML_TYPE_F16,
         /*.moe_cache_size              =*/ 0,
         /*.moe_cache_cpu_share         =*/ 0.0f,
+        /*.moe_cache_split             =*/ nullptr,
         /*.abort_callback              =*/ nullptr,
         /*.abort_callback_data         =*/ nullptr,
         /*.embeddings                  =*/ false,

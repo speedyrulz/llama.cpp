@@ -79,8 +79,10 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `-ot, --override-tensor <tensor name pattern>=<buffer type>,...` | override tensor buffer type<br/>(env: LLAMA_ARG_OVERRIDE_TENSOR) |
 | `-cmoe, --cpu-moe` | keep all Mixture of Experts (MoE) weights in the CPU<br/>(env: LLAMA_ARG_CPU_MOE) |
 | `-ncmoe, --n-cpu-moe N` | keep the Mixture of Experts (MoE) weights of the first N layers in the CPU<br/>(env: LLAMA_ARG_N_CPU_MOE) |
-| `--moe-cache-mib N` | GPU cache size in MiB for the MoE experts kept in the CPU. with multiple GPUs, it is split among them like the layers (--tensor-split) (default: 0, disabled)<br/>(env: LLAMA_ARG_MOE_CACHE_MIB) |
+| `--moe-cache-mib N` | GPU cache size in MiB for the MoE experts kept in the CPU. with multiple GPUs, it is split among them by --moe-cache-split, --tensor-split, or free memory (default: 0, disabled)<br/>(env: LLAMA_ARG_MOE_CACHE_MIB) |
+| `--moe-cache-split N0,N1,N2,...` | fraction of the MoE cache to allocate on each GPU, comma-separated list of proportions, e.g. 1,2 (default: follow --tensor-split or free memory)<br/>(env: LLAMA_ARG_MOE_CACHE_SPLIT) |
 | `--moe-cache-cpu-share F` | share of the MoE cache misses that the CPU computes from the host experts instead of uploading them to the GPU once the cache is full, from 0 to 1 (default: 0.00)<br/>(env: LLAMA_ARG_MOE_CACHE_CPU_SHARE) |
+| `--moe-cache-fit` | pick the MoE cache arguments that are not given from the free memory and the CPUs: the experts kept in the CPU, --moe-cache-mib, --moe-cache-split, --moe-cache-cpu-share, --load-mode, --threads, --threads-batch, --ubatch-size and --batch-size<br/>(env: LLAMA_ARG_MOE_CACHE_FIT) |
 | `-ncffn, --n-cpu-ffn N` | keep the dense FFN weights of the first N layers in the CPU<br/>(dense models; for MoE expert weights use --n-cpu-moe)<br/>(env: LLAMA_ARG_N_CPU_FFN) |
 | `-ngl, --gpu-layers, --n-gpu-layers N` | max. number of layers to store in VRAM, either an exact number, 'auto', or 'all' (default: auto)<br/>(env: LLAMA_ARG_N_GPU_LAYERS) |
 | `-sm, --split-mode {none,layer,row,tensor}` | how to split the model across multiple GPUs, one of:<br/>- none: use one GPU only<br/>- layer (default): split layers and KV across GPUs (pipelined)<br/>- row: split weight across GPUs by rows (parallelized)<br/>- tensor: split weights and KV across GPUs (parallelized, EXPERIMENTAL)<br/>(env: LLAMA_ARG_SPLIT_MODE) |
@@ -1098,8 +1100,8 @@ It returns the same `moe_cache` object as `/props`:
 {"moe_cache": {"state": "active", "configured_mib": 8192, "reclaimed_mib": 0}}
 ```
 
-- `state`: `disabled` (no `--moe-cache-mib`), `active` or `released`
-- `configured_mib`: the size from `--moe-cache-mib`
+- `state`: `disabled` (no `--moe-cache-mib`, or `--moe-cache-fit` picked no cache), `active` or `released`
+- `configured_mib`: the size from `--moe-cache-mib`, or the one that `--moe-cache-fit` picked
 - `reclaimed_mib`: the device memory that the release gave back, 0 while the cache is active
 
 This request does not wait for a running batch and does not wake up a [sleeping](#sleeping-on-idle) server. While the server sleeps, the state is `released`, because the context and its cache are freed.
