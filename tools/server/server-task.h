@@ -31,6 +31,7 @@ enum server_task_type {
     SERVER_TASK_TYPE_SLOT_ERASE,
     SERVER_TASK_TYPE_GET_LORA,
     SERVER_TASK_TYPE_SET_LORA,
+    SERVER_TASK_TYPE_MOE_CACHE,
     SERVER_TASK_TYPE_TTS,
 };
 
@@ -252,6 +253,9 @@ struct server_task {
 
     // used by SERVER_TASK_TYPE_SET_LORA
     std::map<int, float> set_lora; // mapping adapter ID -> scale
+
+    // used by SERVER_TASK_TYPE_MOE_CACHE
+    bool moe_cache_release = false; // else restore
 
     // used by SERVER_TASK_TYPE_TTS
     mtmd_helper::gen_audio::inp tts_inp;
@@ -697,6 +701,19 @@ struct server_task_result_get_lora : server_task_result {
 
 struct server_task_result_apply_lora : server_task_result {
     virtual json to_json() override;
+};
+
+struct server_task_result_moe_cache : server_task_result {
+    bool ok = false;
+    json moe_cache;
+
+    virtual json to_json() override {
+        return json {
+            { "applied",   true },
+            { "ok",        ok },
+            { "moe_cache", moe_cache },
+        };
+    }
 };
 
 // used exclusively by router mode

@@ -643,7 +643,12 @@ llama_context::llama_context(
         }
 
         if (cparams.moe_cache_size > 0) {
-            moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share, params.moe_cache_split);
+            if (params.moe_cache_split != nullptr) {
+                moe_cache_split.assign(params.moe_cache_split, params.moe_cache_split + model.n_devices());
+            }
+            if (!params.moe_cache_released || llama_moe_cache::required(model)) {
+                moe_cache = moe_cache_create(model.no_alloc());
+            }
         } else if (llama_moe_cache::required(model)) {
             throw std::runtime_error("the experts that are not in host memory need a MoE cache (moe_cache_size > 0)");
         }
@@ -671,6 +676,116 @@ llama_context::llama_context(
     if (sched_child) {
         ctx_parent->ctx_children.push_back(this);
     }
+}
+
+std::unique_ptr<llama_moe_cache> llama_context::moe_cache_create(bool no_alloc) const {
+    return std::make_unique<llama_moe_cache>(model, no_alloc, backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share,
+            moe_cache_split.empty() ? nullptr : moe_cache_split.data());
+}
+
+bool llama_context::moe_cache_release() {
+    if (!moe_cache) {
+        return false;
+    }
+
+    // the graph reads experts that are not in host memory only from the cache, so it cannot be released
+    if (llama_moe_cache::required(model)) {
+        return false;
+    }
+
+    // drain any in-flight async work (e.g. queued expert copies) before freeing the buffer
+    synchronize();
+
+    moe_cache_drop();
+
+    return true;
+}
+
+void llama_context::moe_cache_drop() {
+    moe_cache.reset();
+
+    // the reservation still points into the freed cache tensors: rebuild it before any graph runs again, else use-after-free (SIGSEGV in libggml-base)
+    sched_need_reserve = true;
+    try {
+        sched_reserve();
+    } catch (const std::exception & err) {
+        LLAMA_LOG_WARN("%s: failed to reserve without the MoE cache: %s, the next batch tries again\n", __func__, err.what());
+        sched_need_reserve = true;
+    }
+}
+
+bool llama_context::moe_cache_fits() const {
+    const auto need = moe_cache_create(true)->memory_breakdown();
+
+    for (size_t i = 0; i < backend_ptrs.size(); ++i) {
+        ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
+        const auto it = need.find(backend_buft[i]);
+        if (it == need.end() || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+            continue;
+        }
+        size_t free;
+        size_t total;
+        ggml_backend_dev_memory(dev, &free, &total);
+        // some devices do not report their memory
+        if (total > 0 && it->second > free) {
+            LLAMA_LOG_WARN("%s: %s: the MoE cache needs %.2f MiB, but only %.2f MiB are free\n", __func__,
+                    ggml_backend_dev_name(dev), it->second/1024.0/1024.0, free/1024.0/1024.0);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool llama_context::moe_cache_restore() {
+    if (moe_cache || cparams.moe_cache_size == 0) {
+        return false;
+    }
+
+    synchronize();
+
+    try {
+        // an allocation that does not fit can succeed in system memory (CUDA on Windows), so compare with the free memory first
+        if (!model.no_alloc() && !moe_cache_fits()) {
+            return false;
+        }
+
+        moe_cache = moe_cache_create(model.no_alloc());
+
+        moe_cache_borrow_again = true;
+        sched_need_reserve = true;
+        sched_reserve();
+        return true;
+    } catch (const std::exception & err) {
+        LLAMA_LOG_ERROR("%s: failed to restore the MoE cache: %s\n", __func__, err.what());
+    }
+
+    moe_cache_borrow_again = false;
+    if (moe_cache) {
+        moe_cache_drop();
+    }
+    return false;
+}
+
+enum llama_moe_cache_state llama_context::moe_cache_state() const {
+    if (cparams.moe_cache_size == 0) {
+        return LLAMA_MOE_CACHE_STATE_DISABLED;
+    }
+    return moe_cache ? LLAMA_MOE_CACHE_STATE_ACTIVE : LLAMA_MOE_CACHE_STATE_RELEASED;
+}
+
+size_t llama_context::moe_cache_size_bytes() const {
+    if (!moe_cache) {
+        return 0;
+    }
+
+    size_t bytes = 0;
+    for (const auto & [buft, size] : moe_cache->memory_breakdown()) {
+        // device memory only: buf_host is pinned host RAM, not VRAM
+        if (!ggml_backend_buft_is_host(buft)) {
+            bytes += size;
+        }
+    }
+    return bytes;
 }
 
 llama_context::~llama_context() {
@@ -1008,7 +1123,17 @@ void llama_context::sched_reserve() {
     std::vector<std::pair<ggml_backend_t, size_t>> borrow_need;
     if (sched_created && !sched_child && moe_cache && memory && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !model.no_alloc() && !cparams.training) {
         borrow_need = moe_cache_borrow_reserve(mctx.get());
+        moe_cache_borrow_need = borrow_need;
+    } else if (moe_cache_borrow_again && !cparams.training) {
+        // the used scheduler cannot be measured again
+        // a child that shares the compute buffers would overwrite the banks
+        if (ctx_children.empty()) {
+            borrow_need = moe_cache_borrow_need;
+        } else if (!moe_cache_borrow_need.empty()) {
+            LLAMA_LOG_INFO("%s: the MoE cache does not use the compute buffer: it is shared with a draft context\n", __func__);
+        }
     }
+    moe_cache_borrow_again = false;
 
     // reserve worst-case graph
     int n_splits_pp        = -1;
@@ -4802,6 +4927,7 @@ llama_context_params llama_context_default_params() {
         /*.op_offload                  =*/ true,
         /*.swa_full                    =*/ true,
         /*.kv_unified                  =*/ false,
+        /*.moe_cache_released          =*/ false,
         /*.sampler                     =*/ nullptr,
         /*.n_sampler                   =*/ 0,
         /*.ctx_other                   =*/ nullptr,
@@ -4954,6 +5080,22 @@ llama_context * llama_init_from_model(
     }
 
     return nullptr;
+}
+
+bool llama_moe_cache_release(llama_context * ctx) {
+    return ctx->moe_cache_release();
+}
+
+bool llama_moe_cache_restore(llama_context * ctx) {
+    return ctx->moe_cache_restore();
+}
+
+enum llama_moe_cache_state llama_moe_cache_get_state(const llama_context * ctx) {
+    return ctx->moe_cache_state();
+}
+
+size_t llama_moe_cache_size(const llama_context * ctx) {
+    return ctx->moe_cache_size_bytes();
 }
 
 void llama_free(llama_context * ctx) {

@@ -34,6 +34,12 @@ Closer to the limit, the page cache still holds most of the experts used in deco
 - `LLAMA_MOE_CACHE_DIRECT_IO=0` keeps the reads through mmap
 - `LLAMA_MOE_CACHE_DIRECT_IO=1` uses direct I/O for the unpinned experts whatever the model size
 
+## Freeing the cache at runtime
+
+With `--endpoint-moe-cache`, `POST /moe-cache` of `llama-server` frees the device memory of the cache and allocates it again, without reloading the model or losing the KV cache. See the [server README](../tools/server/README.md#post-moe-cache-release-or-restore-the-moe-expert-cache-at-runtime). Applications that use the library call `llama_moe_cache_release()` and `llama_moe_cache_restore()`.
+
+While the cache is released, the experts are read from host memory, as without `--moe-cache-mib`. The part of the cache in the compute buffer is not returned to the system. A restored cache uses it again, unless the context or a draft context that shares the compute buffer was created while the cache was released.
+
 ## Picking the arguments
 
 `--moe-cache-fit` picks the arguments from the free memory and the CPUs when the model is loaded. An argument that you give is kept. The choices are logged in one block, with a command line that gives the same result.

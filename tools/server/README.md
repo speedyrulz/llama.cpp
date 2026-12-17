@@ -232,6 +232,7 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `--cache-prompt, --no-cache-prompt` | whether to enable prompt caching (default: enabled)<br/>(env: LLAMA_ARG_CACHE_PROMPT) |
 | `--cache-reuse N` | min chunk size to attempt reusing from the cache via KV shifting, requires prompt caching to be enabled (default: 0)<br/>[(card)](https://ggml.ai/f0.png)<br/>(env: LLAMA_ARG_CACHE_REUSE) |
 | `--metrics` | enable prometheus compatible metrics endpoint (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_METRICS) |
+| `--endpoint-moe-cache` | enable the /moe-cache endpoint, which frees the MoE cache at runtime and allocates it again (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_MOE_CACHE) |
 | `--props` | enable changing global properties via POST /props (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_PROPS) |
 | `--slots, --no-slots` | expose slots monitoring endpoint (default: enabled)<br/>(env: LLAMA_ARG_ENDPOINT_SLOTS) |
 | `--slot-save-path PATH` | path to save slot kv cache (default: disabled)<br/>(env: LLAMA_ARG_SLOT_SAVE_PATH) |
@@ -1084,6 +1085,7 @@ By default, it is read-only. To make POST request to change global properties, y
 - `chat_template_caps` - capabilities of the chat template (see `common/jinja/caps.h` for more info), `reasoning_effort_levels` lists the `reasoning_effort` values the template renders distinctly, from lowest to highest, and `reasoning_effort_rejected` the ones it raises on, which are answered with a 400
 - `modalities` - the list of supported modalities
 - `is_sleeping` - sleeping status, see [Sleeping on idle](#sleeping-on-idle)
+- `moe_cache` - state of the MoE expert cache, see [GET `/moe-cache`](#get-moe-cache-report-the-state-of-the-moe-expert-cache)
 
 ### POST `/props`: Change server global properties.
 
@@ -1092,6 +1094,47 @@ To use this endpoint with POST method, you need to start server with `--props`
 *Options:*
 
 - None yet
+
+### GET `/moe-cache`: Report the state of the MoE expert cache.
+
+To use this endpoint and the POST one, you need to start the server with `--endpoint-moe-cache`. With `--api-key`, both need the key.
+
+It returns the same `moe_cache` object as `/props`:
+
+```json
+{"moe_cache": {"state": "active", "configured_mib": 8192, "reclaimed_mib": 0}}
+```
+
+- `state`: `disabled` (no `--moe-cache-mib`, or `--moe-cache-fit` picked no cache), `active` or `released`
+- `configured_mib`: the size from `--moe-cache-mib`, or the one that `--moe-cache-fit` picked
+- `reclaimed_mib`: the device memory that the release gave back, 0 while the cache is active
+
+This request does not wait for a running batch and does not wake up a [sleeping](#sleeping-on-idle) server. While the server sleeps, the state is `released`, because the context and its cache are freed.
+
+### POST `/moe-cache`: Release or restore the MoE expert cache at runtime.
+
+Use it to lend the device memory of the cache to another program. The model, the context and the KV cache of every slot stay, and running requests continue, slower while the cache is released.
+
+```sh
+curl http://localhost:8080/moe-cache -H 'Content-Type: application/json' -d '{"action": "release"}'
+```
+
+`action` is `release` or `restore`. The change is applied between two batches, and the response is sent after it:
+
+```json
+{"applied": true, "ok": true, "moe_cache": {"state": "released", "configured_mib": 8192, "reclaimed_mib": 8190}}
+```
+
+- `ok`: `true` if the cache is now in the requested state, also if it was before the request. Check it, the HTTP status is 200 in both cases
+- `applied`: `false` only for a `restore` while the server sleeps. The request is accepted (`ok` is `true`), the state stays `released` and the cache comes back when the server wakes up
+
+`release` fails if some experts are not in host memory, because only the cache can read them. `restore` fails if the cache does not fit in the free device memory. The server then continues without the cache, and you can try again later. A restored cache starts empty and fills during generation.
+
+A release stays in effect when the server sleeps and wakes up: the server then loads the model without the cache, and `--fit` does not keep device memory for it, so a later `restore` can fail. Without a release, a wake-up allocates the cache again and needs its device memory.
+
+The compute buffers are not freed. With several GPUs and no `--tensor-split`, a restore splits the cache by the memory that is free at that time.
+
+In router mode, name the model: `"model"` in the POST body, or the `model` query parameter of `GET /moe-cache`.
 
 ### POST `/embeddings`: non-OpenAI-compatible embeddings API
 

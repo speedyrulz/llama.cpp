@@ -645,6 +645,7 @@ struct common_params {
     float  moe_cache_cpu_share  = 0.0f;  // share of the MoE cache misses computed on the CPU instead of uploaded
     float  moe_cache_split[128] = {0};   // how the MoE cache size should be distributed across GPUs
     bool   moe_cache_fit        = false; // pick the MoE cache parameters that are not set, see common_moe_cache_fit
+    bool   moe_cache_released   = false; // create the context without allocating the MoE cache, see llama_moe_cache_restore
 
     // parameters set by the user, which moe_cache_fit keeps
     struct {
@@ -750,6 +751,7 @@ struct common_params {
     bool endpoint_slots   = true;
     bool endpoint_props   = false; // only control POST requests, not GET
     bool endpoint_metrics = false;
+    bool endpoint_moe_cache = false; // GET and POST /moe-cache
 
     // enable built-in tools
     std::vector<std::string> server_tools;

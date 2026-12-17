@@ -192,6 +192,7 @@ static void usage(char ** argv) {
     LOG("  -b, --backend <backend>  Run only on the given backend device\n");
     LOG("  --rpc <endpoints>        Add RPC servers (comma-separated host:port), must precede -b\n");
     LOG("  --kv-shift               Check K-shift against a decode at the shifted positions (CPU only)\n");
+    LOG("  --moe-cache-release      Check that the MoE cache can be released and restored while the context keeps its KV\n");
     LOG("  -h, --help               Show this help message\n\n");
     LOG("Examples:\n");
     LOG("  %s\n", argv[0]);
@@ -1919,6 +1920,290 @@ static std::vector<float> get_logits_kv_shift(
     return ret;
 }
 
+// decodes tokens from position pos on and returns the logits of the last one
+static std::vector<float> decode_at(llama_model * model, llama_context * lctx, const llama_token * tokens, llama_pos pos, int32_t n) {
+    common_batch batch(lctx);
+    for (int32_t i = 0; i < n; i++) {
+        batch.add(tokens[pos + i], pos + i, 0, i == n - 1);
+    }
+    if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
+        throw std::runtime_error("llama_process failed");
+    }
+    const float * logits = llama_get_logits_ith(lctx, n - 1);
+    if (logits == nullptr) {
+        throw std::runtime_error("no logits");
+    }
+    return std::vector<float>(logits, logits + llama_vocab_n_tokens(llama_model_get_vocab(model)));
+}
+
+static void set_env(const char * name, const char * value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+
+// release/restore the MoE cache at runtime: the KV survives and the logits match an untouched twin context.
+// The decodes around each transition use identical 1-token ubatches, so the pre-release graph is reused after it.
+static int test_moe_cache_release(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
+    struct user_data_t {
+        struct {
+            ggml_log_callback callback;
+            void * user_data;
+        } log_old;
+
+        int verbosity;
+
+        user_data_t(int verbosity) : verbosity(verbosity) {
+            llama_log_get(&log_old.callback, &log_old.user_data);
+        }
+    };
+    user_data_t ud(verbosity);
+
+    llama_log_set([](ggml_log_level level, const char * text, void * user_data) {
+        const user_data_t * ud = (const user_data_t *) user_data;
+        int verbosity = common_log_get_verbosity(level);
+        if (verbosity <= ud->verbosity) {
+            ud->log_old.callback(level, text, ud->log_old.user_data);
+        }
+    }, &ud);
+
+    const size_t   cache_size = 1536*1024; // 1.5 MiB, the size the backend tests use
+    // the device cache and the host experts give different logits: use the tolerance of the backend tests
+    const double   nmse_max   = 1e-4;
+
+    const llama_model_tensor_buft_override host_experts_overrides[] = {
+        { LLM_FFN_EXPS_REGEX, ggml_backend_cpu_buffer_type() },
+        { nullptr, nullptr },
+    };
+    // the same experts in a CPU buffer that is not host memory: only the cache can read them
+    const llama_model_tensor_buft_override non_host_experts_overrides[] = {
+        { LLM_FFN_EXPS_REGEX, non_host_buffer_type() },
+        { nullptr, nullptr },
+    };
+
+    struct experts_config {
+        const llama_model_tensor_buft_override * overrides;
+        const char * label;
+        bool     expect_release;
+        size_t   cache_size;
+        float    cpu_share;
+        uint32_t n_ubatch; // the MoE cache is only used for small ubatches
+        bool     all_devs;
+        bool     cache_split = false; // give a split instead of following the free memory
+    };
+    const experts_config experts_configs[] = {
+        { host_experts_overrides,     "host",      true,    cache_size, 0.0f,   2, false },
+        { host_experts_overrides,     "CPU share", true,     2304*1024, 0.5f,   2, false },
+        { host_experts_overrides,     "split",     true,  2*cache_size, 0.0f,   2, true  },
+        { host_experts_overrides,     "uneven",    true,  3*cache_size, 0.0f,   2, true, true },
+        { host_experts_overrides,     "large ub",  true,    cache_size, 0.0f, 256, false }, // can borrow the compute buffer
+        { non_host_experts_overrides, "non-host",  false,   cache_size, 0.0f,   2, false },
+    };
+
+    size_t max_arch_name_length = 0;
+    for (const llm_arch & arch : llama_arch_all()) {
+        max_arch_name_length = std::max(max_arch_name_length, strlen(llama_arch_name(arch)));
+    }
+    const std::string template_row = "|%" + std::to_string(max_arch_name_length) + "s|%10s|%8s|%8s|%8s|%10s|%s\n";
+
+    size_t n_tests  = 0;
+    size_t n_failed = 0;
+    // the context refuses to create the cache without a GPU backend: skip on CPU-only builds
+    std::vector<ggml_backend_dev_t> devs;
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+            devs.push_back(dev);
+        }
+    }
+    if (devs.empty()) {
+        LOG("%s: skipped, the MoE cache requires a GPU backend\n", __func__);
+        llama_log_set(ud.log_old.callback, ud.log_old.user_data);
+        return 0;
+    }
+
+    common_log_flush(common_log_main());
+    LOG(template_row.c_str(), "Model arch.", "Experts", "KV kept", "Release", "Restore", "Borrowed", "Status");
+
+    for (const experts_config & cfg : experts_configs) {
+        if (cfg.all_devs && devs.size() < 2) {
+            LOG("%s: no second device, skipping the layer split\n", __func__);
+            continue;
+        }
+        const std::vector<ggml_backend_dev_t> cfg_devs(devs.begin(), cfg.all_devs ? devs.end() : devs.begin() + 1);
+
+        for (const llm_arch & arch : llama_arch_all()) {
+            if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch)) {
+                continue;
+            }
+            if (!host_experts_test(arch)) {
+                continue;
+            }
+
+            gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, true, 4);
+            llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, cfg_devs, LLAMA_SPLIT_MODE_LAYER, cfg.overrides);
+
+            llama_context_params ctx_params = llama_context_default_params();
+            ctx_params.n_ctx               = 256;
+            ctx_params.n_threads           = 4;
+            ctx_params.n_threads_batch     = 4;
+            ctx_params.n_ubatch            = cfg.n_ubatch;
+            ctx_params.moe_cache_size      = cfg.cache_size;
+            ctx_params.moe_cache_cpu_share = cfg.cpu_share;
+
+            // only the first context reads the split from here
+            std::vector<float> cache_split(llama_max_devices(), 0.0f);
+            if (cfg.cache_split) {
+                cache_split[0] = 1.0f;
+                cache_split[1] = 2.0f;
+                ctx_params.moe_cache_split = cache_split.data();
+            }
+
+            // b is never released
+            llama_context_ptr lctx_a(llama_init_from_model(model.get(), ctx_params));
+            llama_context_ptr lctx_b(llama_init_from_model(model.get(), ctx_params));
+            if (!lctx_a || !lctx_b) {
+                throw std::runtime_error("failed to create llama context");
+            }
+            llama_context * a = lctx_a.get();
+            std::fill(cache_split.begin(), cache_split.end(), -1.0f);
+
+            const std::vector<llama_token> tokens = get_tokens(256, 128, seed);
+            llama_pos pos = 0;
+
+            double nmse_worst = 0.0;
+            // single tokens first, so that they reuse the graph from before the transition
+            auto decode = [&](std::initializer_list<int32_t> sizes) {
+                for (int32_t n : sizes) {
+                    const double err = nmse(decode_at(model.get(), a, tokens.data(), pos, n), decode_at(model.get(), lctx_b.get(), tokens.data(), pos, n));
+                    nmse_worst = std::isfinite(err) ? std::max(nmse_worst, err) : INFINITY;
+                    pos += n;
+                }
+            };
+            auto sizes_dev = [&]() {
+                std::vector<size_t> res;
+                for (const auto & [buft, data] : llama_get_memory_breakdown(a)) {
+                    res.push_back(data.context);
+                }
+                return res;
+            };
+            auto n_borrowed = [&]() {
+                int32_t res = 0;
+                for (ggml_backend_dev_t dev : cfg_devs) {
+                    res += llama_test_get_moe_cache_borrow_info(a, dev).n_layers;
+                }
+                return res;
+            };
+
+            std::string failed;
+            auto check = [&](bool ok, const char * what) {
+                if (!ok) {
+                    failed += std::string(failed.empty() ? "" : ", ") + what;
+                }
+                return ok;
+            };
+
+            decode({ 16, 1 });
+
+            const size_t  size_active = llama_moe_cache_size(a);
+            const int32_t borrowed    = n_borrowed();
+            const std::vector<size_t> sizes_active = sizes_dev();
+            check(llama_moe_cache_get_state(a) == LLAMA_MOE_CACHE_STATE_ACTIVE && size_active > 0, "active at start");
+            check(!llama_moe_cache_restore(a), "restore of an active cache is refused");
+
+            for (int cycle = 0; cycle < 2 && failed.empty(); cycle++) {
+                const bool released = llama_moe_cache_release(a);
+                check(!llama_moe_cache_release(a), "second release is refused");
+                if (!cfg.expect_release) {
+                    check(!released && llama_moe_cache_get_state(a) == LLAMA_MOE_CACHE_STATE_ACTIVE && llama_moe_cache_size(a) == size_active, "release is refused");
+                    decode({ 1, 40 });
+                    continue;
+                }
+                // a decode after a failed release would read the freed cache
+                if (!check(released && llama_moe_cache_get_state(a) == LLAMA_MOE_CACHE_STATE_RELEASED && llama_moe_cache_size(a) == 0, "release")) {
+                    break;
+                }
+                decode({ 1, 40 });
+
+                // a restore that fails leaves the context usable: the trace cannot be written to a directory
+                set_env("LLAMA_MOE_CACHE_TRACE", ".");
+                const bool restored_bad = llama_moe_cache_restore(a);
+                set_env("LLAMA_MOE_CACHE_TRACE", "");
+                check(!restored_bad && llama_moe_cache_get_state(a) == LLAMA_MOE_CACHE_STATE_RELEASED, "failed restore");
+                decode({ 1 });
+
+                check(llama_moe_cache_restore(a), "restore");
+                check(llama_moe_cache_get_state(a) == LLAMA_MOE_CACHE_STATE_ACTIVE && llama_moe_cache_size(a) > 0, "active after restore");
+                // with more devices and no given split, the cache follows their free memory
+                check((cfg.all_devs && !cfg.cache_split) || (llama_moe_cache_size(a) == size_active && sizes_dev() == sizes_active), "size after restore");
+                check(n_borrowed() == borrowed, "borrowed layers after restore");
+                decode({ 1, 40, 1 });
+            }
+
+            // a draft context created after a release shares the compute buffers, so the restored cache must not keep experts there
+            if (cfg.expect_release && failed.empty()) {
+                check(llama_moe_cache_release(a), "release before the draft");
+                llama_context_params draft_params = ctx_params;
+                draft_params.moe_cache_size = 0;
+                draft_params.ctx_other      = a;
+                llama_context_ptr draft(llama_init_from_model(model.get(), draft_params));
+                if (!draft) {
+                    throw std::runtime_error("failed to create the draft context");
+                }
+                check(llama_moe_cache_restore(a), "restore with a draft");
+                check(n_borrowed() == 0, "no borrowed layers with a draft");
+                for (llama_pos i = 0; i < 4; i++) {
+                    decode_at(model.get(), draft.get(), tokens.data(), i*16, 16);
+                    decode({ 1 });
+                }
+                check(llama_moe_cache_release(a), "release with a draft");
+                decode_at(model.get(), draft.get(), tokens.data(), 64, 16);
+                decode({ 1 });
+            }
+
+            // a context that starts without its cache
+            {
+                llama_context_params released_params = ctx_params;
+                released_params.moe_cache_released = true;
+                if (cfg.cache_split) {
+                    cache_split[0] = 1.0f;
+                    cache_split[1] = 2.0f;
+                }
+                lctx_a.reset();
+                lctx_a.reset(llama_init_from_model(model.get(), released_params));
+                a = lctx_a.get();
+                if (a == nullptr) {
+                    throw std::runtime_error("failed to create llama context");
+                }
+                llama_memory_clear(llama_get_memory(lctx_b.get()), true);
+                pos = 0;
+                check((llama_moe_cache_get_state(a) == LLAMA_MOE_CACHE_STATE_RELEASED) == cfg.expect_release, "start released");
+                decode({ 1, 40 });
+                check(llama_moe_cache_restore(a) == cfg.expect_release, "first restore");
+                check(llama_moe_cache_get_state(a) == LLAMA_MOE_CACHE_STATE_ACTIVE, "active after the first restore");
+                decode({ 1, 40, 1 });
+            }
+            check(nmse_worst <= nmse_max, "logits");
+
+            const bool ok = failed.empty();
+            n_tests++;
+            if (!ok) {
+                n_failed++;
+                LOG("%s: %s (%s) failed: %s, nmse = %.3g\n", __func__, llama_arch_name(arch), cfg.label, failed.c_str(), nmse_worst);
+            }
+            LOG(template_row.c_str(), llama_arch_name(arch), cfg.label, nmse_worst <= nmse_max ? "yes" : "NO",
+                cfg.expect_release ? "yes" : "refused", cfg.expect_release ? "yes" : "-", std::to_string(borrowed).c_str(), ok ? "OK" : "FAIL");
+        }
+    }
+
+    common_log_flush(common_log_main());
+    LOG("%s: %zu architectures, %zu failed\n", __func__, n_tests, n_failed);
+    llama_log_set(ud.log_old.callback, ud.log_old.user_data);
+    return n_failed == 0 && n_tests > 0 ? 0 : 1;
+}
+
 // a K-shift is correct if decoding at [d, d+n) and shifting by -d gives the same probe logits as decoding at [0, n)
 static int test_kv_shift(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
     struct user_data_t {
@@ -2228,6 +2513,7 @@ int main(int argc, char ** argv) {
     std::string out;
     const char * target_backend = nullptr;
     bool kv_shift = false;
+    bool moe_cache_release = false;
 
     int verbosity = LOG_LEVEL_ERROR;
 
@@ -2305,6 +2591,8 @@ int main(int argc, char ** argv) {
                 usage(argv);
                 return 1;
             }
+        } else if (strcmp(argv[i], "--moe-cache-release") == 0) {
+            moe_cache_release = true;
         } else if (strcmp(argv[i], "--kv-shift") == 0) {
             kv_shift = true;
         } else {
@@ -2324,6 +2612,9 @@ int main(int argc, char ** argv) {
     try {
         if (!out.empty()) {
             return save_models(arch_filter, seed, stdev, verbosity, out);
+        }
+        if (moe_cache_release) {
+            return test_moe_cache_release(arch_filter, seed, stdev, verbosity);
         }
         if (kv_shift) {
             return test_kv_shift(arch_filter, seed, stdev, verbosity);
