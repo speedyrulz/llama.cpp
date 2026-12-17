@@ -1128,7 +1128,7 @@ curl http://localhost:8080/moe-cache -H 'Content-Type: application/json' -d '{"a
 - `ok`: `true` if the cache is now in the requested state, also if it was before the request. Check it, the HTTP status is 200 in both cases
 - `applied`: `false` only for a `restore` while the server sleeps. The request is accepted (`ok` is `true`), the state stays `released` and the cache comes back when the server wakes up
 
-`release` fails if some experts are not in host memory, because only the cache can read them. `restore` fails if the cache does not fit in the free device memory. The server then continues without the cache, and you can try again later. A restored cache starts empty and fills during generation.
+`release` fails if some experts are not in host memory, because only the cache can read them. `restore` fails if the cache does not fit in the free device memory. The server then continues without the cache, and you can try again later. A restored cache loads the experts that it held at the release, so the request takes longer than a release. Layers that the cache keeps in the compute buffer, and a cache that comes back when the server wakes up, start empty and fill during generation.
 
 A release stays in effect when the server sleeps and wakes up: the server then loads the model without the cache, and `--fit` does not keep device memory for it, so a later `restore` can fail. Without a release, a wake-up allocates the cache again and needs its device memory.
 

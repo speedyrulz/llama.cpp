@@ -46,6 +46,29 @@ enum llama_moe_cache_scale {
     LLAMA_MOE_CACHE_SCALE_COUNT,
 };
 
+// what a MoE cache holds, without the weights: a new cache gets the same experts back, also with other groups and slots
+struct llama_moe_cache_snapshot {
+    struct layer {
+        int64_t clock = 0;
+        std::vector<float>   crf;      // [n_expert]
+        std::vector<int64_t> last_use; // [n_expert]
+    };
+
+    struct expert {
+        int32_t il;
+        int32_t e;
+    };
+
+    std::map<int32_t, layer> layers;
+    std::vector<std::vector<expert>> lists; // the cached experts of each class, the least recently used first
+
+    // tokens since the last use
+    int64_t age(const expert & x) const {
+        const layer & l = layers.at(x.il);
+        return l.clock - l.last_use[x.e];
+    }
+};
+
 // keeps recently and repeatedly used experts of MoE layers in CPU memory (host or other CPU buffers) in a device buffer
 // each layer has a slot map in host memory: when the scheduler copies it to the device, the copy callback uploads the missing experts
 // for small ubatches the device does both within the graph, if it implements the ops and can read the host experts
@@ -101,6 +124,14 @@ public:
     void flush_uploads(ggml_backend_t backend);
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
+
+    // the cached experts and the use statistics, gets them from the devices first
+    llama_moe_cache_snapshot save();
+
+    // load the experts of a snapshot into an empty cache, after the last call of borrow
+    // the borrowed layers only get their statistics: their banks are filled by the graphs
+    // if it fails, the cache is left empty
+    void refill(const llama_moe_cache_snapshot & snapshot);
 
     // borrowing: each device caches its last layers in the part of its compute buffer that only the large ubatches use
     // the graphs of small ubatches have the banks as their first tensors, the large ubatches overwrite them

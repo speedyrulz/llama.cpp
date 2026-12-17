@@ -696,6 +696,16 @@ bool llama_context::moe_cache_release() {
     // drain any in-flight async work (e.g. queued expert copies) before freeing the buffer
     synchronize();
 
+    // a restore loads the same experts again
+    moe_cache_snapshot = {};
+    if (!model.no_alloc()) {
+        try {
+            moe_cache_snapshot = moe_cache->save();
+        } catch (const std::exception & err) {
+            LLAMA_LOG_WARN("%s: failed to save the state of the MoE cache: %s, a restored cache starts empty\n", __func__, err.what());
+        }
+    }
+
     moe_cache_drop();
 
     return true;
@@ -754,6 +764,12 @@ bool llama_context::moe_cache_restore() {
         moe_cache_borrow_again = true;
         sched_need_reserve = true;
         sched_reserve();
+
+        // after the reserve, which can move layers to the compute buffer
+        if (!model.no_alloc()) {
+            moe_cache->refill(moe_cache_snapshot);
+        }
+        moe_cache_snapshot = {};
         return true;
     } catch (const std::exception & err) {
         LLAMA_LOG_ERROR("%s: failed to restore the MoE cache: %s\n", __func__, err.what());
