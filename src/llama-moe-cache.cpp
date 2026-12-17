@@ -213,6 +213,12 @@ struct moe_cache_lru {
         return -1;
     }
 
+    // age/2^class of a cached expert in list c, the highest is evicted first
+    double score(int32_t key, int c) const {
+        const int64_t age = clock[key_layer(key)] - last_use[key];
+        return std::ldexp((double) age, -c);
+    }
+
     int32_t victim(int32_t il) const {
         int32_t res = -1;
         double res_score = -1.0;
@@ -225,11 +231,10 @@ struct moe_cache_lru {
             if (key < 0) {
                 return s; // unused slot
             }
-            const int64_t age   = clock[key_layer(key)] - last_use[key];
-            const double  score = std::ldexp((double) age, -c); // age/2^class
-            if (score > res_score) {
+            const double key_score = score(key, c);
+            if (key_score > res_score) {
                 res       = s;
-                res_score = score;
+                res_score = key_score;
             }
         }
         if (res < 0) {
@@ -347,6 +352,105 @@ struct moe_cache_lru {
         }
         clock[il] += n_tokens;
         return true;
+    }
+
+    // add the statistics and the cached experts of layers ils to snap
+    void save(llama_moe_cache_snapshot & snap, const std::vector<int32_t> & ils) const {
+        for (int32_t il : ils) {
+            auto & l = snap.layers[il];
+            const int32_t first = make_key(il, 0);
+            l.clock = clock[il];
+            l.crf.assign(crf.begin() + first, crf.begin() + first + n_expert);
+            l.last_use.assign(last_use.begin() + first, last_use.begin() + first + n_expert);
+        }
+
+        // the groups share the lists of the snapshot: the oldest first, and the order within each group stays
+        snap.lists.resize(n_class);
+        for (int c = 0; c < n_class; ++c) {
+            auto & list = snap.lists[c];
+            const std::vector<llama_moe_cache_snapshot::expert> other = std::move(list);
+            list.clear();
+            size_t i = 0;
+            for (int32_t s = head[c]; s >= 0; s = next[s]) {
+                if (key_of[s] < 0) {
+                    continue;
+                }
+                const llama_moe_cache_snapshot::expert x = { key_layer(key_of[s]), key_expert(key_of[s]) };
+                while (i < other.size() && snap.age(other[i]) >= snap.age(x)) {
+                    list.push_back(other[i++]);
+                }
+                list.push_back(x);
+            }
+            list.insert(list.end(), other.begin() + i, other.end());
+        }
+    }
+
+    // the statistics of layers ils, the layers that are not in snap keep theirs
+    void load_stats(const llama_moe_cache_snapshot & snap, const std::vector<int32_t> & ils) {
+        for (int32_t il : ils) {
+            const auto it = snap.layers.find(il);
+            if (it == snap.layers.end()) {
+                continue;
+            }
+            const auto & l = it->second;
+            GGML_ASSERT(l.crf.size() == (size_t) n_expert && l.last_use.size() == (size_t) n_expert);
+            clock[il] = l.clock;
+            std::copy(l.crf.begin(), l.crf.end(), crf.begin() + make_key(il, 0));
+            std::copy(l.last_use.begin(), l.last_use.end(), last_use.begin() + make_key(il, 0));
+        }
+    }
+
+    // give the slots of an empty cache to the experts of layers ils in snap, the caller uploads them
+    // without enough slots, the experts that victim() evicts first are left out
+    // returns the number of experts, they are in the first slots in the order of their keys
+    int32_t refill(const llama_moe_cache_snapshot & snap, const std::vector<int32_t> & ils) {
+        GGML_ASSERT(n_filled == 0);
+        load_stats(snap, ils);
+
+        std::vector<std::vector<int32_t>> lists(snap.lists.size()); // keys
+        size_t n_keys = 0;
+        for (size_t c = 0; c < lists.size(); ++c) {
+            for (const auto & x : snap.lists[c]) {
+                if (std::find(ils.begin(), ils.end(), x.il) != ils.end()) {
+                    lists[c].push_back(make_key(x.il, x.e));
+                }
+            }
+            n_keys += lists[c].size();
+        }
+
+        std::vector<size_t> first(lists.size(), 0); // of the keys that are kept
+        for (; n_keys > (size_t) n_slots; --n_keys) {
+            int    res       = -1;
+            double res_score = -1.0;
+            for (size_t c = 0; c < lists.size(); ++c) {
+                if (first[c] < lists[c].size() && score(lists[c][first[c]], (int) c) > res_score) {
+                    res       = (int) c;
+                    res_score = score(lists[c][first[c]], (int) c);
+                }
+            }
+            GGML_ASSERT(res >= 0);
+            first[res]++;
+        }
+
+        // consecutive experts get consecutive slots and one upload
+        std::vector<int32_t> keys;
+        for (size_t c = 0; c < lists.size(); ++c) {
+            keys.insert(keys.end(), lists[c].begin() + first[c], lists[c].end());
+        }
+        std::sort(keys.begin(), keys.end());
+        for (int32_t key : keys) {
+            key_of[n_filled] = key;
+            slot_map[key_layer(key)][key_expert(key)] = n_filled++;
+        }
+
+        // the empty slots stay at the head of list 0, where victim() looks for them
+        for (size_t c = 0; c < lists.size(); ++c) {
+            for (size_t i = first[c]; i < lists[c].size(); ++i) {
+                const int32_t key = lists[c][i];
+                move(slot_map[key_layer(key)][key_expert(key)], (int) c);
+            }
+        }
+        return n_filled;
     }
 };
 
@@ -2525,7 +2629,25 @@ struct llama_moe_cache::impl {
             }
         }
 
-        // upload the missing experts, consecutive experts going to consecutive slots are uploaded together
+        const size_t bytes = upload_fills(backend, g, l);
+        flush_uploads(backend);
+
+        stats & st = ids.size() <= (size_t) 8*n_expert_used ? stats_small : stats_large;
+        st.hits   += n_hit;
+        st.misses += fills.size() + cpu.size();
+        st.cpu    += cpu.size();
+        st.bytes  += bytes;
+
+        // the next copy synchronizes the backend before it changes the slot map again
+        ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
+
+        return true;
+    }
+
+    // upload the experts of layer l in fills to their slots in group g, consecutive experts going to consecutive slots are uploaded together
+    // the uploads with direct I/O are only queued, see flush_uploads
+    // returns the bytes uploaded
+    size_t upload_fills(ggml_backend_t backend, const group & g, const layer & l) {
         size_t bytes = 0;
         for (size_t ip = 0; ip < l.experts.size(); ++ip) {
             const ggml_tensor * w    = l.experts[ip];
@@ -2559,22 +2681,14 @@ struct llama_moe_cache::impl {
                 i += n;
             }
         }
+        return bytes;
+    }
 
+    void flush_uploads(ggml_backend_t backend) {
         if (!uploads.empty()) {
             reader->upload(backend, uploads);
             uploads.clear();
         }
-
-        stats & st = ids.size() <= (size_t) 8*n_expert_used ? stats_small : stats_large;
-        st.hits   += n_hit;
-        st.misses += fills.size() + cpu.size();
-        st.cpu    += cpu.size();
-        st.bytes  += bytes;
-
-        // the next copy synchronizes the backend before it changes the slot map again
-        ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
-
-        return true;
     }
 
     // experts not in host memory are read into a staging buffer, the upload is synchronous so that the buffer can be reused
@@ -2638,6 +2752,70 @@ struct llama_moe_cache::impl {
     void reset_group(group & g) {
         g.lru.reset_slots(g.n_slots);
         reset_layers(g, g.layers);
+    }
+
+    llama_moe_cache_snapshot save() {
+        llama_moe_cache_snapshot res;
+        for (group & g : groups) {
+            if (g.n_slots > 0) {
+                // with lookups within the graph, only the device knows the cache
+                download(g);
+                g.lru.save(res, g.layers);
+            }
+        }
+        return res;
+    }
+
+    void refill(const llama_moe_cache_snapshot & snap) {
+        const int64_t t_start_us = ggml_time_us();
+        size_t n_experts = 0;
+        size_t bytes     = 0;
+        try {
+            for (size_t ig = 0; ig < groups.size(); ++ig) {
+                group & g = groups[ig];
+                if (g.n_slots == 0) {
+                    continue;
+                }
+                GGML_ASSERT(!g.dev.dev_newer);
+                g.dev.host_newer = true;
+                // the banks of a borrowed group are only in the graphs, and borrow_prepare empties the group before it fills them
+                if (is_borrowed((int32_t) ig)) {
+                    g.lru.load_stats(snap, g.layers);
+                    continue;
+                }
+                ggml_backend_t backend = devices[g.id].backend;
+                const int32_t n = g.lru.refill(snap, g.layers);
+                // the slots are in the order of the layers
+                for (int32_t s = 0; s < n; ) {
+                    const int32_t il = g.lru.key_layer(g.lru.key_of[s]);
+                    fills.clear();
+                    for (; s < n && g.lru.key_layer(g.lru.key_of[s]) == il; ++s) {
+                        fills.push_back({ g.lru.key_expert(g.lru.key_of[s]), s });
+                    }
+                    bytes += upload_fills(backend, g, layers[il]);
+                }
+                flush_uploads(backend);
+                n_experts += n;
+            }
+            for (const device & d : devices) {
+                ggml_backend_synchronize(d.backend);
+            }
+        } catch (const std::exception & e) {
+            LLAMA_LOG_WARN("%s: failed to load the experts of the released MoE cache: %s, the cache starts empty\n", __func__, e.what());
+            uploads.clear();
+            for (group & g : groups) {
+                if (g.n_slots > 0) {
+                    reset_group(g);
+                }
+            }
+            for (const device & d : devices) {
+                ggml_backend_synchronize(d.backend);
+            }
+            return;
+        }
+        if (n_experts > 0) {
+            LLAMA_LOG_INFO("%s: loaded %zu experts of the released MoE cache, %.2f MiB in %.2f ms\n", __func__, n_experts, bytes/1024.0/1024.0, (ggml_time_us() - t_start_us)/1000.0);
+        }
     }
 
     // move the last layers of the largest group of device id to a new group in size bytes of its compute buffer
@@ -3139,10 +3317,15 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
 }
 
 void llama_moe_cache::flush_uploads(ggml_backend_t backend) {
-    if (!pimpl->uploads.empty()) {
-        pimpl->reader->upload(backend, pimpl->uploads);
-        pimpl->uploads.clear();
-    }
+    pimpl->flush_uploads(backend);
+}
+
+llama_moe_cache_snapshot llama_moe_cache::save() {
+    return pimpl->save();
+}
+
+void llama_moe_cache::refill(const llama_moe_cache_snapshot & snapshot) {
+    pimpl->refill(snapshot);
 }
 
 uint32_t llama_moe_cache::borrow_n_tokens() const {

@@ -375,6 +375,7 @@ private:
 
     llama_memory_ptr memory;
     llama_moe_cache_ptr moe_cache;
+    llama_moe_cache_snapshot moe_cache_snapshot; // of the released cache, until a restore succeeds
     std::vector<float> moe_cache_split; // a copy to restore the cache, the caller can free its own
 
     // the part of the compute buffers that the small ubatches need, measured while the scheduler is new (see moe_cache_borrow_reserve)
