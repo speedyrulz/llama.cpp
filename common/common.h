@@ -364,6 +364,10 @@ struct common_params_speculative_draft {
     llama_context * ctx_tgt = nullptr;
     llama_context * ctx_dft = nullptr;
 
+    // set before the target model is loaded by a program that creates the draft context with common_speculative_init_from_params:
+    // that context has the target context as its ctx_other and can use its compute buffers, which --fit then counts once
+    bool ctx_paired = false;
+
     int32_t n_gpu_layers = -1; // number of layers to store in VRAM for the draft model (-1 - use default)
 
     int32_t n_ubatch = 0; // physical batch size of the draft context (0 - use the target's n_ubatch)
@@ -799,16 +803,18 @@ struct common_params {
     int32_t i_pos  = -1;  // position of the passkey in the junk text
 
     // imatrix params
-    int32_t n_out_freq  = 10; // output the imatrix every n_out_freq iterations
-    int32_t n_save_freq =  0; // save the imatrix every n_save_freq iterations
-    int32_t i_chunk     =  0; // start processing from this chunk
-    int8_t  imat_dat    =  0; // whether the legacy imatrix.dat format should be output (gguf <= 0 < dat)
+    int32_t n_out_freq     = 10; // output the imatrix every n_out_freq iterations
+    int32_t n_save_freq    =  0; // save the imatrix every n_save_freq iterations
+    int32_t i_chunk        =  0; // start processing from this chunk
+    int8_t  imat_dat       =  0; // whether the legacy imatrix.dat format should be output (gguf <= 0 < dat)
+    int32_t n_probe_chunks =  2; // chunks the dkl probe scores per tensor
 
     bool process_output         = false; // collect data for the output tensor
     bool compute_ppl            = true;  // whether to compute perplexity
     bool show_statistics        = false; // show imatrix statistics per tensor
     bool activation_statistics  = false; // generate data to calculate activation based statistics
     bool parse_special          = false; // whether to parse special tokens during imatrix tokenization
+    bool dkl_probe              = false; // measure the degrade-one delta-KL of each tensor
 
     // cvector-generator params
     int n_pca_batch = 100;
@@ -1090,7 +1096,7 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
 struct llama_model_params   common_model_params_to_llama  (      common_params & params);
 struct llama_context_params common_context_params_to_llama(const common_params & params);
 
-// --moe-cache-fit: pick the MoE cache params that the user did not set (experts in the CPU, cache size, CPU share, load mode, threads, ubatch)
+// --moe-cache-fit: pick the MoE cache params that the user did not set (experts in the CPU, cache size, load mode, threads, ubatch)
 // from the free memory and the CPUs, no-op if params.moe_cache_fit is false
 void common_moe_cache_fit(common_params & params);
 

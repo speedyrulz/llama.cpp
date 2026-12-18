@@ -2858,7 +2858,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_env("LLAMA_ARG_MOE_CACHE_CPU_SHARE"));
     add_opt(common_arg(
         {"--moe-cache-fit"},
-        "pick the MoE cache arguments that are not given from the free memory and the CPUs: the experts kept in the CPU, --moe-cache-mib, --moe-cache-split, --moe-cache-cpu-share, --load-mode, --threads, --threads-batch, --ubatch-size and --batch-size",
+        "pick the MoE cache arguments that are not given from the free memory and the CPUs: the experts kept in the CPU, --moe-cache-mib, --moe-cache-split, --load-mode, --threads, --threads-batch, --ubatch-size and --batch-size",
         [](common_params & params) {
             params.moe_cache_fit = true;
         }
@@ -3314,6 +3314,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         string_format("parse special tokens (chat, tool, etc) (default: %s)", params.parse_special ? "true" : "false"),
         [](common_params & params) {
             params.parse_special = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
+    add_opt(common_arg(
+        {"--dkl-probe"},
+        string_format("measure the degrade-one delta-KL of each tensor (default: %s)", params.dkl_probe ? "true" : "false"),
+        [](common_params & params) {
+            params.dkl_probe = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
+    add_opt(common_arg(
+        {"--probe-chunks"}, "N",
+        string_format("number of chunks the probe scores per tensor (default: %d)", params.n_probe_chunks),
+        [](common_params & params, int value) {
+            params.n_probe_chunks = value;
         }
     ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
     add_opt(common_arg(

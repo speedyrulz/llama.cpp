@@ -1115,6 +1115,9 @@ struct llama_moe_cache::impl {
         ggml_backend_buffer_t buf      = nullptr;
         const void *          data     = nullptr;
         size_t                buf_size = 0;
+
+        // size of the experts that the banks hold, without allocations: of those that a load would hold (see borrow)
+        size_t n_bytes = 0;
     };
 
     // a GPU with its own budget and banks, it caches the layers assigned to it
@@ -2820,7 +2823,8 @@ struct llama_moe_cache::impl {
 
     // move the last layers of the largest group of device id to a new group in size bytes of its compute buffer
     // as many layers move as keep the share of cached experts of both groups about the same
-    void borrow_create(int32_t id, size_t size) {
+    // plan_only: only the size of the experts that would move is set
+    void borrow_create(int32_t id, size_t size, bool plan_only) {
         const char * name = ggml_backend_buft_name(devices[id].buft);
         // layers that share their experts (inkling2_loop, metis16) cannot be split
         auto shared = [&](const group & g) {
@@ -2867,12 +2871,17 @@ struct llama_moe_cache::impl {
                     size/1024.0/1024.0, (n_need + n_zero + 1)*slot_bytes/1024.0/1024.0);
             return;
         }
+        const int32_t n_slots = std::min(n_fit, n_move*n_expert);
+        devices[id].borrow.n_bytes = n_slots*slot_bytes;
+        if (plan_only) {
+            return;
+        }
 
         group gb;
         gb.id         = id;
         gb.ref        = gs.ref;
         gb.scale_rows = gs.scale_rows;
-        gb.n_slots    = std::min(n_fit, n_move*n_expert);
+        gb.n_slots    = n_slots;
         // the large ubatches run the final layer only for their outputs, so the last layers cost them the least
         for (auto it = gs.layers.rbegin(); it != gs.layers.rend() && (int32_t) gb.layers.size() < n_move; ++it) {
             if (*it < n_layer_main) {
@@ -2916,14 +2925,24 @@ struct llama_moe_cache::impl {
     }
 
     // once per context, before any graph is computed: the context does not create its scheduler again (see llama_context::sched_new)
-    void borrow(ggml_backend_t backend, size_t size) {
+    void borrow(ggml_backend_t backend, size_t size, bool plan_only) {
         const auto it = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
         if (it == devices.end()) {
             return;
         }
         const int32_t id = (int32_t) (it - devices.begin());
         GGML_ASSERT(devices[id].borrow.ig < 0);
-        borrow_create(id, size);
+        borrow_create(id, size, plan_only);
+    }
+
+    size_t borrow_size(ggml_backend_dev_t dev) const {
+        size_t res = 0;
+        for (const device & d : devices) {
+            if (dev == nullptr || ggml_backend_get_device(d.backend) == dev) {
+                res += d.borrow.n_bytes;
+            }
+        }
+        return res;
     }
 
     bool borrow_active() const {
@@ -3235,6 +3254,12 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
     // add the lookup now: the transform of a Hadamard-folded expert reads host weights and would start its split first
     ggml_build_forward_expand(g.gf, slots);
 
+    // Keep the gate and up matmuls adjacent for fusion. The in-graph fill already visits both weight views.
+    if (layer.gate_exps && layer.up_exps) {
+        ggml_build_forward_order(g.gf, pimpl->get_experts(layer.gate_exps, il));
+        ggml_build_forward_order(g.gf, pimpl->get_experts(layer.up_exps,   il));
+    }
+
     // the misses computed from the host experts, read after the lookup has picked them
     ggml_tensor * cpu_ids = nullptr;
     if (cpu_map != nullptr) {
@@ -3347,8 +3372,12 @@ std::vector<ggml_backend_t> llama_moe_cache::borrow_backends() const {
     return pimpl->borrow_backends();
 }
 
-void llama_moe_cache::borrow(ggml_backend_t backend, size_t size) {
-    pimpl->borrow(backend, size);
+void llama_moe_cache::borrow(ggml_backend_t backend, size_t size, bool plan_only) {
+    pimpl->borrow(backend, size, plan_only);
+}
+
+size_t llama_moe_cache::borrow_size(ggml_backend_dev_t dev) const {
+    return pimpl->borrow_size(dev);
 }
 
 bool llama_moe_cache::borrow_active() const {
