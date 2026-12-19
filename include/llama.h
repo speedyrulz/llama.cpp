@@ -410,6 +410,7 @@ extern "C" {
         size_t        moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices by moe_cache_split, tensor_split, or free memory, 0 = disabled [EXPERIMENTAL]
         float         moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
         const float * moe_cache_split;     // proportion of moe_cache_size for each device (size: llama_max_devices()), NULL = tensor_split or free memory [EXPERIMENTAL]
+        const char *  moe_cache_file;      // file of llama_moe_cache_save_file(): the MoE cache starts with its experts, NULL = starts empty [EXPERIMENTAL]
 
         // Abort callback
         // if it returns true, execution of llama_decode() will be aborted
@@ -582,6 +583,11 @@ extern "C" {
     // Allocate the cache again and load the experts that it held at the release, or leave it empty if it was not used before.
     // The layers that the cache keeps in the compute buffer fill during generation. False when there is nothing to restore, or when it does not fit in the free device memory: the context then stays usable without the cache.
     LLAMA_API bool llama_moe_cache_restore(struct llama_context * ctx);
+
+    // Write which experts the MoE cache holds and their use statistics to a file, without the weights (see llama_context_params::moe_cache_file).
+    // A released cache writes what it held at the release. Call while no graph runs (same contract as llama_decode).
+    // False when the cache holds no experts yet, or when the file cannot be written: an existing file is then kept.
+    LLAMA_API bool llama_moe_cache_save_file(struct llama_context * ctx, const char * path);
 
     // Runtime state of the MoE expert cache (for external schedulers / observability)
     enum llama_moe_cache_state {

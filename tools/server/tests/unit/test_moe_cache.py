@@ -1,4 +1,5 @@
 import os
+import struct
 import threading
 import time
 
@@ -74,6 +75,20 @@ def test_without_cache():
 def test_invalid_action(body):
     server.start()
     assert server.make_request("POST", "/moe-cache", data=body).status_code == 400
+
+
+def test_save_needs_a_file():
+    server.start()
+    assert server.make_request("POST", "/moe-cache", data={"action": "save"}).status_code == 501
+
+
+def test_save_without_cache(monkeypatch, tmp_path):
+    path = tmp_path / "moe-cache.bin"
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_FILE", str(path))
+    server.start()
+    res = post("save")
+    assert res["applied"] and not res["ok"]
+    assert not path.exists()
 
 
 def test_does_not_wake_up_server():
@@ -170,3 +185,82 @@ def test_release_survives_sleep(monkeypatch, fit: bool):
     assert res["ok"] and res["applied"]
     complete()
     assert state()["state"] == "released"
+
+
+# tokens that the first layer in the file has seen
+def file_clock(path) -> int:
+    return struct.unpack_from("<q", path.read_bytes(), 44)[0]
+
+
+@needs_gpu
+def test_file_keeps_the_experts(monkeypatch, tmp_path):
+    path = tmp_path / "moe-cache.bin"
+    start_moe(monkeypatch)
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_FILE", str(path))
+    server.start()
+    expected = complete()
+    assert post("save") == {"applied": True, "ok": True, "moe_cache": {"state": "active", "configured_mib": 8, "reclaimed_mib": 0}}
+    saved = path.read_bytes()
+    clock = file_clock(path)
+    assert clock >= 32
+    assert not (tmp_path / "moe-cache.bin.tmp").exists()
+    server.stop()
+
+    # the new cache continues with the statistics of the file
+    server.start()
+    assert post("save")["ok"]
+    assert clock <= file_clock(path) < clock + 32
+    assert complete() == expected
+
+    # a released cache writes what it held
+    assert post("release")["ok"]
+    assert post("save")["ok"]
+    assert file_clock(path) >= clock + 32
+    assert post("restore")["ok"]
+    assert complete() == expected
+    server.stop()
+
+    # a damaged file is not used, and the next write replaces it
+    path.write_bytes(saved[: len(saved) // 2])
+    server.start()
+    assert complete() == expected
+    assert post("save")["ok"]
+    assert len(path.read_bytes()) == len(saved)
+    assert file_clock(path) <= clock
+
+
+@needs_gpu
+def test_save_while_a_request_runs(monkeypatch, tmp_path):
+    path = tmp_path / "moe-cache.bin"
+    start_moe(monkeypatch)
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_FILE", str(path))
+    server.start()
+    expected = complete(512)
+    result = []
+    thread = threading.Thread(target=lambda: result.append(complete(512)))
+    thread.start()
+    n_saves = 0
+    while thread.is_alive():
+        assert post("save")["ok"]
+        n_saves += 1
+    thread.join()
+    assert n_saves >= 2
+    assert result == [expected]
+    assert state()["state"] == "active"
+
+
+@needs_gpu
+def test_file_is_written_before_sleep(monkeypatch, tmp_path):
+    path = tmp_path / "moe-cache.bin"
+    start_moe(monkeypatch)
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_FILE", str(path))
+    server.sleep_idle_seconds = 1
+    server.start()
+    complete()
+    wait_for_sleep()
+    saved = path.read_bytes()
+    assert len(saved) > 0
+    res = post("save")
+    assert res["applied"] and res["ok"]
+    assert server.make_request("GET", "/props").body["is_sleeping"] is True
+    assert path.read_bytes() == saved
