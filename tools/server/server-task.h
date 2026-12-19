@@ -256,6 +256,7 @@ struct server_task {
 
     // used by SERVER_TASK_TYPE_MOE_CACHE
     bool moe_cache_release = false; // else restore
+    bool moe_cache_save    = false; // write --moe-cache-file, the cache stays as it is
 
     // used by SERVER_TASK_TYPE_TTS
     mtmd_helper::gen_audio::inp tts_inp;

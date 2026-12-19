@@ -10,6 +10,7 @@ The experts can also be in a CPU buffer that is not host memory, for example a b
 | `--moe-cache-split N0,N1,...` | proportion of the cache allocated on each GPU, independent of `--tensor-split` (default: follow `--tensor-split` or free memory) |
 | `--moe-cache-cpu-share F` | share of the cache misses computed on the CPU from the host experts instead of uploaded, once the cache is full (default: 0) |
 | `--moe-cache-fit` | pick the arguments that are not given, see [Picking the arguments](#picking-the-arguments) |
+| `--moe-cache-file FNAME` | `llama-server` only: the cache starts with the experts of this file, see [Keeping the experts for the next start](#keeping-the-experts-for-the-next-start) (default: none, the cache starts empty) |
 
 With the CUDA backend and host experts that are loaded into pinned memory (`-lm none`, `-lm mlock`, `-lm dio`), batches of up to 8 tokens look up the cache and copy the missing experts on the device, within the graph, without a round trip to the host per layer. With a CPU share, the device picks the misses left to the CPU and passes them to the host from within the graph; the CPU computes them while the device computes the other experts. This needs all the cached layers on one device and threads (`-t`, `-tb`) that leave at least 2 CPUs free. When other programs use all the CPUs it is much slower than the lookup on the host. This is not used with mmap'd experts, also when they are pinned in place; `LLAMA_MOE_CACHE_IN_GRAPH=0` turns it off.
 
@@ -39,6 +40,20 @@ Closer to the limit, the page cache still holds most of the experts used in deco
 With `--endpoint-moe-cache`, `POST /moe-cache` of `llama-server` frees the device memory of the cache and allocates it again, without reloading the model or losing the KV cache. See the [server README](../tools/server/README.md#post-moe-cache-release-or-restore-the-moe-expert-cache-at-runtime). Applications that use the library call `llama_moe_cache_release()` and `llama_moe_cache_restore()`.
 
 While the cache is released, the experts are read from host memory, as without `--moe-cache-mib`. The part of the cache in the compute buffer is not returned to the system. A restored cache uses it again, unless the context or a draft context that shares the compute buffer was created while the cache was released.
+
+## Keeping the experts for the next start
+
+A new cache is empty: the first requests upload every expert that they use. With `--moe-cache-file FNAME`, `llama-server` writes which experts the cache holds, and how often and how recently each expert was used, to a file, and the next start loads these experts before the first request. The file has no weights, it is a few hundred KiB at most.
+
+- The file is written when the server stops or [sleeps](../tools/server/README.md#sleeping-on-idle), and by `POST /moe-cache` with the action `save` (needs `--endpoint-moe-cache`). A server that is killed does not write it, so an application that kills the server sends `save` first.
+- The start reads the experts from the model files, so it takes longer: about the time to read the size of the cache from the disk, less if the files are in the page cache.
+- A file of another model is not used, and neither is a damaged one. The cache then starts empty and the next write replaces the file. The model is told apart by its number of layers, experts and parameters and the size of its files.
+- The cache can have another size or split than at the write. A smaller cache gets the experts that it would keep the longest.
+- Layers that the cache keeps in the compute buffer get their statistics only. Their experts are uploaded during generation, as after a restore.
+- A cache that never held an expert does not replace the file.
+- Each model needs its own file. In router mode, set `moe-cache-file` in the preset of each model.
+
+Applications that use the library set `llama_context_params::moe_cache_file` and call `llama_moe_cache_save_file()`.
 
 ## Picking the arguments
 

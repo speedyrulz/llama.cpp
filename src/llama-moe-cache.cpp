@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -3343,6 +3344,184 @@ bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, s
 
 void llama_moe_cache::flush_uploads(ggml_backend_t backend) {
     pimpl->flush_uploads(backend);
+}
+
+// snapshot file: the header, the layers (il, clock, crf, last_use), then the lists (count, then il and e of each expert)
+struct moe_cache_file_header {
+    uint32_t magic;
+    uint32_t version;
+    int32_t  n_layer;
+    int32_t  n_expert;
+    uint64_t n_elements;
+    uint64_t size;
+    uint32_t n_layers; // in the snapshot
+    uint32_t n_lists;
+};
+
+static_assert(sizeof(moe_cache_file_header) == 40, "the header has no padding");
+static_assert(sizeof(llama_moe_cache_snapshot::expert) == 8, "the experts are written as they are");
+
+static constexpr uint32_t moe_cache_file_magic   = 0x43454f4d; // "MOEC"
+static constexpr uint32_t moe_cache_file_version = 1;
+
+bool llama_moe_cache_snapshot_write(const std::string & path, const llama_moe_cache_file_model & model, const llama_moe_cache_snapshot & snap) {
+    std::vector<uint8_t> buf;
+    auto put = [&](const void * data, size_t size) {
+        buf.insert(buf.end(), (const uint8_t *) data, (const uint8_t *) data + size);
+    };
+
+    moe_cache_file_header header = {};
+    header.magic      = moe_cache_file_magic;
+    header.version    = moe_cache_file_version;
+    header.n_layer    = model.n_layer;
+    header.n_expert   = model.n_expert;
+    header.n_elements = model.n_elements;
+    header.size       = model.size;
+    header.n_layers   = (uint32_t) snap.layers.size();
+    header.n_lists    = (uint32_t) snap.lists.size();
+    put(&header, sizeof(header));
+
+    for (const auto & [il, l] : snap.layers) {
+        if (l.crf.size() != (size_t) model.n_expert || l.last_use.size() != (size_t) model.n_expert) {
+            LLAMA_LOG_WARN("%s: layer %d has %zu experts, the model has %d\n", __func__, il, l.crf.size(), model.n_expert);
+            return false;
+        }
+        put(&il, sizeof(il));
+        put(&l.clock, sizeof(l.clock));
+        put(l.crf.data(), l.crf.size()*sizeof(float));
+        put(l.last_use.data(), l.last_use.size()*sizeof(int64_t));
+    }
+    for (const auto & list : snap.lists) {
+        const uint32_t n = (uint32_t) list.size();
+        put(&n, sizeof(n));
+        put(list.data(), list.size()*sizeof(llama_moe_cache_snapshot::expert));
+    }
+
+    const std::string path_tmp = path + ".tmp";
+    FILE * file = ggml_fopen(path_tmp.c_str(), "wb");
+    if (file == nullptr) {
+        LLAMA_LOG_WARN("%s: failed to open '%s': %s\n", __func__, path_tmp.c_str(), strerror(errno));
+        return false;
+    }
+    const bool written = fwrite(buf.data(), 1, buf.size(), file) == buf.size();
+    const bool closed  = fclose(file) == 0;
+
+    std::error_code ec;
+    if (written && closed) {
+        std::filesystem::rename(std::filesystem::u8path(path_tmp), std::filesystem::u8path(path), ec);
+        if (!ec) {
+            return true;
+        }
+    }
+    LLAMA_LOG_WARN("%s: failed to write '%s'%s%s\n", __func__, path.c_str(), ec ? ": " : "", ec ? ec.message().c_str() : "");
+    std::filesystem::remove(std::filesystem::u8path(path_tmp), ec);
+    return false;
+}
+
+bool llama_moe_cache_snapshot_read(const std::string & path, const llama_moe_cache_file_model & model, llama_moe_cache_snapshot & snap, std::string & err) {
+    snap = {};
+    if (model.n_layer <= 0 || model.n_expert <= 0) {
+        err = "the model has no experts";
+        return false;
+    }
+
+    FILE * file = ggml_fopen(path.c_str(), "rb");
+    if (file == nullptr) {
+        err = "cannot open the file";
+        return false;
+    }
+    // a file of this model is not larger than all layers and each expert once
+    const size_t n_keys   = (size_t) model.n_layer*model.n_expert;
+    const size_t size_max = sizeof(moe_cache_file_header)
+            + (size_t) model.n_layer*(sizeof(int32_t) + sizeof(int64_t)) + n_keys*(sizeof(float) + sizeof(int64_t))
+            + moe_cache_lru::n_class*sizeof(uint32_t) + n_keys*sizeof(llama_moe_cache_snapshot::expert);
+    std::vector<uint8_t> buf(size_max + 1);
+    buf.resize(fread(buf.data(), 1, buf.size(), file));
+    fclose(file);
+
+    size_t pos = 0;
+    auto get = [&](void * data, size_t size) {
+        if (size > buf.size() - pos) {
+            return false;
+        }
+        memcpy(data, buf.data() + pos, size);
+        pos += size;
+        return true;
+    };
+
+    moe_cache_file_header header;
+    if (!get(&header, sizeof(header)) || header.magic != moe_cache_file_magic) {
+        err = "not a MoE cache file";
+        return false;
+    }
+    if (header.version != moe_cache_file_version) {
+        err = "the file has version " + std::to_string(header.version);
+        return false;
+    }
+    if (header.n_layer != model.n_layer || header.n_expert != model.n_expert || header.n_elements != model.n_elements || header.size != model.size) {
+        err = "the file is of another model";
+        return false;
+    }
+    err = "the file is damaged";
+    if (header.n_layers > (uint32_t) model.n_layer || header.n_lists > (uint32_t) moe_cache_lru::n_class) {
+        return false;
+    }
+
+    llama_moe_cache_snapshot res;
+    int32_t il_prev = -1;
+    for (uint32_t i = 0; i < header.n_layers; ++i) {
+        int32_t il;
+        llama_moe_cache_snapshot::layer l;
+        l.crf.resize(model.n_expert);
+        l.last_use.resize(model.n_expert);
+        if (!get(&il, sizeof(il)) || !get(&l.clock, sizeof(l.clock)) ||
+                !get(l.crf.data(), l.crf.size()*sizeof(float)) || !get(l.last_use.data(), l.last_use.size()*sizeof(int64_t))) {
+            return false;
+        }
+        if (il <= il_prev || il >= model.n_layer || l.clock < 0) {
+            return false;
+        }
+        for (int32_t e = 0; e < model.n_expert; ++e) {
+            // a used expert has a CRF >= 1, its class is the floor of the log2
+            const bool used = l.last_use[e] >= 0;
+            if (l.last_use[e] < -1 || l.last_use[e] > l.clock || !std::isfinite(l.crf[e]) || l.crf[e] < (used ? 1.0f : 0.0f)) {
+                return false;
+            }
+        }
+        il_prev = il;
+        res.layers.emplace(il, std::move(l));
+    }
+
+    std::vector<bool> listed(n_keys, false);
+    res.lists.resize(header.n_lists);
+    for (auto & list : res.lists) {
+        uint32_t n;
+        if (!get(&n, sizeof(n)) || n > n_keys) {
+            return false;
+        }
+        list.resize(n);
+        if (!get(list.data(), n*sizeof(llama_moe_cache_snapshot::expert))) {
+            return false;
+        }
+        for (const auto & x : list) {
+            const auto it = res.layers.find(x.il);
+            if (it == res.layers.end() || x.e < 0 || x.e >= model.n_expert || it->second.last_use[x.e] < 0) {
+                return false;
+            }
+            const size_t key = (size_t) x.il*model.n_expert + x.e;
+            if (listed[key]) {
+                return false;
+            }
+            listed[key] = true;
+        }
+    }
+    if (pos != buf.size()) {
+        return false;
+    }
+
+    err.clear();
+    snap = std::move(res);
+    return true;
 }
 
 llama_moe_cache_snapshot llama_moe_cache::save() {

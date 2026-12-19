@@ -1134,6 +1134,7 @@ public:
         if (!sleeping) {
             // destroy() is already called when entering sleeping state
             // we don't call it again here to avoid double free
+            moe_cache_save();
             destroy();
         }
     }
@@ -1171,6 +1172,17 @@ public:
         }
         ok = moe_cache.state != LLAMA_MOE_CACHE_STATE_DISABLED;
         moe_cache.released = ok && release;
+        return true;
+    }
+
+    // the file is written before the context is freed
+    // returns false if the context exists
+    bool moe_cache_save_sleeping(bool & ok) {
+        std::lock_guard<std::mutex> lock(moe_cache.mutex);
+        if (moe_cache.loaded) {
+            return false;
+        }
+        ok = moe_cache.saved;
         return true;
     }
 
@@ -1286,8 +1298,21 @@ private:
         bool       released   = false; // released on request, also after sleeping
         size_t     configured = 0;     // bytes
         size_t     reclaimed  = 0;     // bytes of device memory
+        bool       saved      = false; // --moe-cache-file was written before sleeping
         enum llama_moe_cache_state state = LLAMA_MOE_CACHE_STATE_DISABLED;
     } moe_cache;
+
+    // on the decode thread while no graph runs
+    bool moe_cache_save() {
+        if (params_base.moe_cache_file.empty() || ctx_tgt == nullptr) {
+            return false;
+        }
+        const bool ok = llama_moe_cache_save_file(ctx_tgt, params_base.moe_cache_file.c_str());
+        if (ok) {
+            SRV_INF("MoE cache saved to '%s'\n", params_base.moe_cache_file.c_str());
+        }
+        return ok;
+    }
 
     // on the decode thread while no graph runs
     bool moe_cache_set(bool release) {
@@ -1335,7 +1360,9 @@ private:
 
     // the cache is freed with the context
     void moe_cache_on_sleep() {
+        const bool saved = moe_cache_save();
         std::lock_guard<std::mutex> lock(moe_cache.mutex);
+        moe_cache.saved  = saved;
         moe_cache.loaded = false;
         if (moe_cache.state == LLAMA_MOE_CACHE_STATE_ACTIVE) {
             moe_cache.reclaimed = llama_moe_cache_size(ctx_tgt);
@@ -3771,7 +3798,7 @@ private:
                 {
                     auto res = std::make_unique<server_task_result_moe_cache>();
                     res->id = task.id;
-                    res->ok = moe_cache_set(task.moe_cache_release);
+                    res->ok = task.moe_cache_save ? moe_cache_save() : moe_cache_set(task.moe_cache_release);
                     res->moe_cache = moe_cache_to_json();
                     queue_results.send(std::move(res));
                 } break;
@@ -6344,17 +6371,22 @@ void server_routes::init_routes() {
         }
         const json body = json::parse(req.body);
         const std::string action = json_value(body, "action", std::string());
-        if (action != "release" && action != "restore") {
-            res->error(format_error_response("\"action\" must be \"release\" or \"restore\"", ERROR_TYPE_INVALID_REQUEST));
+        if (action != "release" && action != "restore" && action != "save") {
+            res->error(format_error_response("\"action\" must be \"release\", \"restore\" or \"save\"", ERROR_TYPE_INVALID_REQUEST));
             return res;
         }
         const bool release = action == "release";
+        const bool save    = action == "save";
+        if (save && params.moe_cache_file.empty()) {
+            res->error(format_error_response("The \"save\" action needs a file. Start the server with `--moe-cache-file`", ERROR_TYPE_NOT_SUPPORTED));
+            return res;
+        }
 
         while (true) {
             bool ok;
-            if (ctx_server.moe_cache_set_sleeping(release, ok)) {
+            if (save ? ctx_server.moe_cache_save_sleeping(ok) : ctx_server.moe_cache_set_sleeping(release, ok)) {
                 res->ok({
-                    { "applied",   release || !ok }, // a restore waits until the server wakes up
+                    { "applied",   save || release || !ok }, // a restore waits until the server wakes up
                     { "ok",        ok },
                     { "moe_cache", ctx_server.moe_cache_to_json() },
                 });
@@ -6365,6 +6397,7 @@ void server_routes::init_routes() {
                 server_task task(SERVER_TASK_TYPE_MOE_CACHE);
                 task.id = res->rd.get_new_id();
                 task.moe_cache_release = release;
+                task.moe_cache_save    = save;
                 res->rd.post_task(std::move(task)); // in order, the last request wins
             }
 

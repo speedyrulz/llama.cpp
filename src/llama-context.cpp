@@ -656,6 +656,11 @@ llama_context::llama_context(
 
         sched_reserve();
 
+        // after the reserve, as a restore
+        if (params.moe_cache_file != nullptr && cparams.moe_cache_size > 0 && !model.no_alloc()) {
+            moe_cache_load_file(params.moe_cache_file);
+        }
+
         if (!cparams.flash_attn) {
             if (ggml_is_quantized(params.type_v)) {
                 throw std::runtime_error("quantized V cache was requested, but this requires Flash Attention");
@@ -781,6 +786,53 @@ bool llama_context::moe_cache_restore() {
         moe_cache_drop();
     }
     return false;
+}
+
+llama_moe_cache_file_model llama_context::moe_cache_file_model() const {
+    return { (int32_t) model.layers.size(), (int32_t) model.hparams.n_expert, model.n_elements(), model.size() };
+}
+
+void llama_context::moe_cache_load_file(const char * path) {
+    llama_moe_cache_snapshot snap;
+    std::string err;
+    if (!llama_moe_cache_snapshot_read(path, moe_cache_file_model(), snap, err)) {
+        LLAMA_LOG_INFO("%s: '%s' is not used: %s, the MoE cache starts empty\n", __func__, path, err.c_str());
+        return;
+    }
+    if (moe_cache) {
+        LLAMA_LOG_INFO("%s: the MoE cache gets the experts of '%s'\n", __func__, path);
+        moe_cache->refill(snap);
+    } else {
+        moe_cache_snapshot = std::move(snap);
+    }
+}
+
+bool llama_context::moe_cache_save_file(const char * path) {
+    if (cparams.moe_cache_size == 0 || model.no_alloc()) {
+        return false;
+    }
+
+    llama_moe_cache_snapshot snap = moe_cache_snapshot;
+    if (moe_cache) {
+        synchronize();
+        try {
+            snap = moe_cache->save();
+        } catch (const std::exception & err) {
+            LLAMA_LOG_WARN("%s: failed to save the state of the MoE cache: %s\n", __func__, err.what());
+            return false;
+        }
+    }
+
+    // an unused cache does not replace the file of a used one
+    size_t n_experts = 0;
+    for (const auto & list : snap.lists) {
+        n_experts += list.size();
+    }
+    if (n_experts == 0) {
+        return false;
+    }
+
+    return llama_moe_cache_snapshot_write(path, moe_cache_file_model(), snap);
 }
 
 enum llama_moe_cache_state llama_context::moe_cache_state() const {
@@ -4985,6 +5037,7 @@ llama_context_params llama_context_default_params() {
         /*.moe_cache_size              =*/ 0,
         /*.moe_cache_cpu_share         =*/ 0.0f,
         /*.moe_cache_split             =*/ nullptr,
+        /*.moe_cache_file              =*/ nullptr,
         /*.abort_callback              =*/ nullptr,
         /*.abort_callback_data         =*/ nullptr,
         /*.embeddings                  =*/ false,
@@ -5154,6 +5207,10 @@ bool llama_moe_cache_release(llama_context * ctx) {
 
 bool llama_moe_cache_restore(llama_context * ctx) {
     return ctx->moe_cache_restore();
+}
+
+bool llama_moe_cache_save_file(llama_context * ctx, const char * path) {
+    return ctx->moe_cache_save_file(path);
 }
 
 enum llama_moe_cache_state llama_moe_cache_get_state(const llama_context * ctx) {

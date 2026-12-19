@@ -232,6 +232,7 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `--cache-prompt, --no-cache-prompt` | whether to enable prompt caching (default: enabled)<br/>(env: LLAMA_ARG_CACHE_PROMPT) |
 | `--cache-reuse N` | min chunk size to attempt reusing from the cache via KV shifting, requires prompt caching to be enabled (default: 0)<br/>[(card)](https://ggml.ai/f0.png)<br/>(env: LLAMA_ARG_CACHE_REUSE) |
 | `--metrics` | enable prometheus compatible metrics endpoint (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_METRICS) |
+| `--moe-cache-file FNAME` | file that keeps which experts the MoE cache holds: the cache starts with them, and the file is written when the server stops or sleeps and by POST /moe-cache (default: none, the cache starts empty)<br/>(env: LLAMA_ARG_MOE_CACHE_FILE) |
 | `--endpoint-moe-cache` | enable the /moe-cache endpoint, which frees the MoE cache at runtime and allocates it again (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_MOE_CACHE) |
 | `--props` | enable changing global properties via POST /props (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_PROPS) |
 | `--slots, --no-slots` | expose slots monitoring endpoint (default: enabled)<br/>(env: LLAMA_ARG_ENDPOINT_SLOTS) |
@@ -1121,7 +1122,7 @@ Use it to lend the device memory of the cache to another program. The model, the
 curl http://localhost:8080/moe-cache -H 'Content-Type: application/json' -d '{"action": "release"}'
 ```
 
-`action` is `release` or `restore`. The change is applied between two batches, and the response is sent after it:
+`action` is `release`, `restore` or `save`. The change is applied between two batches, and the response is sent after it:
 
 ```json
 {"applied": true, "ok": true, "moe_cache": {"state": "released", "configured_mib": 8192, "reclaimed_mib": 8190}}
@@ -1135,6 +1136,8 @@ curl http://localhost:8080/moe-cache -H 'Content-Type: application/json' -d '{"a
 A release stays in effect when the server sleeps and wakes up: the server then loads the model without the cache, and `--fit` does not keep device memory for it, so a later `restore` can fail. Without a release, a wake-up allocates the cache again and needs its device memory.
 
 The compute buffers are not freed. With several GPUs and no `--tensor-split`, a restore splits the cache by the memory that is free at that time.
+
+`save` writes the file of `--moe-cache-file`, so that the next start loads the same experts (see [Keeping the experts for the next start](../../docs/moe-cache.md#keeping-the-experts-for-the-next-start)). The cache stays as it is. Without `--moe-cache-file` the request fails with status 501. `ok` is `false` if the cache holds no experts yet or the file cannot be written, an existing file is then kept. While the server sleeps, `ok` tells whether the file was written before it went to sleep. The server also writes the file when it stops or sleeps.
 
 In router mode, name the model: `"model"` in the POST body, or the `model` query parameter of `GET /moe-cache`.
 
