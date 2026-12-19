@@ -650,6 +650,7 @@ struct common_params {
     float  moe_cache_split[128] = {0};   // how the MoE cache size should be distributed across GPUs
     bool   moe_cache_fit        = false; // pick the MoE cache parameters that are not set, see common_moe_cache_fit
     bool   moe_cache_released   = false; // create the context without allocating the MoE cache, see llama_moe_cache_restore
+    std::string moe_cache_file;          // the MoE cache starts with the experts of this file, see llama_moe_cache_save_file
 
     // parameters set by the user, which moe_cache_fit keeps
     struct {

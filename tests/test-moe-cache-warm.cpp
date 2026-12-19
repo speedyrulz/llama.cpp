@@ -3,6 +3,7 @@
 // the LRU is internal to this file
 #include "../src/llama-moe-cache.cpp"
 
+#include <cstddef>
 #include <random>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
@@ -306,8 +307,174 @@ static void test_empty(std::mt19937 & rng) {
     check_same(b, c, rng, false);
 }
 
+static std::vector<uint8_t> read_bytes(const std::string & path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+static void write_bytes(const std::string & path, const std::vector<uint8_t> & bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write((const char *) bytes.data(), (std::streamsize) bytes.size());
+}
+
+static bool same(const llama_moe_cache_snapshot & a, const llama_moe_cache_snapshot & b) {
+    if (a.layers.size() != b.layers.size() || a.lists.size() != b.lists.size()) {
+        return false;
+    }
+    for (const auto & [il, l] : a.layers) {
+        const auto it = b.layers.find(il);
+        if (it == b.layers.end() || it->second.clock != l.clock || it->second.crf != l.crf || it->second.last_use != l.last_use) {
+            return false;
+        }
+    }
+    for (size_t c = 0; c < a.lists.size(); ++c) {
+        if (a.lists[c].size() != b.lists[c].size()) {
+            return false;
+        }
+        for (size_t i = 0; i < a.lists[c].size(); ++i) {
+            if (a.lists[c][i].il != b.lists[c][i].il || a.lists[c][i].e != b.lists[c][i].e) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// a cache of the next start gets the experts of a snapshot file, a file that is not of this cache is refused
+static void test_file(std::mt19937 & rng) {
+    const int32_t n_layer = 5;
+    const std::vector<int32_t> ils = { 0, 1, 3, 4 };
+    const llama_moe_cache_file_model model = { n_layer, n_expert, 123456789, 987654321 };
+    const std::string path = "test-moe-cache-warm.bin";
+
+    test_cache src(n_layer, ils, 40);
+    run({ &src }, rng, 100, false);
+    llama_moe_cache_snapshot snap;
+    src.lru.save(snap, src.ils);
+
+    std::string err;
+    llama_moe_cache_snapshot read;
+    std::remove(path.c_str());
+    CHECK(!llama_moe_cache_snapshot_read(path, model, read, err) && !err.empty());
+
+    CHECK(llama_moe_cache_snapshot_write(path, model, snap));
+    CHECK(read_bytes(path + ".tmp").empty());
+    CHECK(llama_moe_cache_snapshot_read(path, model, read, err) && err.empty());
+    CHECK(same(snap, read));
+
+    test_cache dst(n_layer, ils, 40);
+    dst.check_refilled(dst.lru.refill(read, dst.ils));
+    CHECK(dst.keys() == src.keys());
+    check_same(src, dst, rng, false);
+
+    // a second write replaces the file
+    src.lru.save(snap = {}, src.ils);
+    CHECK(llama_moe_cache_snapshot_write(path, model, snap));
+    CHECK(llama_moe_cache_snapshot_read(path, model, read, err) && same(snap, read));
+
+    for (llama_moe_cache_file_model other : { llama_moe_cache_file_model{ n_layer + 1, n_expert, model.n_elements, model.size },
+            llama_moe_cache_file_model{ n_layer, n_expert*2, model.n_elements, model.size },
+            llama_moe_cache_file_model{ n_layer, n_expert, model.n_elements + 1, model.size },
+            llama_moe_cache_file_model{ n_layer, n_expert, model.n_elements, model.size + 1 } }) {
+        CHECK(!llama_moe_cache_snapshot_read(path, other, read, err) && err == "the file is of another model");
+        CHECK(read.layers.empty() && read.lists.empty());
+    }
+
+    // layers with another number of experts are not written
+    llama_moe_cache_snapshot bad = snap;
+    bad.layers.begin()->second.crf.pop_back();
+    CHECK(!llama_moe_cache_snapshot_write(path + ".bad", model, bad));
+    CHECK(read_bytes(path + ".bad").empty());
+
+    const std::vector<uint8_t> good = read_bytes(path);
+    const std::string path_bad = path + ".bad";
+    auto refused = [&](const std::vector<uint8_t> & bytes) {
+        write_bytes(path_bad, bytes);
+        llama_moe_cache_snapshot res;
+        std::string why;
+        const bool ok = llama_moe_cache_snapshot_read(path_bad, model, res, why);
+        CHECK(ok || (!why.empty() && res.layers.empty() && res.lists.empty()));
+        return !ok;
+    };
+    CHECK(!refused(good));
+
+    // every shorter file, and a longer one
+    for (size_t n = 0; n < good.size(); n += 1 + rng() % 7) {
+        CHECK(refused(std::vector<uint8_t>(good.begin(), good.begin() + n)));
+    }
+    std::vector<uint8_t> longer = good;
+    longer.push_back(0);
+    CHECK(refused(longer));
+
+    auto patched = [&](size_t offset, const void * value, size_t size) {
+        std::vector<uint8_t> bytes = good;
+        memcpy(bytes.data() + offset, value, size);
+        return bytes;
+    };
+    const size_t off_layers = sizeof(moe_cache_file_header);
+    const size_t off_crf    = off_layers + sizeof(int32_t) + sizeof(int64_t);
+    const size_t off_use    = off_crf + n_expert*sizeof(float);
+    const size_t layer_size = sizeof(int32_t) + sizeof(int64_t) + n_expert*(sizeof(float) + sizeof(int64_t));
+    const size_t off_lists  = off_layers + snap.layers.size()*layer_size;
+
+    const uint32_t magic = 0;
+    CHECK(refused(patched(0, &magic, sizeof(magic))));
+    const uint32_t version = 2;
+    CHECK(refused(patched(sizeof(uint32_t), &version, sizeof(version))));
+    const uint32_t many = 1000;
+    CHECK(refused(patched(offsetof(moe_cache_file_header, n_layers), &many, sizeof(many))));
+    CHECK(refused(patched(offsetof(moe_cache_file_header, n_lists), &many, sizeof(many))));
+
+    // a layer that the model does not have, and the same layer twice
+    const int32_t il_bad = n_layer;
+    CHECK(refused(patched(off_layers, &il_bad, sizeof(il_bad))));
+    const int32_t il_first = snap.layers.begin()->first;
+    CHECK(refused(patched(off_layers + layer_size, &il_first, sizeof(il_first))));
+
+    const int64_t clock_bad = -1;
+    CHECK(refused(patched(off_layers + sizeof(int32_t), &clock_bad, sizeof(clock_bad))));
+
+    // the first expert in the lists, in the first layer of the file or not
+    size_t off_expert = off_lists;
+    llama_moe_cache_snapshot::expert first = { -1, -1 };
+    for (const auto & list : snap.lists) {
+        off_expert += sizeof(uint32_t);
+        if (!list.empty()) {
+            first = list[0];
+            break;
+        }
+    }
+    CHECK(first.il >= 0);
+    const size_t i_layer = std::distance(snap.layers.begin(), snap.layers.find(first.il));
+    for (float crf : { std::nanf(""), INFINITY, -1.0f, 0.5f }) {
+        CHECK(refused(patched(off_crf + i_layer*layer_size + first.e*sizeof(float), &crf, sizeof(crf))));
+    }
+    const int64_t use_late = snap.layers.at(first.il).clock + 1;
+    CHECK(refused(patched(off_use + i_layer*layer_size + first.e*sizeof(int64_t), &use_late, sizeof(use_late))));
+    // a cached expert was used
+    const int64_t use_never = -1;
+    CHECK(refused(patched(off_use + i_layer*layer_size + first.e*sizeof(int64_t), &use_never, sizeof(use_never))));
+
+    for (llama_moe_cache_snapshot::expert x : { llama_moe_cache_snapshot::expert{ 2, first.e }, llama_moe_cache_snapshot::expert{ n_layer, first.e },
+            llama_moe_cache_snapshot::expert{ first.il, n_expert }, llama_moe_cache_snapshot::expert{ first.il, -1 } }) {
+        CHECK(refused(patched(off_expert, &x, sizeof(x))));
+    }
+    // the same expert twice
+    size_t n_listed = 0;
+    for (const auto & list : snap.lists) {
+        n_listed += list.size();
+    }
+    CHECK(n_listed >= 2);
+    const size_t off_last = good.size() - sizeof(first);
+    CHECK(refused(patched(off_last, &first, sizeof(first))));
+
+    std::remove(path.c_str());
+    std::remove(path_bad.c_str());
+}
+
 int main() {
     std::mt19937 rng(1234);
+    test_file(rng);
     for (int i = 0; i < 20; ++i) {
         test_same_size(rng, false, 100);
         test_same_size(rng, true, 100);

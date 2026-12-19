@@ -2329,6 +2329,7 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
     cparams.moe_cache_split     = params.moe_cache_split;
     cparams.moe_cache_released  = params.moe_cache_released;
+    cparams.moe_cache_file      = params.moe_cache_file.empty() ? nullptr : params.moe_cache_file.c_str();
 
     return cparams;
 }

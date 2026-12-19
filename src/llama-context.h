@@ -222,6 +222,7 @@ struct llama_context {
     // release / restore the MoE expert cache while keeping this context (and its KV) alive
     bool moe_cache_release();
     bool moe_cache_restore();
+    bool moe_cache_save_file(const char * path);
 
     enum llama_moe_cache_state moe_cache_state() const;
     size_t moe_cache_size_bytes() const; // device bytes only; 0 when released/disabled
@@ -340,6 +341,11 @@ private:
 
     // false if a new MoE cache does not fit in the free device memory
     bool moe_cache_fits() const;
+
+    // the experts of a file of moe_cache_save_file() go to the cache, or to the next restore if it is released
+    void moe_cache_load_file(const char * path);
+
+    llama_moe_cache_file_model moe_cache_file_model() const;
 
     // drop the MoE cache and the graphs that use it
     void moe_cache_drop();

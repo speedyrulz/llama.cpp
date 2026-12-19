@@ -4,6 +4,7 @@
 
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 struct llama_model;
@@ -68,6 +69,20 @@ struct llama_moe_cache_snapshot {
         return l.clock - l.last_use[x.e];
     }
 };
+
+// a snapshot file is only read for the model that wrote it
+struct llama_moe_cache_file_model {
+    int32_t  n_layer;
+    int32_t  n_expert;
+    uint64_t n_elements;
+    uint64_t size; // bytes of the model files
+};
+
+// write a snapshot to a file, a reader never sees a half written file
+bool llama_moe_cache_snapshot_write(const std::string & path, const llama_moe_cache_file_model & model, const llama_moe_cache_snapshot & snap);
+
+// false with the reason in err if the file is missing, damaged or of another model
+bool llama_moe_cache_snapshot_read(const std::string & path, const llama_moe_cache_file_model & model, llama_moe_cache_snapshot & snap, std::string & err);
 
 // keeps recently and repeatedly used experts of MoE layers in CPU memory (host or other CPU buffers) in a device buffer
 // each layer has a slot map in host memory: when the scheduler copies it to the device, the copy callback uploads the missing experts
