@@ -2529,6 +2529,13 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
         ggml_cuda_graph::node_properties prop = {};
         memcpy(&prop.node, cgraph->nodes[i], sizeof(ggml_tensor));
 
+        // the padding after the type is not initialized (with MSVC it comes from the stack), so that it can differ
+        // between two builds of the same graph
+        {
+            const size_t type_end = offsetof(ggml_tensor, type) + sizeof(prop.node.type);
+            memset((char *) &prop.node + type_end, 0, offsetof(ggml_tensor, buffer) - type_end);
+        }
+
         // [TAG_CONVERT_SCRATCH] the scratch is not a src of any node, but the captured kernels use its data
         if (const ggml_tensor * scratch = ggml_cuda_convert_scratch(cgraph->nodes[i])) {
             prop.extra_data = scratch->data;
