@@ -1240,6 +1240,7 @@ struct ggml_backend_sched {
     int n_copies;
     int cur_copy;
     int next_copy;
+    bool is_synced; // no split was computed since the last synchronization, so no input copy is in use
     ggml_backend_event_t events[GGML_SCHED_MAX_BACKENDS][GGML_SCHED_MAX_COPIES];
     struct ggml_tensor ** graph_inputs;
     int n_graph_inputs;
@@ -2377,6 +2378,8 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     GGML_ASSERT(sched);
     struct ggml_backend_sched_split * splits = sched->splits;
 
+    sched->is_synced = false;
+
     int prev_backend_id = -1;
 
     for (int split_id = 0; split_id < sched->n_splits; split_id++) {
@@ -2702,6 +2705,14 @@ bool ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgra
     ggml_backend_sched_fit_graph(sched, graph);
     GGML_ASSERT(!sched->is_alloc);
 
+    // a graph that stays allocated to be reused keeps next_copy as it is in ggml_backend_sched_synchronize, so a caller
+    // that rebuilds graphs in turn (e.g. a draft context: a graph without outputs, then one with outputs) would move
+    // each of them to the next input copy every time. The srcs of the graph then change on every rebuild, and a backend
+    // that caches the graph (e.g. CUDA graphs) has to drop it. When nothing is in flight the copies are all free.
+    if (sched->is_synced) {
+        sched->next_copy = 0;
+    }
+
     sched->cur_copy = sched->next_copy;
     sched->next_copy = (sched->next_copy + 1) % sched->n_copies;
 
@@ -2748,6 +2759,7 @@ void ggml_backend_sched_synchronize(ggml_backend_sched_t sched) {
         // which avoids changes in the graph that could cause CUDA or other graphs to be disabled
         sched->next_copy = 0;
     }
+    sched->is_synced = true;
 }
 
 void ggml_backend_sched_set_eval_callback(ggml_backend_sched_t sched, ggml_backend_sched_eval_callback callback, void * user_data) {
