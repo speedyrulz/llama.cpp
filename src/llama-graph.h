@@ -933,6 +933,9 @@ struct llm_graph_params {
 
     llm_graph_result * res;
 
+    uint64_t cvec_version = 0;
+    bool has_cb_eval = false;
+
     // return true if the "other" params would result in a graph with the same topology as with the current params
     //   having the same topology allows us to reuse the graph in some cases
     bool allow_reuse(const llm_graph_params & other) const {
@@ -1009,6 +1012,8 @@ struct llm_graph_params {
             model == other.model &&
             gtype == other.gtype &&
             cvec  == other.cvec  &&
+            cvec_version == other.cvec_version &&
+            has_cb_eval  == other.has_cb_eval  &&
             loras == other.loras &&
             cross == other.cross;
     }

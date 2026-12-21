@@ -2301,13 +2301,32 @@ bool llama_context::set_adapter_cvec(
                 int32_t   n_embd,
                 int32_t   il_start,
                 int32_t   il_end) {
-    LLAMA_LOG_DEBUG("%s: il_start = %d, il_end = %d\n", __func__, il_start, il_end);
+    return set_adapter_cvec_ex(data, len, n_embd, 1, il_start, il_end, LLAMA_CVEC_MODE_ADD, 1.0f);
+}
 
-    bool res = cvec->apply(model, data, len, n_embd, il_start, il_end);
+bool llama_context::set_adapter_cvec_ex(
+        const float * data,
+        size_t len,
+        int32_t n_embd,
+        int32_t n_dir,
+        int32_t il_start,
+        int32_t il_end,
+        enum llama_cvec_mode mode,
+        float scale) {
+    LLAMA_LOG_DEBUG("%s: il_start = %d, il_end = %d, n_dir = %d, mode = %d, scale = %.3f\n",
+            __func__, il_start, il_end, n_dir, (int) mode, scale);
+
+    bool res = cvec->apply_ex(model, data, len, n_embd, n_dir, il_start, il_end, mode, scale);
 
     sched_need_reserve = true;
 
     return res;
+}
+
+void llama_context::set_eval_callback(ggml_backend_sched_eval_callback cb_eval, void * user_data) {
+    cparams.cb_eval           = cb_eval;
+    cparams.cb_eval_user_data = user_data;
+    sched_need_reserve        = true;
 }
 
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
@@ -3445,6 +3464,10 @@ uint32_t llama_context::graph_max_nodes() const {
         res += lora->get_n_nodes();
     }
 
+    if (cvec) {
+        res += cvec->get_n_nodes();
+    }
+
     // the MoE cache adds a lookup to each MoE layer, and a second expert path with a CPU share (up to ~16 tensors per layer),
     // which the per-tensor estimates above do not cover for models with few tensors per layer
     if (cparams.moe_cache_size > 0) {
@@ -3637,6 +3660,8 @@ llm_graph_params llama_context::graph_params(
         /*.n_outputs   =*/ n_outputs,
         /*.cb          =*/ graph_get_cb(),
         /*.res         =*/ res,
+        /*.cvec_version =*/ cvec ? cvec->get_version() : 0,
+        /*.has_cb_eval  =*/ cparams.cb_eval != nullptr,
     };
 }
 
@@ -5533,6 +5558,30 @@ int32_t llama_set_adapter_cvec(
     bool res = ctx->set_adapter_cvec(data, len, n_embd, il_start, il_end);
 
     return res ? 0 : -1;
+}
+
+int32_t llama_set_adapter_cvec_ex(
+        llama_context * ctx,
+          const float * data,
+               size_t   len,
+              int32_t   n_embd,
+              int32_t   n_dir,
+              int32_t   il_start,
+              int32_t   il_end,
+   enum llama_cvec_mode mode,
+                  float scale) {
+    bool res = ctx->set_adapter_cvec_ex(data, len, n_embd, n_dir, il_start, il_end, mode, scale);
+
+    return res ? 0 : -1;
+}
+
+void llama_set_eval_callback(
+        llama_context * ctx,
+        ggml_backend_sched_eval_callback cb_eval,
+        void * user_data) {
+    if (ctx) {
+        ctx->set_eval_callback(cb_eval, user_data);
+    }
 }
 
 //
