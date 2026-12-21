@@ -457,6 +457,9 @@ if (TARGET cpp-httplib)
     endif()
 endif()
 
+llama_build_and_test(test-cvec-project.cpp  LABEL "main"  LINK llama-common llama ggml)
+target_include_directories(test-cvec-project PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/common ${PROJECT_SOURCE_DIR}/include)
+
 # dummy executable - not installed
 get_filename_component(TEST_TARGET test-c.c NAME_WE)
 add_executable(${TEST_TARGET} test-c.c)

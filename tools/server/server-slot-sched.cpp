@@ -631,6 +631,17 @@ std::string server_prompt_cache_disk_compat(const common_params & params, uint64
     }
     compat_add(buf, params.control_vector_layer_start);
     compat_add(buf, params.control_vector_layer_end);
+    compat_add(buf, (int32_t) params.control_vector_mode);
+
+    // --decensor changes every hidden state from its first layer on, so a prompt processed with another map or
+    // strength (or without one) must never be read back.
+    compat_add(buf, params.decensor_spec);
+    compat_add(buf, params.decensor_strength);
+    if (!params.decensor_spec.empty() && params.decensor_spec.size() > 5 &&
+            params.decensor_spec.compare(params.decensor_spec.size() - 5, 5, ".gguf") == 0 &&
+            params.decensor_spec.rfind("hf:", 0) != 0) {
+        compat_add_file(buf, params.decensor_spec);
+    }
 
     compat_add(buf, (uint8_t) params.swa_full);
 
