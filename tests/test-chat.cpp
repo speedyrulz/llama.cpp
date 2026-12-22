@@ -9279,6 +9279,23 @@ static void test_translate_gemma() {
     params = common_chat_templates_apply(tmpls.get(), inputs);
     assert_contains(params.prompt.str(), "into French:\n\n\nHey\nthere<end_of_turn>\n");
 
+    // the template has no system role, the system prompt is merged into the user message as string or as parts
+    common_chat_msg system_msg;
+    system_msg.role    = "system";
+    system_msg.content = "Be brief";
+    common_chat_msg system_msg_parts;
+    system_msg_parts.role          = "system";
+    system_msg_parts.content_parts = { { "text", "Be brief" } };
+    for (const auto & sys : { system_msg, system_msg_parts }) {
+        inputs.messages = { sys, message_user };
+        params = common_chat_templates_apply(tmpls.get(), inputs);
+        assert_contains(params.prompt.str(), "into French:\n\n\nBe brief\nHey there!<end_of_turn>\n");
+
+        inputs.messages = { sys, message_user_parts };
+        params = common_chat_templates_apply(tmpls.get(), inputs);
+        assert_contains(params.prompt.str(), "into French:\n\n\nBe brief\nHey\nthere<end_of_turn>\n");
+    }
+
     // assistant prefill is appended after the generation prompt
     inputs.messages               = { message_user, message_assist_prefill_content };
     inputs.add_generation_prompt  = false;

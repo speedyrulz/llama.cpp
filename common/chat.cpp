@@ -1379,8 +1379,23 @@ static void system_message_not_supported(json & messages) {
             LOG_DBG("Merging system prompt into next message\n");
             auto & first_msg = messages.front();
             auto & second_msg = messages[1];
-            second_msg["content"] = first_msg.at("content").get<std::string>()
-                + "\n" + second_msg.at("content").get<std::string>();
+            if (first_msg.at("content").is_array() || second_msg.at("content").is_array()) {
+                json parts = json::array();
+                for (const auto & msg : { first_msg, second_msg }) {
+                    const auto & content = msg.at("content");
+                    if (content.is_array()) {
+                        for (const auto & part : content) {
+                            parts.push_back(part);
+                        }
+                    } else {
+                        parts.push_back({ { "type", "text" }, { "text", content.get<std::string>() } });
+                    }
+                }
+                second_msg["content"] = parts;
+            } else {
+                second_msg["content"] = first_msg.at("content").get<std::string>()
+                    + "\n" + second_msg.at("content").get<std::string>();
+            }
             messages.erase(0);
         } else {
             LOG_WRN("Removing system prompt due to template not supporting system role\n");
