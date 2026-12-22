@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -890,9 +891,14 @@ public:
         std::vector<std::pair<std::string, const common_chat_schema *>> properties;
         std::map<std::string, size_t> enum_values;
         std::vector<const common_chat_schema *> leaves;
+        std::set<std::string> child_enum; // enum values of the current child
+        bool child_mixed = false; // the current child has something else than enums
         std::function<void(const common_chat_schema &, bool, int)> add_component = [&](const common_chat_schema & comp, bool is_required, int depth) {
             if (depth >= COMMON_RECURSIVE_LIMIT) {
                 throw std::invalid_argument("JSON schema is nested more than " + std::to_string(COMMON_RECURSIVE_LIMIT) + " levels deep");
+            }
+            if (comp.kind() != common_chat_schema::KIND_ENUM && comp.kind() != common_chat_schema::KIND_REF) {
+                child_mixed = true;
             }
             if (comp.kind() == common_chat_schema::KIND_REF) {
                 if (const auto * target = as<common_chat_schema_ref>(comp).target) {
@@ -907,7 +913,7 @@ public:
                 }
             } else if (comp.kind() == common_chat_schema::KIND_ENUM) {
                 for (const auto & v : as<common_chat_schema_enum>(comp).values) {
-                    enum_values[_generate_constant_rule(v)] += 1;
+                    child_enum.insert(_generate_constant_rule(v));
                 }
             } else if (is_required && comp.kind() != common_chat_schema::KIND_ANY) {
                 // Direct non-structural children are used for merging. anyOf alternatives are not merged.
@@ -915,7 +921,15 @@ public:
                 leaves.push_back(&comp);
             }
         };
+        size_t n_enum = 0; // children with enum values
+        std::vector<std::set<std::string>> mixed_enums; // enum values of anyOf children that have other alternatives too
+        std::vector<const common_chat_schema *> typed; // children that are not empty schemas
         for (const auto & child : schema.children) {
+            child_enum.clear();
+            child_mixed = false;
+            if (child->kind() != common_chat_schema::KIND_ANY) {
+                typed.push_back(child.get());
+            }
             if (child->kind() == common_chat_schema::KIND_ANY_OF) {
                 for (const auto & alt : as<common_chat_schema_any_of>(*child).children) {
                     add_component(*alt, false, 0);
@@ -923,11 +937,34 @@ public:
             } else {
                 add_component(*child, true, 0);
             }
+            if (child_enum.empty()) {
+                continue;
+            }
+            if (child_mixed) {
+                mixed_enums.push_back(child_enum);
+                continue;
+            }
+            n_enum++;
+            for (const auto & v : child_enum) {
+                enum_values[v]++;
+            }
+        }
+        // the values of a mixed anyOf are not the only valid ones, prefer a type or an enum next to it
+        if (!properties.empty() || (leaves.empty() && enum_values.empty())) {
+            n_enum += mixed_enums.size();
+            for (const auto & values : mixed_enums) {
+                for (const auto & v : values) {
+                    enum_values[v]++;
+                }
+            }
+        }
+        if (properties.empty() && typed.size() == 1 && (enum_values.empty() || typed[0]->kind() == common_chat_schema::KIND_ANY_OF)) {
+            return visit(*typed[0], name);
         }
         if (!enum_values.empty()) {
             std::vector<std::string> enum_intersection;
             for (const auto & p : enum_values) {
-                if (p.second == schema.children.size()) {
+                if (p.second == (properties.empty() ? n_enum : schema.children.size())) {
                     enum_intersection.push_back(p.first);
                 }
             }
@@ -966,6 +1003,28 @@ public:
                 }
                 return visit(*leaves[0], name);
             }
+            bool all_plain_strings = true;
+            common_chat_schema_string merged;
+            for (const auto * leaf : leaves) {
+                if (leaf->kind() != common_chat_schema::KIND_STRING) {
+                    all_plain_strings = false;
+                    break;
+                }
+                const auto & s = as<common_chat_schema_string>(*leaf);
+                if (!s.pattern.empty() || s.format != common_chat_schema::FORMAT_NONE) {
+                    all_plain_strings = false;
+                    break;
+                }
+                merged.min_length = std::max(merged.min_length, s.min_length);
+                if (s.max_length >= 0) {
+                    merged.max_length = merged.max_length < 0 ? s.max_length : std::min(merged.max_length, s.max_length);
+                }
+            }
+            if (all_plain_strings) {
+                return visit(merged, name);
+            }
+            _warnings.push_back("allOf with different kinds of schemas is not merged, using only the first one");
+            return visit(*leaves[0], name);
         }
         return _add_rule(rule_name, _build_object_rule(properties, required, name, nullptr));
     }

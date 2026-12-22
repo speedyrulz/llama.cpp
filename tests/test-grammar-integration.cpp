@@ -1784,6 +1784,96 @@ static void test_json_schema() {
         }
     );
 
+    test_schema(
+        "allOf with a type and an enum",
+        R"""({"allOf": [{"type": "string"}, {"enum": ["a", "b"]}]})""",
+        // Passing strings
+        {
+            R"""("a")""",
+            R"""("b")""",
+        },
+        // Failing strings
+        {
+            R"""("c")""",
+            R"""({})""",
+        }
+    );
+
+    test_schema(
+        "allOf with string lengths",
+        R"""({"allOf": [{"type": "string", "minLength": 2}, {"type": "string", "maxLength": 3}]})""",
+        // Passing strings
+        {
+            R"""("ab")""",
+            R"""("abc")""",
+        },
+        // Failing strings
+        {
+            R"""("a")""",
+            R"""("abcd")""",
+            R"""({})""",
+        }
+    );
+
+    test_schema(
+        "allOf with an anyOf",
+        R"""({"allOf": [{"anyOf": [{"enum": ["a"]}, {"type": "null"}]}, {"description": "x"}]})""",
+        // Passing strings
+        {
+            R"""("a")""",
+            R"""(null)""",
+        },
+        // Failing strings
+        {
+            R"""("b")""",
+            R"""({})""",
+        }
+    );
+
+    test_schema(
+        "allOf with a type and an anyOf of suggested values or any string",
+        R"""({"allOf": [{"type": "string"}, {"anyOf": [{"enum": ["a", "b"]}, {"type": "string"}]}]})""",
+        // Passing strings
+        {
+            R"""("a")""",
+            R"""("zzz")""",
+        },
+        // Failing strings
+        {
+            R"""(1)""",
+            R"""({})""",
+        }
+    );
+
+    test_schema(
+        "allOf with a type and an anyOf of enums",
+        R"""({"allOf": [{"type": "string"}, {"anyOf": [{"enum": ["a", "b"]}, {"enum": ["b", "c"]}]}]})""",
+        // Passing strings
+        {
+            R"""("a")""",
+            R"""("b")""",
+            R"""("c")""",
+        },
+        // Failing strings
+        {
+            R"""("d")""",
+        }
+    );
+
+    test_schema(
+        "allOf with a $ref to an enum and a description",
+        R"""({"allOf": [{"$ref": "#/$defs/E"}, {"description": "x"}], "$defs": {"E": {"enum": ["a", "b"]}}})""",
+        // Passing strings
+        {
+            R"""("a")""",
+        },
+        // Failing strings
+        {
+            R"""("c")""",
+            R"""({})""",
+        }
+    );
+
     // the deepest schema of json_schema_to_grammar must give a valid grammar
     std::string deep_schema;
     for (int i = 0; i < 127; i++) {
