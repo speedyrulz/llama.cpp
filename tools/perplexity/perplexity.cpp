@@ -1704,6 +1704,7 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
     if (n_ctx > llama_n_ctx(ctx)) {
         LOG_ERR("%s: %s has been computed with %u, while the current context is %d. Increase it with -c and retry\n",
                 __func__, params.logits_file.c_str(), n_ctx, params.n_ctx);
+        return;
     }
 
     int n_vocab;
@@ -1716,6 +1717,7 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
     }
     if (n_vocab != llama_vocab_n_tokens(vocab)) {
         LOG_ERR("%s: inconsistent vocabulary (%d vs %d)\n", __func__, n_vocab, llama_vocab_n_tokens(vocab));
+        return;
     }
 
     std::vector<llama_token> tokens(size_t(n_ctx) * n_chunk);
