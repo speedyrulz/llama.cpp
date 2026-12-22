@@ -2050,6 +2050,8 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         if (!common_decensor_apply(model, lctx, params.model.path, dp)) {
             COM_WRN("%s", "decensor: failed to apply runtime decensoring map; continuing without it\n");
         }
+        // the extraction replaces the eval callback
+        llama_set_eval_callback(lctx, params.cb_eval, params.cb_eval_user_data);
     }
 
     if (llama_pooling_type(lctx) == LLAMA_POOLING_TYPE_RANK) {
