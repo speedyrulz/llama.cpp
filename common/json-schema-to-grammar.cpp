@@ -688,9 +688,10 @@ private:
         Returns a rule that matches a JSON string that is none of the provided strings
 
         not_strings({"a"})
-            -> ["] ( [a] char+ | [^"a] char* )? ["]
+            -> ["] ( [a] char+ | ([^"\\\x7F\x00-\x1Fa] | escape) char* )? ["]
         not_strings({"and", "also"})
-            -> ["] ( [a] ([l] ([s] ([o] char+ | [^"o] char*) | [^"s] char*) | [n] ([d] char+ | [^"d] char*) | [^"ln] char*) | [^"a] char* )? ["]
+            -> ["] ( [a] ([l] ([s] ([o] char+ | NOT(o) char*)? | NOT(s) char*)? | [n] ([d] char+ | NOT(d) char*)? | NOT(ln) char*)? | NOT(a) char* )? ["]
+        with escape = [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4}) and NOT(x) = ([^"\\\x7F\x00-\x1Fx] | escape)
     */
     std::string _not_strings(const std::vector<std::string> & strings) {
         common_trie trie(strings);
@@ -705,26 +706,46 @@ private:
             }
             const auto & node = trie.nodes[idx];
             std::string rejects;
+            std::string escapes = "\"\\\\bfnrt"; // the short escapes that do not start a name here
             auto first = true;
             for (const auto & [sym, child] : node.children) {
-                std::string c = common_unicode_cpt_to_utf8(sym.value);
-                rejects += c;
+                const std::string utf8 = common_unicode_cpt_to_utf8(sym.value);
+                std::string json_char = json(utf8).dump();
+                json_char = json_char.substr(1, json_char.size() - 2);
+                const bool is_escaped = json_char != utf8;
+                std::string c = replacePattern(utf8, GRAMMAR_RANGE_LITERAL_ESCAPE_RE, [](const std::smatch & match) {
+                    return GRAMMAR_LITERAL_ESCAPES.at(match.str()[0]);
+                });
+                if (c == "^") {
+                    c = "\\x5E"; // [^] would be a negated class
+                }
+                if (is_escaped) {
+                    // the \u escapes stay allowed, as for the other chars
+                    const std::string esc = json_char == "\\\\" ? json_char : json_char.substr(1, 1);
+                    if (esc != "u") {
+                        escapes.erase(escapes.find(esc), esc.size());
+                    }
+                } else {
+                    rejects += c;
+                }
                 if (first) {
                     first = false;
                 } else {
                     out << " | ";
                 }
-                out << "[" << c << "]";
+                out << (is_escaped ? format_literal(json_char) : "[" + c + "]");
                 if (!trie.nodes[child].children.empty()) {
                     out << " (";
                     visit(child, depth + 1);
-                    out << ")";
+                    // a prefix of a name is a valid key unless it is a name too
+                    out << (trie.nodes[child].pattern < 0 ? ")?" : ")");
                 } else {
                     out << " " << char_rule << "+";
                 }
             }
             if (!node.children.empty()) {
-                out << " | [^\"" << rejects << "] " << char_rule << "*";
+                // same as the char rule, minus the rejected chars
+                out << " | ([^\"\\\\\\x7F\\x00-\\x1F" << rejects << "] | [\\\\] (" << (escapes.empty() ? "" : "[" + escapes + "] | ") << "\"u\" [0-9a-fA-F]{4})) " << char_rule << "*";
             }
         };
         visit(0, 0);

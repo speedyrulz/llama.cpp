@@ -1904,6 +1904,68 @@ static void test_json_schema() {
         }
     );
 
+    test_schema(
+        "additional props next to names with special chars",
+        R"""({
+            "type": "object",
+            "properties": {"items[]": {"type": "string"}, "foo-bar": {"type": "string"}, "foozbar": {"type": "string"}, "^": {"type": "string"}},
+            "additionalProperties": {"type": "integer"}
+        })""",
+        // Passing strings
+        {
+            R"""({"items[]": "x", "q": 1})""",
+            R"""({"foo0": 1})""",
+            R"""({"foo+a": 1})""",
+            R"""({"fo": 1})""",
+            R"""({"^a": 1})""",
+            R"""({"a\n": 1})""",
+            R"""({"\n": 1})""",
+        },
+        // Failing strings
+        {
+            R"""({"items[]": 1})""",
+            R"""({"foo-bar": 1})""",
+            R"""({"^": 1})""",
+            R"""({"\": 1})""",
+            R"""({"\q": 1})""",
+        }
+    );
+
+    test_schema(
+        "additional props next to names with escaped chars",
+        R"""({
+            "type": "object",
+            "properties": {"a\"b": {"type": "string"}, "c\\d": {"type": "string"}, "e\n": {"type": "string"}, "f\u0001": {"type": "string"}},
+            "additionalProperties": {"type": "integer"}
+        })""",
+        // Passing strings
+        {
+            R"""({"a\"b": "x", "c\\d": "x", "e\n": "x", "f\u0001": "x", "q": 1})""",
+            R"""({"a": 1})""",
+            R"""({"a\"": 1})""",
+            R"""({"a\"c": 1})""",
+            R"""({"a\"bc": 1})""",
+            R"""({"a\\": 1})""",
+            R"""({"c\\": 1})""",
+            R"""({"c\"": 1})""",
+            R"""({"e\nn": 1})""",
+            R"""({"e\r": 1})""",
+        },
+        // Failing strings
+        {
+            R"""({"a"": 1})""",
+            R"""({"a"b": 1})""",
+            R"""({"a"bc": 1})""",
+            R"""({"a\"b": 1})""",
+            R"""({"a\": 1})""",
+            R"""({"c\d": 1})""",
+            R"""({"c\\d": 1})""",
+            R"""({"e\n": 1})""",
+            "{\"e\nn\": 1}",
+            "{\"f\001a\": 1}",
+        }
+    );
+
     // the deepest schema of json_schema_to_grammar must give a valid grammar
     std::string deep_schema;
     for (int i = 0; i < 127; i++) {
