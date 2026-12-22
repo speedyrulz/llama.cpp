@@ -441,6 +441,25 @@ static void test_loops(testing & t) {
         "[123]"
     );
 
+    test_template(t, "text in an if body before continue",
+        "{% for i in items %}{% if i == 2 %}two{% continue %}{% endif %}{{ i }}{% endfor %}",
+        {{"items", json::array({1, 2, 3})}},
+        "1two3"
+    );
+
+    test_template(t, "text in nested if bodies before break",
+        "{% for i in items %}{{ i }}{% if i == 2 %}a{% if true %}b{% break %}{% endif %}{% endif %}{% endfor %}",
+        {{"items", json::array({1, 2, 3})}},
+        "12ab"
+    );
+
+    test_template(t, "break in a filter block or a set block drops the captured text",
+        "{% for i in items %}{{ i }}{% if true %}x{% filter upper %}a{% if i == 2 %}b{% break %}{% endif %}{% endfilter %}{% endif %}{% endfor %}|"
+        "{% for i in items %}{{ i }}{% set v %}a{% if i == 2 %}b{% continue %}{% endif %}{% endset %}{{ v }}{% endfor %}",
+        {{"items", json::array({1, 2, 3})}},
+        "1xA2x|1a23a"
+    );
+
     test_template(t, "loop.length",
         "{% for i in items %}{{ loop.length }}{% endfor %}",
         {{"items", json::array({"a", "b"})}},

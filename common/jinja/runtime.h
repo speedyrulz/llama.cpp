@@ -266,6 +266,8 @@ struct break_statement : public statement {
     std::string type() const override { return "Break"; }
 
     struct signal : public std::exception {
+        value output; // text rendered by the enclosing if bodies
+        signal(value output = nullptr) : output(std::move(output)) {}
         const char* what() const noexcept override {
             return "Break statement executed";
         }
@@ -280,6 +282,8 @@ struct continue_statement : public statement {
     std::string type() const override { return "Continue"; }
 
     struct signal : public std::exception {
+        value output; // text rendered by the enclosing if bodies
+        signal(value output = nullptr) : output(std::move(output)) {}
         const char* what() const noexcept override {
             return "Continue statement executed";
         }

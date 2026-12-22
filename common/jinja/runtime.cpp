@@ -19,11 +19,27 @@ void enable_debug(bool enable) {
     g_jinja_debug = enable;
 }
 
+// render a body whose text is captured, ex. by a filter or a set block
 static value_string exec_statements(const statements & stmts, context & ctx) {
     auto result = mk_val<value_array>();
-    for (const auto & stmt : stmts) {
-        JJ_DEBUG("Executing statement of type %s", stmt->type().c_str());
-        result->push_back(stmt->execute(ctx));
+    bool is_break    = false;
+    bool is_continue = false;
+    try {
+        for (const auto & stmt : stmts) {
+            JJ_DEBUG("Executing statement of type %s", stmt->type().c_str());
+            result->push_back(stmt->execute(ctx));
+        }
+    } catch (const continue_statement::signal &) {
+        is_continue = true;
+    } catch (const break_statement::signal &) {
+        is_break = true;
+    }
+    // the captured text is lost with the block, it must not reach the loop. throw outside of the catch blocks like statement::execute
+    if (is_continue) {
+        throw continue_statement::signal();
+    }
+    if (is_break) {
+        throw break_statement::signal();
     }
     // convert to string parts
     value_string str = mk_val<value_string>();
@@ -516,20 +532,41 @@ value if_statement::execute_impl(context & ctx) const {
     value test_val = test->execute(ctx);
 
     auto out = mk_val<value_array>();
-    if (test_val->as_bool()) {
-        for (auto & stmt : body) {
-            JJ_DEBUG("IF --> Executing THEN body, current block: %s", stmt->type().c_str());
-            out->push_back(stmt->execute(ctx));
+    bool is_break    = false;
+    bool is_continue = false;
+    try {
+        if (test_val->as_bool()) {
+            for (auto & stmt : body) {
+                JJ_DEBUG("IF --> Executing THEN body, current block: %s", stmt->type().c_str());
+                out->push_back(stmt->execute(ctx));
+            }
+        } else {
+            for (auto & stmt : alternate) {
+                JJ_DEBUG("IF --> Executing ELSE body, current block: %s", stmt->type().c_str());
+                out->push_back(stmt->execute(ctx));
+            }
         }
-    } else {
-        for (auto & stmt : alternate) {
-            JJ_DEBUG("IF --> Executing ELSE body, current block: %s", stmt->type().c_str());
-            out->push_back(stmt->execute(ctx));
+    } catch (const continue_statement::signal & s) {
+        is_continue = true;
+        if (s.output) {
+            out->push_back(s.output);
+        }
+    } catch (const break_statement::signal & s) {
+        is_break = true;
+        if (s.output) {
+            out->push_back(s.output);
         }
     }
     // convert to string parts
     value_string str = mk_val<value_string>();
     gather_string_parts_recursive(out, str);
+    // the loop still has to render the text before the signal, throw outside of the catch blocks like statement::execute
+    if (is_continue) {
+        throw continue_statement::signal(str);
+    }
+    if (is_break) {
+        throw break_statement::signal(str);
+    }
     return str;
 }
 
@@ -686,9 +723,15 @@ value for_statement::execute_impl(context & ctx) const {
                 value val = stmt->execute(loop_scope);
                 result->push_back(val);
             }
-        } catch (const continue_statement::signal &) {
+        } catch (const continue_statement::signal & s) {
+            if (s.output) {
+                result->push_back(s.output);
+            }
             continue;
-        } catch (const break_statement::signal &) {
+        } catch (const break_statement::signal & s) {
+            if (s.output) {
+                result->push_back(s.output);
+            }
             break;
         }
         noIteration = false;
