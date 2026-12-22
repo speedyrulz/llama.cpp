@@ -132,7 +132,14 @@ common_peg_arena autoparser::build_parser(const generation_params & inputs, cons
 
         if (has_response_format) {
             auto response_format = p.rule("response-format", p.content(p.schema(p.json(), "response-format-schema", inputs.json_schema)));
-            parser = ctx.reasoning_parser + p.space() + p.choice({
+            auto reasoning_parser = ctx.reasoning_parser;
+            const std::string think_start = trim_whitespace(reasoning.start);
+            const std::string think_end   = trim_whitespace(reasoning.end);
+            if (!extract_reasoning && reasoning.mode != reasoning_mode::NONE && !think_start.empty() && !think_end.empty()) {
+                // The answer must be bare JSON, so the think block is consumed even when it is not extracted
+                reasoning_parser = p.optional(p.literal(think_start) + p.until(think_end) + p.literal(think_end));
+            }
+            parser = reasoning_parser + p.space() + p.choice({
                 p.literal("```json") + p.space() + response_format + p.space() + p.literal("```"),
                 p.space() + response_format  + p.space()
             }) + p.end();

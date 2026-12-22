@@ -73,6 +73,10 @@ common_chat_params common_chat_params_init_minimax_m3(const common_chat_template
         }
 
         if (has_response_format) {
+            // The answer must be bare JSON, so the think block is consumed even when it is not extracted
+            if (!extract_reasoning) {
+                reasoning = p.optional(THINK_START + p.until(THINK_END) + THINK_END);
+            }
             auto response_format = p.rule("response-format",
                 p.literal("```json") + p.space() +
                 p.content(p.schema(p.json(), "response-format-schema", inputs.json_schema)) +

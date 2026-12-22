@@ -3815,6 +3815,14 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
 
         tst.test("</think>Hello, world!").reasoning_format(COMMON_REASONING_FORMAT_AUTO).expect(simple_assist_msg("Hello, world!")).run();
 
+        // The JSON answer comes after the think block, also when it is not extracted
+        tst.test("Let me think about this...\n</think>\n\n{\"amount\": 123.45, \"date\": \"2025-12-03\"}")
+            .enable_thinking(true)
+            .reasoning_format(COMMON_REASONING_FORMAT_NONE)
+            .json_schema(invoice_schema)
+            .expect_content(R"({"amount": 123.45, "date": "2025-12-03"})")
+            .run();
+
         // Continuation tests
         tst.test("world!\nWhat's up?")
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
@@ -5958,6 +5966,19 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
     }
 
+    // DeepSeek V3.2 and V4 consume the think block before a JSON answer, also when it is not extracted
+    for (const char * tmpl : { "models/templates/deepseek-ai-DeepSeek-V3.2.jinja", "models/templates/deepseek-ai-DeepSeek-V4.jinja" }) {
+        for (bool thinking : { true, false }) {
+            peg_tester(tmpl, detailed_debug)
+                .test(std::string(thinking ? "I'm\nthinking</think>" : "") + "```json\n{\"amount\": 123.45, \"date\": \"2025-12-03\"}\n```")
+                .enable_thinking(thinking)
+                .reasoning_format(COMMON_REASONING_FORMAT_NONE)
+                .json_schema(invoice_schema)
+                .expect_content(R"({"amount": 123.45, "date": "2025-12-03"})")
+                .run();
+        }
+    }
+
     // Kimi-K3 tests - custom parser
     // Unique feature: XTML tags built from <|open|>/<|close|>/<|sep|>, and a
     // generation prompt that leaves the think section already open.
@@ -6978,6 +6999,13 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     // opens the thinking block itself; a turn without reasoning is prefixed with a bare </mm:think>.
     {
         auto tst = peg_tester("models/templates/MiniMax-M3.jinja", detailed_debug);
+
+        tst.test("I'm\nthinking</mm:think>```json\n{\"amount\": 123.45, \"date\": \"2025-12-03\"}\n```")
+            .chat_template_kwargs({ { "thinking_mode", R"("enabled")" } })
+            .reasoning_format(COMMON_REASONING_FORMAT_NONE)
+            .json_schema(invoice_schema)
+            .expect_content(R"({"amount": 123.45, "date": "2025-12-03"})")
+            .run();
 
         // Content only (bare </mm:think> prefix)
         tst.test("</mm:think>Hello, world!\nWhat's up?")
@@ -8659,6 +8687,15 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     // MiniCPM5 - XML tool calls with <function name="..."><param name="...">...</param></function>
     {
         auto tst = peg_tester("models/templates/openbmb-MiniCPM5-1B.jinja", detailed_debug);
+
+        for (bool thinking : { true, false }) {
+            tst.test(std::string(thinking ? "I'm\nthinking\n</think>\n\n" : "") + R"({"amount": 123.45, "date": "2025-12-03"})")
+                .enable_thinking(thinking)
+                .reasoning_format(COMMON_REASONING_FORMAT_NONE)
+                .json_schema(invoice_schema)
+                .expect_content(R"({"amount": 123.45, "date": "2025-12-03"})")
+                .run();
+        }
 
         tst.test("Hello, world!\nWhat's up?")
             .enable_thinking(false)
