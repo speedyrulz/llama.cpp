@@ -5353,7 +5353,9 @@ private:
 
         // handle `n_cmpl > 1` tasks - when the main prompt is processed, activate all child tasks too
         for (auto & slot : slots) {
-            if (slot.state == SLOT_STATE_DONE_PROMPT && slot.task->is_parent()) {
+            // the batch may be split, wait for the part with the last prompt token
+            const bool is_prompt_decoded = slot.i_batch >= off && slot.i_batch < off + batch.view.size();
+            if (slot.state == SLOT_STATE_DONE_PROMPT && slot.task->is_parent() && is_prompt_decoded) {
                 std::vector<server_slot *> children;
                 for (auto & other : slots) {
                     if (other.state == SLOT_STATE_WAIT_OTHER && slot.task->id == other.task->id_parent) {

@@ -967,3 +967,32 @@ def test_completion_stream_partial_stop_at_limit():
     assert res.body["stop_type"] == "limit"
     streamed = "".join(d["content"] for d in server.make_stream_request("POST", "/completion", data={**data, "stream": True}))
     assert streamed == content
+
+
+def test_completion_n_cmpl_split_batch():
+    global server
+    server.n_slots = 4
+    server.n_ctx = 256
+    server.n_batch = 512
+    server.n_ubatch = 512
+    server.kv_unified = True
+    server.cache_ram = 0
+    server.start()
+    words = server.make_request("POST", "/tokenize", data={"content": "The dog and the cat went to the park. " * 20}).body["tokens"]
+
+    def complete(id_slot, n_prompt, n_predict, n_cmpl):
+        return server.make_request("POST", "/completion", data={
+            "id_slot": id_slot, "prompt": [1] + words[id_slot:id_slot + n_prompt], "n_predict": n_predict,
+            "n_cmpl": n_cmpl, "temperature": 0.0, "ignore_eos": True, "cache_prompt": False,
+        })
+
+    # the prompts of slot 1 and 2 do not fit into the KV cache together, so their batch is split in the middle of
+    # the parent prompt in slot 2 and the rest fits after slot 1 is done
+    for _ in range(6):
+        results = parallel_function_calls([
+            (complete, (0, 80, 40, 1)),
+            (lambda: (time.sleep(0.05), complete(1, 100, 1, 1))[1], ()),
+            (lambda: (time.sleep(0.05), complete(2, 100, 16, 2))[1], ()),
+        ])
+        assert [r.status_code for r in results] == [200, 200, 200]
+        assert results[2].body[0]["content"] == results[2].body[1]["content"]
