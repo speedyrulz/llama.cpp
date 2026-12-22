@@ -3435,6 +3435,12 @@ private:
 
                     const int id_task = task.id;
 
+                    // must be done before the prompt is compared with the cached ones
+                    if (!task.tokens.validate(ctx_tgt)) {
+                        send_error(task, "Prompt contains invalid tokens", ERROR_TYPE_INVALID_REQUEST);
+                        break;
+                    }
+
                     const auto plan = slot_sched.select(get_slot_infos(), task, get_task_lora(task), prompt_cache.get());
 
                     server_slot * slot = plan.id_slot == -1 ? nullptr : get_slot_by_id(plan.id_slot);

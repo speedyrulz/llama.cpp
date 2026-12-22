@@ -364,3 +364,20 @@ def test_vision_ocr_two_images():
     })
     content = body["choices"][0]["message"]["content"].lower()
     assert "hello world" in content and "2026" in content, f"expected the text of both images in {content!r}"
+
+
+def test_vision_invalid_token_at_cached_media():
+    global server
+    server.start()
+    res = server.make_request("POST", "/completions", data={
+        "n_predict": 1,
+        "prompt": {
+            JSON_PROMPT_STRING_KEY: "<__media__> describe",
+            JSON_MULTIMODAL_KEY: [ get_img_url("IMG_BASE64_0") ],
+        },
+    })
+    assert res.status_code == 200
+    res = server.make_request("POST", "/tokenize", data={"content": "<start_of_image>", "add_special": True})
+    # -1 is the internal id of media tokens, it must not match the cached image
+    res = server.make_request("POST", "/completions", data={"n_predict": 1, "prompt": res.body["tokens"] + [-1, 5]})
+    assert res.status_code == 400
