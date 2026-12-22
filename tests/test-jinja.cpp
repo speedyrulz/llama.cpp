@@ -2466,6 +2466,18 @@ static void test_array_methods(testing & t) {
         "z y "
     );
 
+    test_template(t, "array filters with dotted attribute",
+        "{{ items|selectattr('f.name', 'equalto', 'b')|list|length }} {{ items|map(attribute='f.name')|join(',') }} "
+        "{{ items|map(attribute='f.x.y', default='-')|join(',') }} {{ items|map(attribute='p.0.k')|join(',') }} "
+        "{{ (items|min(attribute='p.0.k')).f.name }} {{ (items|max(attribute='p.0.k')).f.name }} "
+        "{{ items|unique(attribute='f.name')|list|length }} {{ items|sort(attribute='f.name', reverse=true)|map(attribute='f.name')|join(',') }}",
+        {{"items", json::array({
+            {{"f", {{"name", "a"}}}, {"p", json::array({{{"k", 1}}})}},
+            {{"f", {{"name", "b"}}}, {"p", json::array({{{"k", 2}}})}}
+        })}},
+        "1 a,b -,- 1,2 a b 2 b,a"
+    );
+
     test_template(t, "array|selectattr ne keeps items without the attribute",
         "{{ items|selectattr('value', 'ne', 5)|map(attribute='name')|join(',') }}",
         {{"items", json::array({
