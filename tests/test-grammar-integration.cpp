@@ -631,6 +631,23 @@ static void test_token_sets() {
     );
 
     test_grammar(
+        "skip left factoring inside token sets",
+        R"""(
+            root ::= <[1,2]> | <[1,3]> | <[1,4]> | <[1,5-7]>)""",
+        // Passing strings
+        {
+            token(1),
+            token(4),
+            token(6),
+        },
+        // Failing strings
+        {
+            token(8),
+            token(1) + token(2),
+        }
+    );
+
+    test_grammar(
         "negated token set",
         R"""(
             root ::= <[10]> (!<[11,20-29]>)* <[11]>)""",
