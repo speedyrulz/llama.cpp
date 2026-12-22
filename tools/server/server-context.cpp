@@ -4531,6 +4531,13 @@ private:
                             return;
                         }
 
+                        // media chunks are decoded on their own, the output is read from the text token after them
+                        if (input_tokens[input_tokens.size() - 1] == LLAMA_TOKEN_NULL && (slot.can_split() || !use_mixed_batch())) {
+                            send_error(slot, "the prompt must end with text, not media", ERROR_TYPE_INVALID_REQUEST);
+                            slot.release();
+                            return;
+                        }
+
                         if (!slot.can_split()) {
                             if (slot.task->n_tokens() > n_ubatch) {
                                 send_error(slot,
