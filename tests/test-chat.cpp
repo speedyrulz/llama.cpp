@@ -9386,6 +9386,35 @@ static void test_developer_role_to_system_workaround() {
     }
 }
 
+// A tool_choice that names tools must keep the others out of the grammar, whichever parser the template uses
+static void test_tool_choice_allowed() {
+    LOG_DBG("%s\n", __func__);
+
+    for (const std::string name : {
+             "Cohere2MoE", "GigaChat3-10B-A1.8B", "GigaChat3.1-10B-A1.8B", "IFM-K2-Horizon", "KRAFTON-Raon-1-mini-preview", "Kimi-K2-Thinking", "Kimi-K3",
+             "LFM2-8B-A1B", "LFM2.5-8B-A1B", "MiniMax-M3", "NousResearch-Hermes-3-Llama-3.1-8B-tool_use",
+             "OVHaiLLM-Olala-v1.0-mini", "Qwen3-Coder", "deepseek-ai-DeepSeek-V3.2", "google-gemma-4-31B-it",
+             "inclusionai-ling-3.0-flash", "llm-jp-llm-jp-4.1-8b-thinking", "meetkai-functionary-medium-v3.2",
+             "meta-llama-Llama-3.1-8B-Instruct", "mistralai-Ministral-3-14B-Reasoning-2512", "muse-glimmer", "muse-spark",
+             "openai-gpt-oss-120b", "openbmb-MiniCPM5-1B", "swiss-ai-Apertus-v1.5", "thinkingmachines-Inkling",
+         }) {
+        auto tmpls = read_templates("models/templates/" + name + ".jinja");
+        for (auto mode : { COMMON_CHAT_TOOL_CHOICE_AUTO, COMMON_CHAT_TOOL_CHOICE_REQUIRED }) {
+            common_chat_templates_inputs inputs;
+            inputs.messages            = { message_user };
+            inputs.tools               = { special_function_tool, empty_args_tool };
+            inputs.tool_choice         = mode;
+            inputs.tool_choice.allowed = { "special_function" };
+
+            auto params = common_chat_templates_apply(tmpls.get(), inputs);
+            LOG_DBG("%s\n", name.c_str());
+            assert_contains(params.grammar, "special_function");
+            assert_not_contains(params.grammar, "empty_args");
+            assert_not_contains(params.grammar, "tool-undeclared");
+        }
+    }
+}
+
 // TranslateGemma raises on plain string user content, the specialized handler must rewrite it
 static void test_translate_gemma() {
     LOG_DBG("%s\n", __func__);
@@ -10304,6 +10333,7 @@ int main(int argc, char ** argv) {
         test_convert_transcriptions_to_chatcmpl();
         test_developer_role_to_system_workaround();
         test_translate_gemma();
+        test_tool_choice_allowed();
         test_deepseek_v4_thinking_retention();
         test_deepseek_v4_tool_result_ordering();
         test_deepseek_v4_1_message_fields();

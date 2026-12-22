@@ -563,7 +563,8 @@ common_peg_parser common_chat_peg_builder::python_style_tool_calls(
     const ordered_json & tools,
     bool                 parallel_tool_calls,
     bool                 allow_json_literals,
-    bool                 allow_undeclared) {
+    bool                 allow_undeclared,
+    const common_chat_tool_choice & tool_choice) {
     if (!tools.is_array() || tools.empty()) {
         return eps();
     }
@@ -577,6 +578,9 @@ common_peg_parser common_chat_peg_builder::python_style_tool_calls(
         }
         const auto &   function = tool_def.at("function");
         std::string    name     = function.at("name");
+        if (!tool_choice.allows(name)) {
+            continue;
+        }
         ordered_json   params   = common_chat_tool_parameters(function);
 
         auto args = eps();

@@ -41,7 +41,7 @@ common_chat_params common_chat_params_init_functionary_v3_2(const common_chat_te
         // Build tool call parsers for each available function
         auto tool_choice = p.choice();
         std::vector<std::string> tool_starts;
-        foreach_function(inputs.tools, [&](size_t tool_index, const json & tool) {
+        foreach_function(inputs.tools, inputs.tool_choice, [&](size_t tool_index, const json & tool) {
             const auto & function = tool.at("function");
             std::string  name     = function.at("name");
             const auto   schema   = common_chat_tool_parameters(function);
@@ -82,7 +82,7 @@ common_chat_params common_chat_params_init_functionary_v3_2(const common_chat_te
         // Grammar trigger for when the model starts outputting a tool call. The grammar starts at the
         // tool name, so the group leaves out the ">>>"
         std::string names;
-        foreach_function(inputs.tools, [&](size_t, const json & tool) {
+        foreach_function(inputs.tools, inputs.tool_choice, [&](size_t, const json & tool) {
             names += (names.empty() ? "" : "|") + regex_escape(tool.at("function").at("name").get<std::string>());
         });
         data.grammar_triggers = {

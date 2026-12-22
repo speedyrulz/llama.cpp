@@ -2,14 +2,16 @@
 
 #include "log.h"
 
-void foreach_function(const json & tools, const std::function<void(size_t, const json &)> & fn) {
+void foreach_function(const json & tools, const common_chat_tool_choice & tool_choice, const std::function<void(size_t, const json &)> & fn) {
     for (size_t i = 0; i < tools.size(); i++) {
         const auto & tool = tools[i];
         if (!tool.contains("type") || tool.at("type") != "function" || !tool.contains("function")) {
             LOG_INF("Skipping tool without function: %s", tool.dump(2).c_str());
             continue;
         }
-        fn(i, tool);
+        if (tool_choice.allows(tool.at("function").at("name").get<std::string>())) {
+            fn(i, tool);
+        }
     }
 }
 
