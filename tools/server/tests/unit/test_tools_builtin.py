@@ -272,6 +272,21 @@ def test_tools_builtin_exec_shell_command_stream():
     assert "[exit code: 0]" in chunks
 
 
+@pytest.mark.skipif(os.name == "nt", reason="uses the printf and sleep of a POSIX shell")
+def test_tools_builtin_exec_shell_command_stream_split_utf8():
+    global server
+    server.start()
+
+    # a character written in two parts arrives whole, an incomplete one at the end is not lost
+    events = list(server.make_stream_request("POST", "/tools", data={
+        "tool": "exec_shell_command",
+        "params": {"command": "printf 'a\\303'; sleep 0.5; printf '\\251b\\303'"},
+        "stream": True,
+    }))
+    chunks = "".join(e.get("chunk", "") for e in events[:-1])
+    assert chunks.startswith("a\u00e9b\ufffd\n[exit code: 0]")
+
+
 def test_tools_builtin_exec_shell_command_double_quotes():
     global server
     server.start()
@@ -348,6 +363,67 @@ def test_tools_builtin_background_task_output_and_events():
     output = server.make_request("GET", f"/tools/tasks/output?conv_id={BACKGROUND_CONV_ID}&id={task_id}&from=0")
     assert "hello" in output.body["output"]
     assert "bye" in output.body["output"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses the printf and sleep of a POSIX shell")
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.fresh_server
+def test_tools_builtin_background_task_split_utf8(stream: bool):
+    global server
+    server.start()
+
+    # each read ends inside a character while the command runs, the next one gets it whole
+    events = requests.get(server.make_url(f"/tools/tasks/events?conv_ids={BACKGROUND_CONV_ID}"), stream=True, timeout=30)
+    params = {
+        "command": "printf 'a\\303'; sleep 3; printf '\\251b\\303'; sleep 3; printf '\\251c\\303'",
+        "background": True,
+    }
+    if stream:
+        chunks = list(server.make_stream_request("POST", "/tools", data={
+            "tool": "exec_shell_command", "params": params, "stream": True,
+        }, headers={"X-Conversation-Id": BACKGROUND_CONV_ID}))
+        task_id = chunks[0]["exec_id"]
+        text = "".join(e.get("chunk", "") for e in chunks)
+    else:
+        res = call_tool_in_conversation("exec_shell_command", params)
+        task_id = res["task_id"]
+        text = res["plain_text_response"]
+    assert text.startswith("a\n[moved to the background")
+
+    def read_for_model() -> str:
+        return call_tool_in_conversation("background_task", {"action": "output", "task_id": task_id})["plain_text_response"]
+
+    def read_route(offset: int) -> dict:
+        return server.make_request("GET", f"/tools/tasks/output?conv_id={BACKGROUND_CONV_ID}&id={task_id}&from={offset}").body
+
+    assert read_for_model().startswith("[background task")
+    first = read_route(0)
+    assert (first["output"], first["next"]) == ("a", 1)
+
+    time.sleep(3)
+    assert read_for_model().startswith("\u00e9b\n[background task")
+    second = read_route(first["next"])
+    assert (second["output"], second["next"]) == ("\u00e9b", 4)
+
+    # nothing is held back once the command ended
+    wait_task_exited(events)
+    assert read_for_model().startswith("\u00e9c\ufffd\n[background task")
+    assert read_route(second["next"])["output"] == "\u00e9c\ufffd"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses the printf and sleep of a POSIX shell")
+@pytest.mark.fresh_server
+def test_tools_builtin_background_task_not_utf8():
+    global server
+    server.start()
+
+    # Latin-1 output: the last character looks like the start of an UTF-8 one, but the newline ends it
+    events = requests.get(server.make_url(f"/tools/tasks/events?conv_ids={BACKGROUND_CONV_ID}"), stream=True, timeout=30)
+    res = call_tool_in_conversation("exec_shell_command", {"command": "printf 'caf\\351\\n'; sleep 3", "background": True})
+    output = server.make_request("GET", f"/tools/tasks/output?conv_id={BACKGROUND_CONV_ID}&id={res['task_id']}&from=0")
+    assert output.body["status"] == "running"
+    assert (output.body["output"], output.body["next"]) == ("caf\ufffd\n", 5)
+    wait_task_exited(events)
 
 
 def test_tools_builtin_background_task_ending_early_returns_like_any_command():

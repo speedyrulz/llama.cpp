@@ -63,13 +63,25 @@ static UINT legacy_oem_code_page() {
 }
 #endif
 
+// like validate_utf8(), but only bytes that can still become a character are left out:
+// in text with another encoding, a complete character can look like the start of an UTF-8 one
+static size_t validate_utf8_output(const std::string & text) {
+    const size_t n_valid = validate_utf8(text);
+    for (size_t i = n_valid + 1; i < text.size(); i++) {
+        if (((unsigned char) text[i] & 0xC0) != 0x80) {
+            return text.size();
+        }
+    }
+    return n_valid;
+}
+
 // a child process writes in the legacy console code page, so accented output would reach
 // the JSON layer as invalid bytes. run() spawns without a console, so the console
 // code page never applies
 static std::string console_output_to_utf8(const std::string & text) {
 #if defined(_WIN32)
     // a chunk can end mid sequence, so the incomplete tail is dropped first
-    if (text.empty() || is_valid_utf8(text.substr(0, validate_utf8(text)))) {
+    if (text.empty() || is_valid_utf8(text.substr(0, validate_utf8_output(text)))) {
         // never decode twice a child that already emits UTF-8
         return text;
     }
@@ -204,6 +216,7 @@ struct subprocess_output {
     size_t max_output;
     const std::function<bool(const std::string &)> & on_chunk;
     std::string text;
+    std::string pending; // incomplete UTF-8 character at the end of the last chunk, not yet handed to on_chunk
     bool truncated = false;
     bool stopped   = false;
 
@@ -220,8 +233,24 @@ struct subprocess_output {
         }
         text.append(buf, len);
         if (on_chunk && !stopped && len > 0) {
-            stopped = !on_chunk(console_output_to_utf8(std::string(buf, len)));
+            pending.append(buf, len);
+            const std::string chunk = pending.substr(0, validate_utf8_output(pending));
+            pending.erase(0, chunk.size());
+            if (truncated) {
+                pending.clear();
+            }
+            if (!chunk.empty()) {
+                stopped = !on_chunk(console_output_to_utf8(chunk));
+            }
         }
+    }
+
+    // call once the output ends
+    void flush() {
+        if (!pending.empty() && !stopped) {
+            stopped = !on_chunk(console_output_to_utf8(pending));
+        }
+        pending.clear();
     }
 };
 
@@ -689,6 +718,7 @@ static tools_io::exec_result run_subprocess(
             out.add(buf, len);
             return !out.stopped;
         }, should_stop);
+    out.flush();
 
     tools_io::exec_result res;
     if (!job.spawned) {
@@ -1742,18 +1772,22 @@ struct tools_task {
 using tools_task_ptr = std::shared_ptr<tools_task>;
 
 // the output of a task from offset, at most max_bytes of its tail, and where the next read starts
+// while the task runs, an incomplete UTF-8 character at the end is left for the next read
 struct tools_task_read {
     std::string text;
     size_t      next    = 0;
     size_t      skipped = 0; // bytes between offset and what text starts with, dropped or cut to max_bytes
 };
 
-static tools_task_read tools_task_read_output(const tools_task & task, size_t offset, size_t max_bytes) {
+static tools_task_read tools_task_read_output(const tools_task & task, size_t offset, size_t max_bytes, bool running) {
     tools_task_read r;
     if (task.output.read_available(offset, r.text) == stream_read_status::OFFSET_LOST) {
         r.skipped = task.output.dropped_prefix() - offset;
         offset    = task.output.dropped_prefix();
         task.output.read_available(offset, r.text);
+    }
+    if (running) {
+        r.text.resize(validate_utf8_output(r.text));
     }
     r.next = offset + r.text.size();
     if (r.text.size() > max_bytes) {
@@ -1887,13 +1921,13 @@ struct tools_tasks {
     }
 
     // the output the model has not read yet, marked as read
-    tools_task_read read_for_model(tools_task & task) {
+    tools_task_read read_for_model(tools_task & task, bool running) {
         size_t from;
         {
             std::lock_guard<std::mutex> lock(mutex);
             from = task.model_offset;
         }
-        tools_task_read r = tools_task_read_output(task, from, SERVER_TOOL_TASK_READ_MAX_BYTES);
+        tools_task_read r = tools_task_read_output(task, from, SERVER_TOOL_TASK_READ_MAX_BYTES, running);
         std::lock_guard<std::mutex> lock(mutex);
         task.model_offset = r.next;
         return r;
@@ -2213,12 +2247,18 @@ struct server_tool_exec_shell_command : server_tool {
             return !tasks->is_attached(task) || client_gone();
         });
 
+        const bool detached = !tasks->is_attached(task);
+        if (detached) {
+            // an incomplete character at the end is left for the next read of the task
+            const size_t n_ready = out.truncated ? out.text.size() : validate_utf8_output(out.text);
+            tasks->mark_read(task, consumed - (out.text.size() - n_ready));
+            out.text.resize(n_ready);
+        }
         std::string text = console_output_to_utf8(out.text);
         if (out.truncated) {
             text += "\n[output truncated]";
         }
-        if (!tasks->is_attached(task)) {
-            tasks->mark_read(task, consumed);
+        if (detached) {
             const std::string tail = string_format("\n[moved to the background as task %d: read its output and stop it with background_task]", task.id);
             if (st) {
                 st->push(tail);
@@ -2236,6 +2276,7 @@ struct server_tool_exec_shell_command : server_tool {
             return json();
         }
 
+        out.flush();
         const json result = tasks->to_json(task);
         tasks->remove(task);
         std::string tail = string_format("\n[exit code: %d]", result.at("exit_code").get<int>());
@@ -2308,7 +2349,9 @@ struct server_tool_background_task : server_tool {
         } else if (action != "output") {
             return {{"error", "unknown action: " + action}};
         }
-        return {{"plain_text_response", tools_task_report(tasks->read_for_model(*task), tasks->to_json(*task))}};
+        // the state comes first: once it is not running, the read gets all the output
+        const json state = tasks->to_json(*task);
+        return {{"plain_text_response", tools_task_report(tasks->read_for_model(*task, state.at("status") == "running"), state)}};
     }
 };
 
@@ -3309,8 +3352,9 @@ void server_tools::setup_tasks_routes() {
         } catch (...) {
             return res_error(400, "from must be an offset");
         }
-        const tools_task_read r = tools_task_read_output(*task, from, SERVER_TOOL_TASK_OUTPUT_MAX_BYTES);
+        // the state comes first: once it is not running, the read gets all the output
         json data = tasks->to_json(*task);
+        const tools_task_read r = tools_task_read_output(*task, from, SERVER_TOOL_TASK_OUTPUT_MAX_BYTES, data.at("status") == "running");
         data["output"]  = console_output_to_utf8(r.text);
         data["next"]    = r.next;
         data["skipped"] = r.skipped;
