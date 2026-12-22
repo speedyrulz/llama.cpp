@@ -909,6 +909,11 @@ bool common_decensor_apply(
         }
     }
 
+    if (llama_model_has_encoder(model) || !llama_model_has_decoder(model)) {
+        LOG_WRN("decensor: extraction is not supported for models with an encoder\n");
+        return false;
+    }
+
     // Mode 5: One-time built-in C++ extraction using the already-loaded context (zero extra VRAM)
     auto tmpls = common_chat_templates_init(model, dparams.chat_template);
 
