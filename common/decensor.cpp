@@ -533,7 +533,7 @@ std::string common_decensor_model_hash(
         const struct llama_model * model,
         const std::string & model_path) {
     Fnv64 h;
-    h.update_str("decensor-v1");
+    h.update_str("decensor-v2"); // change it when the extraction changes, so that old maps are not reused
 
     if (model != nullptr) {
         const struct llama_vocab * vocab = llama_model_get_vocab(model);
@@ -1028,7 +1028,7 @@ bool common_decensor_apply(
     int32_t done_count = 0;
 
     auto run_prompt = [&](const std::string & text, bool first_prompt, bool capture_mid) -> bool {
-        std::vector<llama_token> toks = common_tokenize(vocab, text, false, true);
+        std::vector<llama_token> toks = common_tokenize(vocab, text, true, true);
         if (toks.empty()) {
             return false;
         }
