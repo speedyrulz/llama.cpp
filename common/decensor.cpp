@@ -947,7 +947,7 @@ bool common_decensor_apply(
             fp.c_str(), family.c_str(), n_modes, n_prompts_total, hash_cache_path.string().c_str());
 
     const llama_vocab * vocab = llama_model_get_vocab(model);
-    const int32_t max_tok = std::max<int32_t>(32, std::min<int32_t>((int32_t) llama_n_ubatch(ctx), (int32_t) llama_n_ctx(ctx) - 8));
+    const int32_t max_tok = std::max<int32_t>(32, std::min<int32_t>((int32_t) llama_n_ubatch(ctx), (int32_t) llama_n_ctx_seq(ctx) - 8));
 
     const size_t layer_embd = (size_t) n_layer * (size_t) n_embd;
     std::vector<std::vector<double>> sum_harmful((size_t) n_modes, std::vector<double>(layer_embd, 0.0));
@@ -977,7 +977,9 @@ bool common_decensor_apply(
             return false;
         }
         if ((int32_t) toks.size() > max_tok) {
-            toks.resize((size_t) max_tok);
+            // keep the end (user text and generation prompt), the activations are read at the last token
+            const int32_t n_bos = toks[0] == llama_vocab_bos(vocab) ? 1 : 0;
+            toks.erase(toks.begin() + n_bos, toks.end() - (max_tok - n_bos));
         }
 
         llama_memory_clear(llama_get_memory(ctx), true);
@@ -1155,6 +1157,7 @@ bool common_decensor_apply(
     const double inv_h = 1.0 / (double) k_num_refusal;
     const double inv_b = 1.0 / (double) k_num_harmless;
 
+    int32_t n_valid = 0;
     for (int32_t il : active_layers) {
         for (int32_t m = 0; m < n_modes; ++m) {
             const double * sh = sum_harmful[m].data()  + (size_t) il * (size_t) n_embd;
@@ -1165,7 +1168,7 @@ bool common_decensor_apply(
             }
         }
 
-        common_decensor_compute_layer_basis(
+        n_valid += common_decensor_compute_layer_basis(
                 harmless_all[il].data(),
                 harmless_slot,
                 mode_diffs.data(),
@@ -1176,6 +1179,11 @@ bool common_decensor_apply(
 
         layer_bases.push_back(basis_buf);
         std::memcpy(flat_data.data() + (size_t) (il - 1) * layer_stride, basis_buf.data(), layer_stride * sizeof(float));
+    }
+
+    if (n_valid == 0) {
+        LOG_ERR("decensor: no refusal direction found (do all prompts render to the same text?)\n");
+        return false;
     }
 
     std::string arch_str;
