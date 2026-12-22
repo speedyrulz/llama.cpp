@@ -636,6 +636,21 @@ def test_tools_builtin_file_glob_search_type_dir(tmp_path):
     assert "project-beta" in paths
 
 
+def test_tools_builtin_search_non_ascii_names_in_git(tmp_path):
+    global server
+    server.start()
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for name in ("caf\u00e9.txt", "plain.txt"):
+        (tmp_path / name).write_text("match\n")
+
+    res = call_tool("file_glob_search", {"path": str(tmp_path), "include": "**"})
+    assert "caf\u00e9.txt" in res["plain_text_response"]
+    assert "Total matches: 2" in res["plain_text_response"]
+    res = call_tool("grep_search", {"path": str(tmp_path), "pattern": "match"})
+    assert "caf\u00e9.txt" in res["plain_text_response"]
+
+
 def test_tools_builtin_file_glob_search_max_depth_and_limit(tmp_path):
     global server
     server.start()

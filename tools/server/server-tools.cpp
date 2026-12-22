@@ -786,17 +786,16 @@ public:
 
         // git ls-files cannot list directories; use the walker when they are requested
         if (kind == list_kind::files) {
-            auto res = run(
-                {"git", "-C", base, "ls-files", "--cached", "--others", "--exclude-standard"},
-                SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, SERVER_TOOL_LIST_ENTRIES_TIMEOUT);
+            // -z: git quotes and escapes special names otherwise; a warning on stderr would end up in a name
+            auto res = run_subprocess(
+                {"git", "-C", base, "ls-files", "-z", "--cached", "--others", "--exclude-standard"},
+                SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, SERVER_TOOL_LIST_ENTRIES_TIMEOUT, nullptr, /*combine_stderr=*/false, cwd);
 
             if (res.exit_code == 0 && !res.timed_out) {
                 std::istringstream iss(res.output);
                 std::string line;
-                while (std::getline(iss, line)) {
-                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                while (std::getline(iss, line, '\0')) {
                     if (line.empty()) continue;
-                    std::replace(line.begin(), line.end(), '\\', '/');
                     if (max_depth > 0 && entry_depth(line) > max_depth) continue;
                     if (is_regular_file((fs::path(base) / line).generic_string())) {
                         out.entries.push_back({line, false});
@@ -994,11 +993,14 @@ public:
         // git ls-files cannot list directories; use the walker when they are requested
         if (kind == list_kind::files) {
             auto res = exec(
-                {"sh", "-c", "cd \"$1\" && git ls-files --cached --others --exclude-standard", "_", abs_base},
-                SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, true);
+                {"sh", "-c", "cd \"$1\" && git ls-files -z --cached --others --exclude-standard", "_", abs_base},
+                SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, false);
 
             if (res.exit_code == 0 && !res.timed_out) {
-                for (const auto & rel : split_lines(res.output, /*strip_dot_slash=*/false)) {
+                std::istringstream iss(res.output);
+                std::string rel;
+                while (std::getline(iss, rel, '\0')) {
+                    if (rel.empty()) continue;
                     if (max_depth > 0 && entry_depth(rel) > max_depth) continue;
                     out.entries.push_back({rel, false});
                 }
