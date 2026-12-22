@@ -1788,6 +1788,12 @@ static void test_macros(testing & t) {
         "Hello, John Smith,Hi, Jane Doe"
     );
 
+    test_template(t, "macro with kwarg that skips a default",
+        "{% macro f(a, b=1, c=2) %}[{{ a }},{{ b }},{{ c }}]{% endmacro %}{{ f(1, c=3) }}{{ f(c=9, a=1) }}{{ f(1, x) }}{{ f(1, b=x) }}",
+        json::object(),
+        "[1,1,3][1,1,9][1,,2][1,,2]"
+    );
+
     test_template(t, "macro with unpacked args",
         "{% macro add(a, b, c=0) %}{{ a + b + c }}{% endmacro %}{{ add(*[1, 2]) }},{{ add(1, **{'b': 2, 'c': 3}) }},{{ add(*xs, **kw) }}",
         {{"xs", json::array({1, 2})}, {"kw", {{"c", 5}}}},
