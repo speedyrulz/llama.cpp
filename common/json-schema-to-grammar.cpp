@@ -360,7 +360,8 @@ private:
     friend std::string build_grammar(const std::function<void(const common_grammar_builder &)> & cb, const common_grammar_options & options);
     bool _dotall;
     std::map<std::string, std::string> _rules;
-    std::unordered_set<std::string> _refs_being_resolved;
+    std::unordered_map<const common_chat_schema *, std::string> _ref_names;
+    std::vector<std::string> _refs_being_resolved; // rule names of the targets being visited, innermost last
     std::vector<std::string> _errors;
     std::vector<std::string> _warnings;
     int _depth = 0;
@@ -382,15 +383,19 @@ private:
 
     std::string _add_rule(const std::string & name, const std::string & rule) {
         std::string esc_name = gbnf_format_rule_name(name);
-        if (_rules.find(esc_name) == _rules.end() || _rules[esc_name] == rule) {
-            _rules[esc_name] = rule;
-            return esc_name;
+        auto is_free = [&](const std::string & key) {
+            // the name of a target being visited is kept for the rule of that target
+            const auto it_ref = std::find(_refs_being_resolved.begin(), _refs_being_resolved.end(), key);
+            if (it_ref != _refs_being_resolved.end() && it_ref + 1 != _refs_being_resolved.end()) {
+                return false;
+            }
+            const auto it = _rules.find(key);
+            return it == _rules.end() || it->second == rule;
+        };
+        std::string key = esc_name;
+        for (int i = 0; !is_free(key); i++) {
+            key = esc_name + std::to_string(i);
         }
-        int i = 0;
-        while (_rules.find(esc_name + std::to_string(i)) != _rules.end() && _rules[esc_name + std::to_string(i)] != rule) {
-            i++;
-        }
-        std::string key = esc_name + std::to_string(i);
         _rules[key] = rule;
         return key;
     }
@@ -714,16 +719,29 @@ private:
         auto it = schema.ref.find('#');
         std::string ref_fragment = it != std::string::npos ? schema.ref.substr(it + 1) : schema.ref;
         std::string ref_name = "ref" + gbnf_format_rule_name(ref_fragment);
-        if (_rules.find(ref_name) == _rules.end() && _refs_being_resolved.find(schema.ref) == _refs_being_resolved.end()) {
-            if (!schema.target) {
-                _errors.push_back("Unresolved $ref " + schema.ref);
-                return "";
-            }
-            _refs_being_resolved.insert(schema.ref);
-            ref_name = visit(*schema.target, ref_name);
-            _refs_being_resolved.erase(schema.ref);
+        if (!schema.target) {
+            _errors.push_back("Unresolved $ref " + schema.ref);
+            return "";
         }
-        return ref_name;
+        auto it_name = _ref_names.find(schema.target);
+        if (it_name != _ref_names.end()) {
+            return it_name->second;
+        }
+        // different targets can have the same name: tools with their own $defs, names that differ in replaced chars only
+        auto is_taken = [&](const std::string & name) {
+            return _rules.find(name) != _rules.end() ||
+                std::any_of(_ref_names.begin(), _ref_names.end(), [&](const auto & kv) { return kv.second == name; });
+        };
+        std::string unique_name = ref_name;
+        for (int i = 0; is_taken(unique_name); i++) {
+            unique_name = ref_name + std::to_string(i);
+        }
+        _ref_names[schema.target] = unique_name; // set before the visit, the target can refer to itself
+        _refs_being_resolved.push_back(unique_name);
+        unique_name = visit(*schema.target, unique_name);
+        _refs_being_resolved.pop_back();
+        _ref_names[schema.target] = unique_name;
+        return unique_name;
     }
 
     std::string _build_object_rule(

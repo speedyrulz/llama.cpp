@@ -1675,6 +1675,29 @@ int main() {
         }));
     }
 
+    // the documents of two tools can define the same name differently
+    {
+        fprintf(stderr, "- same $defs name in two documents\n");
+        auto doc_a = common_chat_schema_from_json(common_json::parse(R"""({"$ref": "#/$defs/T", "$defs": {"T": {"enum": ["a"]}}})"""));
+        auto doc_b = common_chat_schema_from_json(common_json::parse(R"""({"$ref": "#/$defs/T", "$defs": {"T": {"enum": ["b"]}}})"""));
+        TestCase tc {
+            SUCCESS,
+            "same $defs name in two documents",
+            "",
+            R"""(
+                a ::= ref-defs-T
+                b ::= ref-defs-T0
+                ref-defs-T ::= ("\"a\"")
+                ref-defs-T0 ::= ("\"b\"")
+                space ::= | " " | "\n"{1,2} [ \t]{0,20}
+            )""",
+        };
+        tc.verify(build_grammar([&](const common_grammar_builder & builder) {
+            builder.add_schema("a", *doc_a.root);
+            builder.add_schema("b", *doc_b.root);
+        }));
+    }
+
     test_all("Check the expectations parse", [](const TestCase & tc) {
         if (tc.expected_status == SUCCESS) {
             tc.verify_expectation_parseable();

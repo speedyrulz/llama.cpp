@@ -1677,6 +1677,44 @@ static void test_json_schema() {
         }
     );
 
+    test_schema(
+        "$ref name that is also the rule name of a nested property",
+        R"""({
+            "$ref": "#/$defs/Order_item",
+            "$defs": {
+                "Order_item": {"type": "object", "properties": {"order": {"$ref": "#/$defs/Order"}}, "additionalProperties": false},
+                "Order": {"type": "object", "properties": {"item": {"type": "array", "items": {"$ref": "#/$defs/Order_item"}}}, "additionalProperties": false}
+            }
+        })""",
+        // Passing strings
+        {
+            R"""({"order": {"item": [{}]}})""",
+            R"""({"order": {"item": [{"order": {"item": []}}]}})""",
+        },
+        // Failing strings
+        {
+            R"""({"order": {"item": [[]]}})""",
+        }
+    );
+
+    test_schema(
+        "$ref names that give the same rule name",
+        R"""({
+            "type": "object",
+            "properties": {"a": {"$ref": "#/$defs/T_1"}, "b": {"$ref": "#/$defs/T.1"}},
+            "required": ["a", "b"],
+            "$defs": {"T_1": {"type": "integer", "minimum": 1, "maximum": 3}, "T.1": {"enum": ["x", "y"]}}
+        })""",
+        // Passing strings
+        {
+            R"""({"a": 1, "b": "x"})""",
+        },
+        // Failing strings
+        {
+            R"""({"a": 1, "b": 2})""",
+        }
+    );
+
     // the deepest schema of json_schema_to_grammar must give a valid grammar
     std::string deep_schema;
     for (int i = 0; i < 127; i++) {
