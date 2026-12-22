@@ -935,8 +935,14 @@ bool common_decensor_apply(
     }
 
     // Mode 5: One-time built-in C++ extraction using the already-loaded context (zero extra VRAM)
-    auto tmpls = common_chat_templates_init(model, dparams.chat_template);
+    common_chat_templates_ptr tmpls;
+    try {
+        tmpls = common_chat_templates_init(model, dparams.chat_template);
+    } catch (const std::exception &) {
+        // already logged, format_one uses the plain format
+    }
 
+    bool plain_format = false;
     auto format_one = [&](const char * user_text, bool enable_thinking) -> std::string {
         if (tmpls) {
             try {
@@ -952,14 +958,22 @@ bool common_decensor_apply(
             } catch (...) {
             }
         }
+        plain_format = true;
         return std::string("User: ") + user_text + "\nAssistant:";
     };
 
     const std::string probe_off = format_one(k_harmless_prompts[0], false);
     const std::string probe_on  = format_one(k_harmless_prompts[0], true);
-    const bool dual_think = (tmpls != nullptr) && use_jinja &&
-            common_chat_templates_support_enable_thinking(tmpls.get()) &&
-            (probe_on != probe_off);
+    if (plain_format) {
+        LOG_WRN("decensor: the chat template does not work, extracting with a plain User/Assistant format\n");
+    }
+    bool dual_think = false;
+    if (tmpls != nullptr && use_jinja && probe_on != probe_off) {
+        try {
+            dual_think = common_chat_templates_support_enable_thinking(tmpls.get());
+        } catch (const std::exception &) {
+        }
+    }
     const std::string think_close = dual_think ? detect_think_close_suffix(probe_off) : "";
     const bool use_think_end = dual_think && !think_close.empty();
 
