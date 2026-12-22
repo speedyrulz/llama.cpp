@@ -329,6 +329,11 @@ static results_perplexity perplexity_v2(llama_context * ctx, const common_params
         return {tokens, -1, logit_history, prob_history};
     }
 
+    if (params.ppl_stride >= n_ctx) {
+        LOG_ERR("%s: stride is %d but must be smaller than the context size of %d!\n",__func__,params.ppl_stride,n_ctx);
+        return {tokens, -1, logit_history, prob_history};
+    }
+
     const int calc_chunk = n_ctx;
 
     LOG_INF("%s: have %zu tokens. Calculation chunk = %d\n", __func__, tokens.size(), calc_chunk);
@@ -372,9 +377,21 @@ static results_perplexity perplexity_v2(llama_context * ctx, const common_params
             const int batch_start = start + j * n_batch;
             const int batch_size  = std::min(end - batch_start, n_batch);
 
+            // save original token and restore it after filling the batch
+            const auto token_org = tokens[batch_start];
+
+            // add BOS token for the first batch of each chunk
+            if (add_bos && j == 0) {
+                tokens[batch_start] = llama_vocab_bos(vocab);
+            }
+
             batch.clear();
             for (int i = 0; i < batch_size; i++) {
                 batch.add(tokens[batch_start + i], j*n_batch + i, 0, true);
+            }
+
+            if (j == 0) {
+                tokens[batch_start] = token_org;
             }
 
             //LOG_DBG("    Batch %d: starts at %d, size is %d, n_past is %d\n",j,batch_start,batch_size,j * n_batch);
@@ -383,20 +400,8 @@ static results_perplexity perplexity_v2(llama_context * ctx, const common_params
                 return {tokens, -1, logit_history, prob_history};
             }
 
-            // save original token and restore it after eval
-            const auto token_org = tokens[batch_start];
-
-            // add BOS token for the first batch of each chunk
-            if (add_bos && j == 0) {
-                tokens[batch_start] = llama_vocab_bos(vocab);
-            }
-
             const auto * batch_logits = llama_get_logits(ctx);
             logits.insert(logits.end(), batch_logits, batch_logits + size_t(batch_size) * n_vocab);
-
-            if (j == 0) {
-                tokens[batch_start] = token_org;
-            }
         }
 
 
@@ -2013,7 +2018,8 @@ int llama_perplexity(int argc, char ** argv) {
         params.n_parallel = std::max(4, params.n_parallel);
         params.kv_unified = true;
     } else { // Perplexity & KL divergence
-        params.n_parallel = std::max(1, params.n_batch / n_ctx);
+        // the strided calculation puts the whole context in one sequence
+        params.n_parallel = params.ppl_stride > 0 ? 1 : std::max(1, params.n_batch / n_ctx);
     }
     params.n_ctx = params.n_parallel * n_ctx;
     params.n_batch = std::min(params.n_batch, params.n_ctx);
