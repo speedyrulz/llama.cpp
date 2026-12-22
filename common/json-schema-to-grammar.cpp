@@ -190,6 +190,14 @@ static void build_min_max_int(int64_t min_value, int64_t max_value, std::strings
             auto len = min_s.length();
             auto c = min_s[0];
 
+            if (len > 2) {
+                // same number of digits, or any longer number
+                uniform_range(min_s, string_repeat("9", len));
+                out << " | [1-9] ";
+                more_digits(len, std::max((int) len, less_decimals));
+                return;
+            }
+
             if (c > '1') {
                 digit_range(top_level ? '1' : '0', c - 1);
                 out << " ";
@@ -220,7 +228,7 @@ static void build_min_max_int(int64_t min_value, int64_t max_value, std::strings
             build_min_max_int(0, max_value, out, decimals_left, /* top_level= */ true);
         } else {
             out << "\"-\" (";
-            build_min_max_int(-max_value, std::numeric_limits<int64_t>::max(), out, decimals_left, /* top_level= */ false);
+            build_min_max_int(-max_value, std::numeric_limits<int64_t>::max(), out, decimals_left, /* top_level= */ true);
             out << ")";
         }
         return;

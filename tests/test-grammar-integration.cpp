@@ -1732,6 +1732,58 @@ static void test_json_schema() {
         }
     );
 
+    test_schema(
+        "integer with a minimum of 3 digits",
+        R"""({"type": "integer", "minimum": 110})""",
+        // Passing strings
+        {
+            R"""(110)""",
+            R"""(119)""",
+            R"""(200)""",
+            R"""(999)""",
+            R"""(1000)""",
+            R"""(1050)""",
+        },
+        // Failing strings
+        {
+            R"""(11)""",
+            R"""(109)""",
+            R"""(-110)""",
+            R"""(0110)""",
+        }
+    );
+
+    test_schema(
+        "integer with a minimum of 18 digits",
+        R"""({"type": "integer", "minimum": 200000000000000000})""",
+        // Passing strings
+        {
+            R"""(200000000000000000)""",
+            R"""(1000000000000000000)""",
+        },
+        // Failing strings
+        {
+            R"""(199999999999999999)""",
+        }
+    );
+
+    test_schema(
+        "integer with a negative maximum of 3 digits",
+        R"""({"type": "integer", "maximum": -100})""",
+        // Passing strings
+        {
+            R"""(-100)""",
+            R"""(-1000)""",
+        },
+        // Failing strings
+        {
+            R"""(-10)""",
+            R"""(-99)""",
+            R"""(-0100)""",
+            R"""(100)""",
+        }
+    );
+
     // the deepest schema of json_schema_to_grammar must give a valid grammar
     std::string deep_schema;
     for (int i = 0; i < 127; i++) {
