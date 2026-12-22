@@ -21,6 +21,7 @@ struct common_decensor_params {
     std::string hf_repo;               // optional HF repo (owner/repo) for "pull"
     std::string hf_token;              // optional HF bearer token
     std::string chat_template;         // optional chat template override
+    bool        use_jinja   = true;    // false: render a chat template override with the legacy templates
     float       strength    = 1.0f;    // linear projection scale
     int32_t     layer_start = -1;      // optional layer range start (1-based inclusive; <=0 = auto)
     int32_t     layer_end   = -1;      // optional layer range end (1-based inclusive; <=0 = auto)

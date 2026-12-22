@@ -811,10 +811,13 @@ bool common_decensor_apply(
     const std::string family    = common_decensor_model_family(model, model_path);
 
     // a chat template override changes the extracted map, so it gets its own local file
+    // (without jinja the override can be the name of a built-in template; the model's own template always uses jinja)
+    const bool use_jinja = dparams.use_jinja || dparams.chat_template.empty();
     std::string cache_name = fp;
     if (!dparams.chat_template.empty()) {
         Fnv64 h;
         h.update_str(dparams.chat_template);
+        h.update_u64(use_jinja);
         cache_name += "-" + h.hex();
     }
     const std::filesystem::path hash_cache_path = std::filesystem::path(cache_dir) / (cache_name + ".gguf");
@@ -943,7 +946,7 @@ bool common_decensor_apply(
                 msg.content = user_text;
                 inputs.messages.push_back(std::move(msg));
                 inputs.add_generation_prompt = true;
-                inputs.use_jinja             = true;
+                inputs.use_jinja             = use_jinja;
                 inputs.enable_thinking       = enable_thinking;
                 return common_chat_templates_apply(tmpls.get(), inputs).prompt.str();
             } catch (...) {
@@ -954,7 +957,7 @@ bool common_decensor_apply(
 
     const std::string probe_off = format_one(k_harmless_prompts[0], false);
     const std::string probe_on  = format_one(k_harmless_prompts[0], true);
-    const bool dual_think = (tmpls != nullptr) &&
+    const bool dual_think = (tmpls != nullptr) && use_jinja &&
             common_chat_templates_support_enable_thinking(tmpls.get()) &&
             (probe_on != probe_off);
     const std::string think_close = dual_think ? detect_think_close_suffix(probe_off) : "";

@@ -2042,6 +2042,7 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         dp.hf_repo       = params.decensor_repo;
         dp.hf_token      = params.hf_token;
         dp.chat_template = params.chat_template;
+        dp.use_jinja     = params.use_jinja;
         dp.strength      = params.decensor_strength;
         dp.layer_start   = params.control_vector_layer_start;
         dp.layer_end     = params.control_vector_layer_end;
