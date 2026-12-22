@@ -502,6 +502,14 @@ struct lr_opt {
 
 struct ggml_opt_optimizer_params common_opt_lr_pars(void * userdata);
 
+// what --fit picked for a load
+struct common_fit_placement {
+    uint32_t n_ctx = 0; // 0 = not set
+    int32_t  n_gpu_layers = -1;
+    std::vector<float> tensor_split;
+    std::vector<llama_model_tensor_buft_override> tensor_buft_overrides;
+};
+
 struct common_params {
     int32_t n_predict             =    -1; // max. number of new tokens to predict, -1 == no limit
     int32_t n_ctx                 =     0; // context size, 0 == context the model was trained with
@@ -656,6 +664,7 @@ struct common_params {
     float  moe_cache_split[128] = {0};   // how the MoE cache size should be distributed across GPUs
     bool   moe_cache_fit        = false; // pick the MoE cache parameters that are not set, see common_moe_cache_fit
     bool   moe_cache_released   = false; // create the context without allocating the MoE cache, see llama_moe_cache_restore
+    common_fit_placement moe_cache_placement; // set by --fit if the MoE cache is allocated, and used again while it is released
     std::string moe_cache_file;          // the MoE cache starts with the experts of this file, see llama_moe_cache_save_file
 
     // parameters set by the user, which moe_cache_fit keeps

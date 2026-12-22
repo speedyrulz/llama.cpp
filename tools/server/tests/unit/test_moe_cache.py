@@ -200,6 +200,46 @@ def limit_device_memory(monkeypatch, mib: int):
 
 
 @needs_gpu
+def test_released_cache_does_not_grow_the_context(monkeypatch, tmp_path):
+    start_moe(monkeypatch)
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_MIB", "32")
+    monkeypatch.setenv("LLAMA_ARG_FIT_CTX", "1024")
+    limit_device_memory(monkeypatch, 240)
+    server.n_ctx = None # picked by --fit
+    server.override_kv = "llama.context_length=int:131072"
+    server.log_path = str(tmp_path / "server.log")
+    server.sleep_idle_seconds = 1
+    server.start()
+    assert post("release")["ok"]
+    wait_for_sleep()
+    complete()
+    assert post("restore")["ok"]
+    n_ctx = [int(x) for x in re.findall(r"n_slots = \d+, n_ctx_slot = (\d+)", (tmp_path / "server.log").read_text())]
+    assert len(n_ctx) == 2 and 1024 < n_ctx[0] < 131072
+    assert n_ctx[1] == n_ctx[0]
+
+
+@needs_gpu
+def test_released_cache_does_not_grow_the_placement(monkeypatch, tmp_path):
+    start_moe(monkeypatch)
+    monkeypatch.delenv("LLAMA_ARG_CPU_MOE")
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_MIB", "32")
+    monkeypatch.setenv("LLAMA_ARG_LOG_VERBOSITY", "4")
+    limit_device_memory(monkeypatch, 56)
+    server.n_gpu_layer = None # picked by --fit
+    server.log_path = str(tmp_path / "server.log")
+    server.sleep_idle_seconds = 1
+    server.start()
+    assert post("release")["ok"]
+    wait_for_sleep()
+    complete()
+    n_layers = re.findall(r"offloaded (\d+)/(\d+) layers", (tmp_path / "server.log").read_text())
+    assert len(n_layers) == 2 and 0 < int(n_layers[0][0]) < int(n_layers[0][1])
+    assert n_layers[1] == n_layers[0]
+    assert post("restore")["ok"]
+
+
+@needs_gpu
 def test_fit_keeps_working_after_sleep(monkeypatch, tmp_path):
     start_moe(monkeypatch)
     monkeypatch.delenv("LLAMA_ARG_CPU_MOE")
