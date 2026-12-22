@@ -126,3 +126,28 @@ def test_add_generation_prompt(template_name: str, expected_generation_prompt: s
         assert expected_generation_prompt in prompt, f"Expected generation prompt ({expected_generation_prompt}) in content ({prompt})"
     else:
         assert expected_generation_prompt not in prompt, f"Did not expect generation prompt ({expected_generation_prompt}) in content ({prompt})"
+
+
+@pytest.mark.fresh_server
+def test_decensor_map_follows_template(tmp_path, monkeypatch):
+    global server
+    monkeypatch.setenv("LLAMA_ARG_DECENSOR", "auto")
+    monkeypatch.setenv("LLAMA_DECENSOR_CACHE", str(tmp_path / "maps"))
+
+    # the text before the user message is longer than the ubatch
+    long_template = tmp_path / "long.jinja"
+    long_template.write_text("Tell a long story about the sea. " * 100 + "{% for m in messages %}{{ m.content }}{% endfor %}")
+
+    for i, (jinja, template, template_file) in enumerate([
+        (True,  None,     str(long_template)),
+        (False, "llama2", None),
+    ]):
+        server.jinja = jinja
+        server.chat_template = template
+        server.chat_template_file = template_file
+        server.start()
+        server.stop()
+        # one map per template, and the last direction is not zero
+        maps = sorted((tmp_path / "maps").glob("*.gguf"), key=lambda p: p.stat().st_mtime)
+        assert len(maps) == i + 1
+        assert any(maps[-1].read_bytes()[-256:])
