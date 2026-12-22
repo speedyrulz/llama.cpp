@@ -1,5 +1,7 @@
 import os
+import re
 import struct
+import subprocess
 import threading
 import time
 
@@ -185,6 +187,34 @@ def test_release_survives_sleep(monkeypatch, fit: bool):
     assert res["ok"] and res["applied"]
     complete()
     assert state()["state"] == "released"
+
+
+# leave this much device memory to --fit, in total
+def limit_device_memory(monkeypatch, mib: int):
+    path = os.environ.get("LLAMA_SERVER_BIN_PATH", "../../../build/bin/llama-server")
+    res = subprocess.run([path, "--list-devices"], capture_output=True, text=True, check=True)
+    free = [int(x) for x in re.findall(r"\((?:\d+) MiB, (\d+) MiB free\)", res.stdout + res.stderr)]
+    assert free
+    monkeypatch.setenv("LLAMA_ARG_FIT", "on")
+    monkeypatch.setenv("LLAMA_ARG_FIT_TARGET", ",".join(str(max(x - mib // len(free), 0)) for x in free))
+
+
+@needs_gpu
+def test_fit_keeps_working_after_sleep(monkeypatch, tmp_path):
+    start_moe(monkeypatch)
+    monkeypatch.delenv("LLAMA_ARG_CPU_MOE")
+    monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_MIB")
+    limit_device_memory(monkeypatch, 40)
+    server.n_gpu_layer = None # picked by --fit
+    monkeypatch.setenv("LLAMA_ARG_LOG_VERBOSITY", "4")
+    server.log_path = str(tmp_path / "server.log")
+    server.sleep_idle_seconds = 1
+    server.start()
+    wait_for_sleep()
+    complete()
+    n_layers = re.findall(r"offloaded (\d+)/(\d+) layers", (tmp_path / "server.log").read_text())
+    assert len(n_layers) == 2 and int(n_layers[0][0]) < int(n_layers[0][1])
+    assert n_layers[1] == n_layers[0]
 
 
 # tokens that the first layer in the file has seen

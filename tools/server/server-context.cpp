@@ -1312,6 +1312,10 @@ private:
         mctx = nullptr;
     }
 
+    // the tensor placement before --fit changed it, for the reload after sleeping
+    std::vector<float> fit_tensor_split;
+    std::vector<llama_model_tensor_buft_override> fit_tensor_buft_overrides;
+
     // the state of the MoE cache for the HTTP threads, also valid while sleeping
     struct moe_cache_status {
         std::mutex mutex;
@@ -1554,6 +1558,16 @@ private:
             std::lock_guard<std::mutex> lock(moe_cache.mutex);
             params_base.moe_cache_released = moe_cache.released;
             moe_cache.loaded = true; // later requests wait for the context
+        }
+
+        // --fit writes its placement to the params and does not change one that is already set, start from the given one on every load
+        if (!is_resume) {
+            common_moe_cache_fit(params_base); // runs once, --fit starts from the overrides that it sets
+            fit_tensor_split.assign(std::begin(params_base.tensor_split), std::end(params_base.tensor_split));
+            fit_tensor_buft_overrides = params_base.tensor_buft_overrides;
+        } else {
+            std::copy(fit_tensor_split.begin(), fit_tensor_split.end(), params_base.tensor_split);
+            params_base.tensor_buft_overrides = fit_tensor_buft_overrides;
         }
 
         llama_init = common_init_from_params(params_base);
