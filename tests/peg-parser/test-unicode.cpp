@@ -320,6 +320,19 @@ void test_unicode(testing &t) {
             }
         });
 
+        t.test("malformed UTF-8 after a delimiter prefix in a partial input", [](testing &t) {
+            auto parser = build_peg_parser([](common_peg_parser_builder& p) {
+                return p.tag("body", p.until("</tag>")) + p.literal("</tag>");
+            });
+
+            // The bad byte rules out the delimiter, so the text must not stop at its prefix
+            common_peg_parse_context ctx("a <\xFF and more", COMMON_PEG_PARSE_FLAG_LENIENT);
+            auto result = parser.parse(ctx);
+
+            assert_result_equal(t, COMMON_PEG_PARSE_RESULT_NEED_MORE_INPUT, result.type);
+            t.assert_equal("sanitized text", "a <\xEF\xBF\xBD and more", ctx.ast.get(result.nodes[0]).sanitized_text());
+        });
+
         t.test("malformed UTF-8 rescanned by backtracking", [](testing &t) {
             // The failed alternative and the lookahead scan the same bad byte, it must only be recorded once
             auto parser = build_peg_parser([](common_peg_parser_builder& p) {
