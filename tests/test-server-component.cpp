@@ -1879,6 +1879,53 @@ static void test_server_slot_sched_paused(testing & t) {
     });
 }
 
+static size_t count_events(const json & events, const std::string & type) {
+    size_t n = 0;
+    for (const auto & event : events) {
+        n += event.at("event") == type;
+    }
+    return n;
+}
+
+static void test_stream_start_events(testing & t) {
+    // the first chunk can have more than one token (partial UTF-8 character), or there is only the final one
+    for (const int n_chunks : {0, 2}) {
+        for (const auto res_type : {TASK_RESPONSE_TYPE_OAI_CHAT, TASK_RESPONSE_TYPE_OAI_RESP, TASK_RESPONSE_TYPE_ANTHROPIC}) {
+            task_result_state state;
+            std::vector<json> events;
+            auto add = [&](auto & result) {
+                result.res_type = res_type;
+                result.update(state);
+                for (const auto & event : result.to_json()) {
+                    events.push_back(event);
+                }
+            };
+            for (int i = 0; i < n_chunks; i++) {
+                server_task_result_cmpl_partial result{};
+                result.n_decoded = 4 + i;
+                result.content.append("a", 0);
+                add(result);
+            }
+            server_task_result_cmpl_final result{};
+            result.stream = true;
+            add(result);
+
+            if (res_type == TASK_RESPONSE_TYPE_OAI_CHAT) {
+                size_t n_roles = 0;
+                for (const auto & event : events) {
+                    n_roles += event.at("choices").at(0).at("delta").contains("role");
+                }
+                t.assert_equal("one role delta", (size_t) 1, n_roles);
+                t.assert_true("role comes first", events.at(0).at("choices").at(0).at("delta").contains("role"));
+            } else {
+                const std::string type = res_type == TASK_RESPONSE_TYPE_ANTHROPIC ? "message_start" : "response.created";
+                t.assert_equal("one " + type, (size_t) 1, count_events(events, type));
+                t.assert_true(type + " comes first", events.at(0).at("event") == type);
+            }
+        }
+    }
+}
+
 int main(int argc, char ** argv) {
     testing t;
 
@@ -1892,6 +1939,7 @@ int main(int argc, char ** argv) {
     }
 
     t.test("server_tokens",                   test_server_tokens);
+    t.test("stream_start_events",             test_stream_start_events);
     t.test("server_slot_sched",               test_server_slot_sched);
     t.test("server_prompt_cache_disk",        test_server_prompt_cache_disk);
     t.test("utf8",                            test_utf8);

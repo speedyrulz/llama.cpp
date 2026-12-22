@@ -150,6 +150,9 @@ struct task_result_state {
     bool thinking_block_started = false;
     bool text_block_started = false;
 
+    // true if a chunk with generated tokens was sent, the first one comes with the start events
+    bool first_chunk_sent = false;
+
     // transcriptions API: true if a non-space char was sent
     bool asr_text_started = false;
 
@@ -420,6 +423,8 @@ struct completion_token_output {
 
 };
 
+struct server_task_result_cmpl_partial;
+
 struct server_task_result_cmpl_final : server_task_result {
     common_chat_input content;
     llama_tokens tokens;
@@ -453,8 +458,10 @@ struct server_task_result_cmpl_final : server_task_result {
 
     std::vector<common_chat_msg_diff> oaicompat_msg_diffs; // to be populated by update()
     bool is_updated = false;
+    bool is_first = false; // no chunk was sent before, the start events are still missing
 
     // for OpenAI Responses API
+    bool oai_resp_created = false;
     std::string oai_resp_id;
     std::string oai_resp_reasoning_id;
     std::string oai_resp_message_id;
@@ -469,10 +476,15 @@ struct server_task_result_cmpl_final : server_task_result {
         is_updated = true;
         oaicompat_msg = state.update_chat_msg(content, false, oaicompat_msg_diffs);
 
+        is_first = !state.first_chunk_sent;
+        oai_resp_created = state.oai_resp_created;
         oai_resp_id = state.oai_resp_id;
         oai_resp_reasoning_id = state.oai_resp_reasoning_id;
         oai_resp_message_id = state.oai_resp_message_id;
     }
+
+    // for the events that have to be sent before the final ones
+    server_task_result_cmpl_partial to_last_partial() const;
 
     json to_json_non_oaicompat();
 
@@ -519,6 +531,7 @@ struct server_task_result_cmpl_partial : server_task_result {
     std::string        oaicompat_cmpl_id;
     std::vector<common_chat_msg_diff> oaicompat_msg_diffs; // to be populated by update()
     bool is_updated = false;
+    bool is_first = false; // first chunk with generated tokens, n_decoded can be > 1
 
     // Streaming state copied from task_result_state for this chunk
     bool thinking_block_started = false;
