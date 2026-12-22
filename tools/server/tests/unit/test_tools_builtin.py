@@ -204,6 +204,39 @@ def test_tools_builtin_edit_file_rejects_non_unique_old_text(tmp_path):
             os.remove(log_path)
 
 
+@pytest.mark.parametrize("content,edits,error", [
+    ("", [("\t\t", "X")], "could not find"),
+    ("hello\nworld\n", [("\t\t", "X")], "could not find"),
+    ("hello\nworld", [("\t\t\n", "X")], "could not find"),
+    ("a\n\t\tb\n\t\tc\n", [("\t\t", "X")], "unique"),
+    ("a\n\t\tb\n\u201cc\u201d\n", [("\t\t", "X"), ('"c"', "C")], "only whitespace"),
+])
+def test_tools_builtin_edit_file_rejects_ambiguous_whitespace(tmp_path, content, edits, error):
+    global server
+    server.start()
+
+    path = str(tmp_path / "test.txt")
+    call_tool("write_file", {"path": path, "content": content})
+    err = call_tool_expect_error("edit_file", {
+        "path": path,
+        "edits": [{"old_text": o, "new_text": n} for o, n in edits],
+    })
+    assert error in err
+    assert (tmp_path / "test.txt").read_bytes() == content.encode()
+
+
+def test_tools_builtin_edit_file_exact_whitespace(tmp_path):
+    global server
+    server.start()
+
+    path = str(tmp_path / "test.txt")
+    call_tool("write_file", {"path": path, "content": "a\n\t\tb\t\n"})
+    call_tool("edit_file", {"path": path, "edits": [{"old_text": "\t\t", "new_text": "    "}]})
+    assert call_tool("read_file", {"path": path})["plain_text_response"] == "a\n    b\t\n"
+    call_tool("edit_file", {"path": path, "edits": [{"old_text": "\t\n", "new_text": "\n"}]})
+    assert call_tool("read_file", {"path": path})["plain_text_response"] == "a\n    b\n"
+
+
 def test_tools_builtin_exec_shell_command_asks_for_a_description():
     global server
     server.start()

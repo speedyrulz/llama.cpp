@@ -2433,7 +2433,8 @@ struct server_tool_edit_file : server_tool {
             if (original_content.find(edits[i].old_text) != std::string::npos) continue;
             std::string fuzzy_content = normalize_for_fuzzy_match(original_content);
             std::string fuzzy_old     = normalize_for_fuzzy_match(edits[i].old_text);
-            if (fuzzy_content.find(fuzzy_old) == std::string::npos) {
+            // whitespace-only text would match almost anywhere once it is normalized
+            if (is_whitespace(fuzzy_old) || fuzzy_content.find(fuzzy_old) == std::string::npos) {
                 return {{"error", string_format(
                     "could not find edits[%zu].old_text in %s, it must match the file's current content exactly",
                     i, path.c_str())}};
@@ -2448,9 +2449,16 @@ struct server_tool_edit_file : server_tool {
         matched.reserve(edits.size());
         for (size_t i = 0; i < edits.size(); i++) {
             std::string needle = any_fuzzy ? normalize_for_fuzzy_match(edits[i].old_text) : edits[i].old_text;
-            size_t occurrences = count_occurrences(
-                normalize_for_fuzzy_match(original_content),
-                normalize_for_fuzzy_match(edits[i].old_text));
+            std::string fuzzy_old = normalize_for_fuzzy_match(edits[i].old_text);
+            size_t occurrences = count_occurrences(normalize_for_fuzzy_match(original_content), fuzzy_old);
+            if (any_fuzzy && fuzzy_old.empty()) {
+                return {{"error", string_format(
+                    "edits[%zu].old_text is only whitespace, it cannot be combined with an edit that does not match %s exactly",
+                    i, path.c_str())}};
+            }
+            if (!any_fuzzy && is_whitespace(fuzzy_old)) {
+                occurrences = count_occurrences(original_content, edits[i].old_text);
+            }
             if (occurrences > 1) {
                 return {{"error", string_format(
                     "found %zu occurrences of edits[%zu].old_text in %s, it must be unique",
@@ -2544,6 +2552,10 @@ private:
             start = nl + 1;
         }
         return result;
+    }
+
+    static bool is_whitespace(const std::string & s) {
+        return s.find_first_not_of(" \t\r\n") == std::string::npos;
     }
 
     // lines with trailing '\n' kept, so untouched ones can be reconstructed verbatim
