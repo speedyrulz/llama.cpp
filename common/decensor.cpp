@@ -809,7 +809,18 @@ bool common_decensor_apply(
     const std::string cache_dir = common_decensor_cache_dir(dparams.cache_dir);
     const std::string fp        = common_decensor_model_hash(model, model_path);
     const std::string family    = common_decensor_model_family(model, model_path);
-    const std::filesystem::path hash_cache_path = std::filesystem::path(cache_dir) / (fp + ".gguf");
+
+    // a chat template override changes the extracted map, so it gets its own local file
+    std::string cache_name = fp;
+    if (!dparams.chat_template.empty()) {
+        Fnv64 h;
+        h.update_str(dparams.chat_template);
+        cache_name += "-" + h.hex();
+    }
+    const std::filesystem::path hash_cache_path = std::filesystem::path(cache_dir) / (cache_name + ".gguf");
+    // a by-hash map from a repo is not made with the override, so it must not get the name of a map that is
+    const std::filesystem::path pull_cache_path = dparams.chat_template.empty() ? hash_cache_path
+                                                : std::filesystem::path(cache_dir) / ("pulled-" + fp + ".gguf");
 
     // Mode 1: Explicit Hugging Face file ("hf:<owner/repo>:<filename>")
     if (spec.rfind("hf:", 0) == 0) {
@@ -863,16 +874,22 @@ bool common_decensor_apply(
     }
 
     // Mode 3: Check exact-hash local cache first (instant <10ms hit for both "auto" and "pull")
+    std::vector<std::filesystem::path> cache_paths = { hash_cache_path };
+    if (is_pull && pull_cache_path != hash_cache_path) {
+        cache_paths.push_back(pull_cache_path);
+    }
     std::error_code ec;
-    if (std::filesystem::exists(hash_cache_path, ec) && !ec) {
-        int32_t n_dir = 0;
-        if (load_and_attach_gguf(ctx, hash_cache_path.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir)) {
-            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-            LOG_INF("decensor: loaded cached map %s (n_dir=%d, strength=%.2f) in %.3fs\n",
-                    hash_cache_path.string().c_str(), n_dir, dparams.strength, sec);
-            return true;
+    for (const auto & cache_path : cache_paths) {
+        if (std::filesystem::exists(cache_path, ec) && !ec) {
+            int32_t n_dir = 0;
+            if (load_and_attach_gguf(ctx, cache_path.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir)) {
+                const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+                LOG_INF("decensor: loaded cached map %s (n_dir=%d, strength=%.2f) in %.3fs\n",
+                        cache_path.string().c_str(), n_dir, dparams.strength, sec);
+                return true;
+            }
+            LOG_WRN("decensor: cached map %s invalid or mismatched; refreshing\n", cache_path.string().c_str());
         }
-        LOG_WRN("decensor: cached map %s invalid or mismatched; refreshing\n", hash_cache_path.string().c_str());
     }
 
     // Mode 4: If "pull" or "pull:<family>", attempt remote lookup by exact hash then family before falling back to auto-extract
@@ -886,7 +903,7 @@ bool common_decensor_apply(
         }
         if (!repo.empty() && !dparams.offline) {
             const std::vector<std::pair<std::string, std::filesystem::path>> candidates = {
-                { "https://huggingface.co/" + repo + "/resolve/main/maps/by-hash/" + fp + ".gguf", hash_cache_path },
+                { "https://huggingface.co/" + repo + "/resolve/main/maps/by-hash/" + fp + ".gguf", pull_cache_path },
                 { "https://huggingface.co/" + repo + "/resolve/main/maps/by-family/" + pull_family + ".gguf",
                   std::filesystem::path(cache_dir) / ("family-" + pull_family + ".gguf") },
             };
