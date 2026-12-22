@@ -2812,8 +2812,11 @@ private:
         }
 
         // in stream mode, content and tokens are already in last partial chunk
+        // only text held back as a possible stop string is left if a limit was hit
         if (slot.task->params.stream) {
-            res->content     = {};
+            const size_t n_valid = validate_utf8(slot.generated.text);
+            const size_t n_sent  = std::min(slot.n_sent_text, n_valid);
+            res->content     = slot.generated.substr(n_sent, n_valid - n_sent);
             res->tokens      = llama_tokens{};
         } else {
             res->content     = std::move(slot.generated);

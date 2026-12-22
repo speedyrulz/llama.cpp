@@ -953,3 +953,17 @@ def test_completion_empty_prompt_n_cmpl():
     res = server.make_request("POST", "/completion", data={"prompt": [[]], "n_cmpl": 2}, timeout=20)
     assert res.status_code == 200
     assert [r["content"] for r in res.body] == ["", ""]
+
+
+def test_completion_stream_partial_stop_at_limit():
+    global server
+    server.start()
+    data = {"prompt": "Once upon a time", "n_predict": 12, "temperature": 0.0}
+    content = server.make_request("POST", "/completion", data=data).body["content"]
+    # the text ends with the start of a stop string, which is never completed
+    data["stop"] = [content[-3:] + "ZZZ"]
+    res = server.make_request("POST", "/completion", data=data)
+    assert res.body["content"] == content
+    assert res.body["stop_type"] == "limit"
+    streamed = "".join(d["content"] for d in server.make_stream_request("POST", "/completion", data={**data, "stream": True}))
+    assert streamed == content
