@@ -4522,6 +4522,14 @@ private:
                         if (input_tokens.empty()) {
                             SLT_WRN(slot, "%s", "empty prompt - releasing slot\n");
 
+                            // the children wait for the parent prompt, nothing else ends them
+                            for (auto & other : slots) {
+                                if (other.state == SLOT_STATE_WAIT_OTHER && other.task->id_parent == slot.task->id) {
+                                    send_final_response(other);
+                                    other.release();
+                                }
+                            }
+
                             slot.print_timings();
                             send_final_response(slot);
                             slot.release();

@@ -944,3 +944,12 @@ def test_prompt_cache_used_when_slot_holds_a_shorter_prefix():
     n_reuse, n_cached = completion_cached(PROMPT_LONG, id_slot=1)
     assert n_cached == n_cold - n_reuse
     assert n_reuse < n_cold - n_short
+
+
+def test_completion_empty_prompt_n_cmpl():
+    global server
+    server.n_slots = 2
+    server.start()
+    res = server.make_request("POST", "/completion", data={"prompt": [[]], "n_cmpl": 2}, timeout=20)
+    assert res.status_code == 200
+    assert [r["content"] for r in res.body] == ["", ""]
