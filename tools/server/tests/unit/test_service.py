@@ -116,12 +116,20 @@ def test_service_starts_over_stale_lock():
     assert res.body["pid"] == server.process.pid
 
 
-def test_service_socket_serves_router_api():
+@pytest.mark.parametrize("api_prefix", [None, "/prefix"])
+def test_service_socket_serves_router_api(api_prefix: str | None):
     global server
+    server.api_prefix = api_prefix
     server.start()
+    # the socket does not use the prefix, its clients do not know it
+    assert server.make_sock_request("GET", "/service/status").status_code == 200
     res = server.make_sock_request("GET", "/models")
     assert res.status_code == 200
     assert any(item["id"] == MODEL for item in res.body["data"])
+    # both ways reach the child
+    body = {"model": MODEL, "content": "hello"}
+    assert server.make_sock_request("POST", "/tokenize", data=body, timeout=60).status_code == 200
+    assert server.make_request("POST", "/tokenize", data=body).status_code == 200
 
 
 def test_service_spawn_with_args():

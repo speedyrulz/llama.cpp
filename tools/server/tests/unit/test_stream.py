@@ -21,8 +21,10 @@ def create_server():
     server = ServerPreset.router()
 
 
-def test_stream_resume_and_stop_with_slashed_model_name():
+@pytest.mark.parametrize("api_prefix", [None, "/prefix"])
+def test_stream_resume_and_stop_with_slashed_model_name(api_prefix: str | None):
     global server
+    server.api_prefix = api_prefix
     server.start()
 
     content = ""
@@ -40,6 +42,10 @@ def test_stream_resume_and_stop_with_slashed_model_name():
     res = server.make_request("GET", f"/v1/stream?{QS}&from=0")
     assert res.status_code == 200
     assert "data: " in str(res.body)
+
+    res = server.make_request("POST", "/v1/streams/lookup", data={"conversation_ids": [STREAM_ID]})
+    assert res.status_code == 200
+    assert len(res.body) == 1
 
     # the explicit stop reaches the owning child and evicts the session
     res = server.make_request("DELETE", f"/v1/stream?{QS}")

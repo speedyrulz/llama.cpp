@@ -301,6 +301,7 @@ static const char * ROUTER_RESERVED_ARGS[] = {
     "LLAMA_ARG_MCP_SERVERS_CONFIG",
     "LLAMA_ARG_MCP_SERVERS_JSON",
     "LLAMA_ARG_SERVICE_SOCK",
+    "LLAMA_ARG_API_PREFIX",
 };
 
 template<auto... fields>
@@ -1377,6 +1378,7 @@ void server_models::load(const std::string & name, const load_options & opts) {
 
         std::vector<std::string> child_args = inst.meta.args; // copy
         std::vector<std::string> child_env  = base_env; // copy
+        set_child_env(child_env, "LLAMA_ARG_API_PREFIX", ""); // requests are proxied without the prefix
         for (const auto & kv : inst.meta.spawn_env) {
             const size_t eq = kv.find('=');
             set_child_env(child_env, kv.substr(0, eq), eq == std::string::npos ? "" : kv.substr(eq + 1));

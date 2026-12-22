@@ -826,11 +826,11 @@ static void process_handler_response(server_http_req_ptr && request, server_http
 
 void server_http_context::get(const std::string & path, const server_http_context::handler_t & handler) const {
     handlers.emplace(path, handler);
-    auto callback = [handler](const httplib::Request & req, httplib::Response & res) {
+    auto callback = [this, handler](const httplib::Request & req, httplib::Response & res) {
         server_http_req_ptr request = std::make_unique<server_http_req>(server_http_req{
             get_params(req),
             get_headers(req),
-            req.path,
+            path_without_prefix(req.path, path_prefix),
             build_query_string(req),
             req.body,
             {},
@@ -847,7 +847,7 @@ void server_http_context::get(const std::string & path, const server_http_contex
 
 void server_http_context::post(const std::string & path, const server_http_context::handler_t & handler) const {
     handlers.emplace(path, handler);
-    auto callback = [handler](const httplib::Request & req, httplib::Response & res) {
+    auto callback = [this, handler](const httplib::Request & req, httplib::Response & res) {
         std::string body = req.body;
         std::map<std::string, uploaded_file> files;
 
@@ -881,7 +881,7 @@ void server_http_context::post(const std::string & path, const server_http_conte
         server_http_req_ptr request = std::make_unique<server_http_req>(server_http_req{
             get_params(req),
             get_headers(req),
-            req.path,
+            path_without_prefix(req.path, path_prefix),
             build_query_string(req),
             body,
             std::move(files),
@@ -899,7 +899,7 @@ void server_http_context::post(const std::string & path, const server_http_conte
 void server_http_context::ws(const std::string & path, const server_http_context::ws_handler_t & handler) const {
     const std::string full_path = path_prefix + path;
 
-    auto callback = [handler](const httplib::Request & req, httplib::ws::WebSocket & sock) {
+    auto callback = [this, handler](const httplib::Request & req, httplib::ws::WebSocket & sock) {
         struct conn_impl : server_http_context::ws_conn {
             httplib::ws::WebSocket & sock;
             std::mutex mutex_send;
@@ -933,7 +933,7 @@ void server_http_context::ws(const std::string & path, const server_http_context
         server_http_req request{
             get_params(req),
             get_headers(req),
-            req.path,
+            path_without_prefix(req.path, path_prefix),
             build_query_string(req),
             req.body,
             {},
@@ -948,11 +948,11 @@ void server_http_context::ws(const std::string & path, const server_http_context
 
 void server_http_context::del(const std::string & path, const server_http_context::handler_t & handler) const {
     handlers.emplace(path, handler);
-    auto callback = [handler](const httplib::Request & req, httplib::Response & res) {
+    auto callback = [this, handler](const httplib::Request & req, httplib::Response & res) {
         server_http_req_ptr request = std::make_unique<server_http_req>(server_http_req{
             get_params(req),
             get_headers(req),
-            req.path,
+            path_without_prefix(req.path, path_prefix),
             build_query_string(req),
             req.body,
             {},
@@ -1111,7 +1111,7 @@ void server_http_context::register_gcp_compat() const {
                     const server_http_req internal_req {
                         req.params,
                         req.headers,
-                        path_prefix + dispatch_path,
+                        dispatch_path,
                         req.query_string,
                         payload.dump(),
                         {},
