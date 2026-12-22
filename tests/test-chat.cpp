@@ -6047,6 +6047,60 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             })
             .run();
 
+        // The type may come from anyOf, a type list or a $ref. A value that may be a string stays one.
+        tst.test("<|open|>response<|sep|><|close|>response<|sep|>"
+                 "<|open|>tools<|sep|>"
+                 "<|open|>call tool=\"typed\" index=\"1\"<|sep|>"
+                 "<|open|>argument key=\"n\" type=\"number\"<|sep|>5<|close|>argument<|sep|>"
+                 "<|open|>argument key=\"l\" type=\"array\"<|sep|>[1]<|close|>argument<|sep|>"
+                 "<|open|>argument key=\"o\" type=\"object\"<|sep|>{\"q\":1}<|close|>argument<|sep|>"
+                 "<|open|>argument key=\"s\" type=\"string\"<|sep|>x<|close|>argument<|sep|>"
+                 "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
+            .tools({ { "typed", "", R"({
+                "type": "object",
+                "properties": {
+                    "n": { "anyOf": [ { "type": "integer" }, { "type": "null" } ] },
+                    "l": { "type": [ "array", "null" ] },
+                    "o": { "$ref": "#/$defs/X" },
+                    "s": { "type": [ "string", "null" ] }
+                },
+                "$defs": { "X": { "type": "object" } }
+            })" } })
+            .expect_tool_calls({
+                { "typed", R"({"n":5,"l":[1],"o":{"q":1},"s":"x"})", "" },
+            })
+            .run();
+
+        // A schema that the schema parser does not support still works, in an unused tool too
+        for (const std::string root_type : { R"("object")", R"(["object", "null"])" }) {
+            tst.test("<|open|>response<|sep|><|close|>response<|sep|>"
+                     "<|open|>tools<|sep|>"
+                     "<|open|>call tool=\"sloppy\" index=\"1\"<|sep|>"
+                     "<|open|>argument key=\"n\" type=\"number\"<|sep|>5<|close|>argument<|sep|>"
+                     "<|open|>argument key=\"a\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
+                     "<|open|>argument key=\"l\" type=\"array\"<|sep|>[1]<|close|>argument<|sep|>"
+                     "<|open|>argument key=\"r\" type=\"string\"<|sep|>2<|close|>argument<|sep|>"
+                     "<|open|>argument key=\"o\" type=\"object\"<|sep|>{\"q\":1}<|close|>argument<|sep|>"
+                     "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
+                .tools({
+                    { "sloppy", "", R"({ "type": )" + root_type + R"(,
+                        "properties": {
+                            "n": { "type": [ "integer", "null" ] },
+                            "a": { "type": "any" },
+                            "l": { "type": "array", "items": { "$ref": "other.json#/X" } },
+                            "r": { "$ref": "other.json#/X" },
+                            "o": { "$ref": "#/$defs/X" }
+                        },
+                        "$defs": { "X": { "type": "object" } }
+                    })" },
+                    { "unused", "", R"({ "type": "object", "properties": { "x": { "enum": [] }, "y": false }, "additionalProperties": { "type": "any" } })" },
+                })
+                .expect_tool_calls({
+                    { "sloppy", R"({"n":5,"a":1,"l":[1],"r":"2","o":{"q":1}})", "" },
+                })
+                .run();
+        }
+
         // String-typed argument keeps its literal text (no JSON coercion).
         tst.test("<|open|>response<|sep|><|close|>response<|sep|>"
                  "<|open|>tools<|sep|>"
