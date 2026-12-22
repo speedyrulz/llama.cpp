@@ -7467,6 +7467,25 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     {
         auto tst = peg_tester("models/templates/meetkai-functionary-medium-v3.2.jinja", detailed_debug);
         tst.test("all\nHello, world!\nWhat's up?").expect(message_assist).expect_reconstruction().run();
+
+        // Content before a call, parallel calls, and a ">>>" that is only text
+        for (bool parallel : { false, true }) {
+            tst.test("all\nHello, world!\nWhat's up?>>>special_function\n{\"arg1\": 1}")
+                .parallel_tool_calls(parallel)
+                .tools({ special_function_tool })
+                .expect(message_assist_call_content)
+                .run();
+            tst.test("all\nIn a doctest write >>> x = 1")
+                .parallel_tool_calls(parallel)
+                .tools({ special_function_tool })
+                .expect_content("In a doctest write >>> x = 1")
+                .run();
+        }
+        tst.test("special_function\n{\"arg1\": 1}>>>python\n{\"code\": \"x\"}")
+            .parallel_tool_calls(true)
+            .tools({ special_function_tool, python_tool })
+            .expect_tool_calls({ { "special_function", R"({"arg1": 1})", {} }, { "python", R"({"code": "x"})", {} } })
+            .run();
         tst.test("special_function\n{\"arg1\": 1}")
             .tools({ special_function_tool })
             .expect(message_assist_call)
