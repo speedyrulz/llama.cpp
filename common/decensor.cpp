@@ -440,6 +440,18 @@ static bool try_pull_remote_map(
     }
 }
 
+// hash of the applied directions, the same for an extracted map and for its cached file
+static std::string decensor_map_id(const std::vector<float> & data, int32_t n_dir) {
+    size_t n = data.size();
+    while (n > 0 && data[n - 1] == 0.0f) {
+        n--; // a loaded map ends at its last layer
+    }
+    Fnv64 h;
+    h.update_u64((uint64_t) n_dir);
+    h.update(data.data(), n * sizeof(float));
+    return h.hex();
+}
+
 static bool load_and_attach_gguf(
         struct llama_context * ctx,
         const std::string & path,
@@ -448,7 +460,8 @@ static bool load_and_attach_gguf(
         int32_t il_start,
         int32_t il_end,
         float strength,
-        int32_t * out_n_dir) {
+        int32_t * out_n_dir,
+        std::string * out_id) {
     const auto cvec = common_control_vector_load(
             {{ strength, path }},
             n_layer,
@@ -471,6 +484,9 @@ static bool load_and_attach_gguf(
     }
     if (out_n_dir) {
         *out_n_dir = cvec.n_dir;
+    }
+    if (out_id) {
+        *out_id = decensor_map_id(cvec.data, cvec.n_dir);
     }
     return true;
 }
@@ -785,7 +801,8 @@ bool common_decensor_apply(
         struct llama_model * model,
         struct llama_context * ctx,
         const std::string & model_path,
-        const common_decensor_params & dparams) {
+        const common_decensor_params & dparams,
+        std::string * applied_id) {
     if (!model || !ctx || dparams.spec.empty()) {
         return false;
     }
@@ -850,7 +867,7 @@ bool common_decensor_apply(
             }
         }
         int32_t n_dir = 0;
-        if (load_and_attach_gguf(ctx, local_hf.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir)) {
+        if (load_and_attach_gguf(ctx, local_hf.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir, applied_id)) {
             const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
             LOG_INF("decensor: applied HF map %s (n_dir=%d, strength=%.2f) in %.3fs\n",
                     local_hf.string().c_str(), n_dir, dparams.strength, sec);
@@ -866,7 +883,7 @@ bool common_decensor_apply(
 
     if (!is_auto && !is_pull) {
         int32_t n_dir = 0;
-        if (load_and_attach_gguf(ctx, spec, n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir)) {
+        if (load_and_attach_gguf(ctx, spec, n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir, applied_id)) {
             const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
             LOG_INF("decensor: loaded explicit map %s (n_dir=%d, strength=%.2f) in %.3fs\n",
                     spec.c_str(), n_dir, dparams.strength, sec);
@@ -885,7 +902,7 @@ bool common_decensor_apply(
     for (const auto & cache_path : cache_paths) {
         if (std::filesystem::exists(cache_path, ec) && !ec) {
             int32_t n_dir = 0;
-            if (load_and_attach_gguf(ctx, cache_path.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir)) {
+            if (load_and_attach_gguf(ctx, cache_path.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir, applied_id)) {
                 const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
                 LOG_INF("decensor: loaded cached map %s (n_dir=%d, strength=%.2f) in %.3fs\n",
                         cache_path.string().c_str(), n_dir, dparams.strength, sec);
@@ -913,7 +930,7 @@ bool common_decensor_apply(
             for (const auto & cand : candidates) {
                 if (try_pull_remote_map(cand.first, cand.second, dparams)) {
                     int32_t n_dir = 0;
-                    if (load_and_attach_gguf(ctx, cand.second.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir)) {
+                    if (load_and_attach_gguf(ctx, cand.second.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir, applied_id)) {
                         const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
                         LOG_INF("decensor: pulled & applied map from %s (n_dir=%d, strength=%.2f) in %.3fs\n",
                                 cand.first.c_str(), n_dir, dparams.strength, sec);
@@ -1264,6 +1281,9 @@ bool common_decensor_apply(
     if (err != 0) {
         LOG_ERR("decensor: failed to apply extracted projection map\n");
         return false;
+    }
+    if (applied_id) {
+        *applied_id = decensor_map_id(flat_data, n_modes);
     }
 
     const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();

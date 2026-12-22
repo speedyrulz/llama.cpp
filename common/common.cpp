@@ -2010,6 +2010,7 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         params.ctx_shift = false;
     }
 
+    params.decensor_id.clear();
     if (!params.control_vectors.empty()) {
         if (params.control_vector_layer_start <= 0) params.control_vector_layer_start = 1;
         if (params.control_vector_layer_end   <= 0) params.control_vector_layer_end   = llama_model_n_layer(model);
@@ -2048,7 +2049,7 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         dp.layer_end     = params.control_vector_layer_end;
         dp.offline       = params.offline;
         dp.is_embedding  = params.embedding;
-        if (!common_decensor_apply(model, lctx, params.model.path, dp)) {
+        if (!common_decensor_apply(model, lctx, params.model.path, dp, &params.decensor_id)) {
             COM_WRN("%s", "decensor: failed to apply runtime decensoring map; continuing without it\n");
         }
         // the extraction replaces the eval callback

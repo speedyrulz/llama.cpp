@@ -262,6 +262,14 @@ static void test_server_prompt_cache_disk(testing & t) {
     }
 
     {
+        common_params params;
+        params.decensor_spec = "auto";
+        const auto none = server_prompt_cache_disk_compat(params, 1, std::nullopt);
+        params.decensor_id = "0123456789abcdef";
+        t.assert_true("same --decensor, other applied map", server_prompt_cache_disk_compat(params, 1, std::nullopt) != none);
+    }
+
+    {
         server_prompt_cache_disk disk(dir.string(), compat, 0, false);
         t.assert_equal("empty dir", (size_t) 0, disk.get_entries().size());
         t.assert_true("save", disk.save(state));

@@ -595,6 +595,7 @@ struct common_params {
     std::string decensor_spec;                  // "", "auto", "pull[:family]", "hf:repo:file", or "<path.gguf>"
     std::string decensor_dir;                   // optional cache directory override for --decensor
     std::string decensor_repo;                  // optional HF repo (owner/repo) for --decensor pull
+    std::string decensor_id;                    // set by common_init_from_params: hash of the applied directions, empty if none
     float       decensor_strength      = 1.0f;  // linear projection strength for --decensor
     bool    offline                    = false;
 
