@@ -6664,7 +6664,7 @@ void server_routes::init_routes() {
             data.at("input_suffix"),
             data.at("input_extra"),
             params.n_batch,
-            params.n_predict,
+            json_value(data, "n_predict", params.n_predict),
             meta->slot_n_ctx,
             params.spm_infill,
             tokenized_prompts[0].get_tokens() // TODO: this could maybe be multimodal.

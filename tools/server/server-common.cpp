@@ -2136,14 +2136,23 @@ llama_tokens format_prompt_infill(
         extra_tokens.insert(extra_tokens.end(), k_fim_file.begin(), k_fim_file.end());
     }
 
+    // reserve space for BOS, the FIM tokens and the output (n_predict can be -1 or larger than the context)
+    const int n_output  = std::clamp(n_predict, 0, n_ctx);
+    const int n_reserve = 4 + std::min(std::max(n_output, 32), n_ctx/4);
+    const bool is_fit   = tokens_prefix.size() + tokens_suffix.size() + tokens_prompt.size() + n_reserve <= (size_t) n_ctx;
+    const int n_fim     = is_fit ? n_batch : std::min(n_batch, n_ctx - n_reserve);
+
     // for now pick FIM context to fit in a batch (ratio prefix:suffix = 3:1, TODO: configurable?)
-    const int n_prefix_take = std::min<int>(tokens_prefix.size(),                3*(n_batch/4));
-    const int n_suffix_take = std::min<int>(tokens_suffix.size(), std::max<int>(0, (n_batch/4) - (2 + tokens_prompt.size())));
+    const int n_suffix_take = std::min<int>(tokens_suffix.size(), std::max<int>(0, (n_fim/4) - (2 + (int) tokens_prompt.size())));
+    // the prompt can be longer than its share of the batch, do not exceed the context then
+    const int n_prefix_max  = std::min<int>(3*(n_fim/4), n_ctx - n_reserve - n_suffix_take - (int) tokens_prompt.size());
+    const int n_prefix_take = std::min<int>(tokens_prefix.size(), std::max<int>(0, n_prefix_max));
 
     SRV_DBG("n_prefix_take = %d, n_suffix_take = %d, total = %d\n", n_prefix_take, n_suffix_take, (n_prefix_take + n_suffix_take));
 
     // fill the rest of the context with extra chunks
-    const int n_extra_take = std::min<int>(std::max<int>(0, n_ctx - (n_batch) - 2*n_predict), extra_tokens.size());
+    const int n_used       = std::max<int>(n_fim, n_prefix_take + n_suffix_take + tokens_prompt.size());
+    const int n_extra_take = std::min<int>(std::max<int>(0, n_ctx - n_used - n_reserve), extra_tokens.size());
 
     tokens_prefix.erase(tokens_prefix.begin(), tokens_prefix.begin() + tokens_prefix.size() - n_prefix_take);
     tokens_suffix.resize(n_suffix_take);
