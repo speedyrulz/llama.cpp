@@ -1019,9 +1019,8 @@ static std::vector<winogrande_entry> load_winogrande_from_csv(const std::string 
     std::istringstream in(prompt);
     std::string line;
     std::array<int, 4> comma_pos;
-    while (true) {
-        std::getline(in, line);
-        if (in.fail() || in.eof()) break;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
         int ipos = 0;
         bool quote_open = false;
         for (int i = 0; i < int(line.size()); ++i) {
