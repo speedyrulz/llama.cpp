@@ -1037,6 +1037,28 @@ def test_router_download_conflicts():
     assert "is running, unload it first" in res.body["error"]["message"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="uses pgrep to find the download child")
+def test_router_download_child_killed():
+    """A download child that dies without reporting frees its entry: the download can be retried and deleted."""
+    global server
+    server.llama_cache = _own_cache("cache_download_child_killed")
+    server.start()
+
+    res = server.make_request("POST", "/models", data={"model": MODEL_DOWNLOAD_ID})
+    assert res.status_code == 200
+    subprocess.run(["pkill", "-KILL", "-P", str(server.process.pid)], check=True)
+    # refused as long as the first download counts as running
+    deadline = time.time() + 20
+    while True:
+        res = server.make_request("POST", "/models", data={"model": MODEL_DOWNLOAD_ID})
+        if res.status_code == 200 or time.time() > deadline:
+            break
+        time.sleep(0.1)
+    assert res.status_code == 200, res.body
+    res = server.make_request("DELETE", f"/models?model={MODEL_DOWNLOAD_ID}", timeout=30)
+    assert res.status_code == 200
+
+
 def test_router_delete_unknown_name():
     """A name that is neither a model nor a recorded download is not found, and the
     cached tags of its repo keep their files."""

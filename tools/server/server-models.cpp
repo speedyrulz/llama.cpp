@@ -1498,9 +1498,19 @@ void server_models::on_child_exit(const std::string & name, const std::shared_pt
     }
     if (role == SERVER_ROLE_DOWNLOAD) {
         // instance will be cleaned up on next load_models() call
-        std::lock_guard<std::mutex> lk(mutex);
-        stopping_models.erase(name);
-        cv.notify_all();
+        bool unreported;
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            stopping_models.erase(name);
+            auto it = mapping.find(name);
+            unreported = it != mapping.end() && it->second.subproc == proc && it->second.meta.status == SERVER_MODEL_STATUS_DOWNLOADING;
+        }
+        if (unreported) {
+            // killed or crashed before it could tell the result
+            update_download_progress(name, {}, /*done=*/true, /*ok=*/false);
+        } else {
+            cv.notify_all();
+        }
     } else {
         update_status(name, {
             SERVER_MODEL_STATUS_UNLOADED,
