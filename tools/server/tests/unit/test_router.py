@@ -570,6 +570,21 @@ def test_router_memory_margin_evicts_lru():
     assert _get_model_status(MODEL_B) == "unloaded"
 
 
+def test_router_load_on_startup_unlimited():
+    """--models-max 0 means no limit, also for the models to load on startup."""
+    global server
+    server.models_max = 0
+    preset_path = os.path.join(TMP_DIR, "test_load_on_startup.ini")
+    with open(preset_path, "w") as f:
+        f.write("[model-startup]\nhf-repo = ggml-org-dev/tinygemma3-GGUF:Q8_0\nload-on-startup = true\n")
+    server.models_preset = preset_path
+    try:
+        server.start()
+        _wait_for_model_status("model-startup", {"loaded"})
+    finally:
+        os.remove(preset_path)
+
+
 def test_router_no_models_autoload():
     global server
     server.no_models_autoload = True
