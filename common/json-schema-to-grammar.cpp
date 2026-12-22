@@ -626,6 +626,19 @@ private:
                         return NON_LITERAL_SET.find(c) != NON_LITERAL_SET.end();
                     };
                     while (i < length) {
+                        // length of the escape or UTF-8 sequence at i
+                        size_t n_char = 1;
+                        if (sub_pattern[i] == '\\') {
+                            n_char = std::max<size_t>(gbnf_escape_length(sub_pattern, i), 2);
+                        } else if ((sub_pattern[i] & 0xC0) == 0xC0) {
+                            while (i + n_char < length && (sub_pattern[i + n_char] & 0xC0) == 0x80) {
+                                n_char++;
+                            }
+                        }
+                        const char after = i + n_char < length ? sub_pattern[i + n_char] : 0;
+                        if (!literal.empty() && (after == '*' || after == '+' || after == '?' || after == '{')) {
+                            break; // the quantifier applies to this char only, it becomes its own item
+                        }
                         if (sub_pattern[i] == '\\') {
                             if (i == length - 1) {
                                 throw invalid_pattern("trailing backslash");
@@ -647,9 +660,9 @@ private:
                             literal += "\\\"";
                             i++;
                         } else if (!is_non_literal(sub_pattern[i]) &&
-                                (i == length - 1 || literal.empty() || sub_pattern[i + 1] == '.' || !is_non_literal(sub_pattern[i + 1]))) {
-                            literal += sub_pattern[i];
-                            i++;
+                                (after == 0 || literal.empty() || after == '.' || !is_non_literal(after))) {
+                            literal += sub_pattern.substr(i, n_char);
+                            i += n_char;
                         } else {
                             break;
                         }

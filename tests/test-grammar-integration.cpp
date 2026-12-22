@@ -1874,6 +1874,36 @@ static void test_json_schema() {
         }
     );
 
+    test_schema(
+        "regexp with a quantifier after an escape",
+        R"""({"type": "string", "pattern": "^v1\\.?a\\+{2}$"})""",
+        // Passing strings
+        {
+            R"""("v1a++")""",
+            R"""("v1.a++")""",
+        },
+        // Failing strings
+        {
+            R"""("a++")""",
+            R"""("v1a+a+")""",
+        }
+    );
+
+    test_schema(
+        "regexp with a quantifier after a multibyte char",
+        R"""({"type": "string", "pattern": "^a\u00e9+$"})""",
+        // Passing strings
+        {
+            "\"a\u00e9\"",
+            "\"a\u00e9\u00e9\"",
+        },
+        // Failing strings
+        {
+            R"""("a")""",
+            "\"a\u00e9a\u00e9\"",
+        }
+    );
+
     // the deepest schema of json_schema_to_grammar must give a valid grammar
     std::string deep_schema;
     for (int i = 0; i < 127; i++) {
