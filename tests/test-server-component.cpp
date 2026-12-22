@@ -1961,6 +1961,29 @@ static void test_stream_final_diffs(testing & t) {
     t.assert_equal("responses item added", (size_t) 1, count_events(result.to_json_oaicompat_resp_stream(), "response.output_item.added"));
 }
 
+static void test_tool_choice_convert(testing & t) {
+    const json messages = json::parse(R"([{"role": "user", "content": "hi"}])");
+    t.assert_true("anthropic none", server_chat_convert_anthropic_to_oai({
+        {"messages",    messages},
+        {"tool_choice", {{"type", "none"}}},
+    }).at("tool_choice") == "none");
+
+    const std::string function = R"({"type": "function", "function": {"name": "clock"}})";
+    const std::string allowed  = R"({"type": "allowed_tools", "allowed_tools": {"mode": "auto", "tools": [)" + function + "]}}";
+
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {R"({"type": "function", "name": "clock"})", function},
+        {R"({"type": "allowed_tools", "mode": "auto", "tools": [{"type": "function", "name": "clock"}]})", allowed},
+        {function, function},
+        {allowed,  allowed},
+        {R"("required")", R"("required")"},
+    };
+    for (const auto & [input, expected] : cases) {
+        const json body = {{"input", "hi"}, {"tool_choice", json::parse(input)}};
+        t.assert_true("responses " + input, server_chat_convert_responses_to_chatcmpl(body).at("tool_choice") == json::parse(expected));
+    }
+}
+
 int main(int argc, char ** argv) {
     testing t;
 
@@ -1974,6 +1997,7 @@ int main(int argc, char ** argv) {
     }
 
     t.test("server_tokens",                   test_server_tokens);
+    t.test("tool_choice_convert",             test_tool_choice_convert);
     t.test("stream_final_diffs",              test_stream_final_diffs);
     t.test("stream_start_events",             test_stream_start_events);
     t.test("server_slot_sched",               test_server_slot_sched);
