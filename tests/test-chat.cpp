@@ -3354,6 +3354,17 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .expect(message_assist_call_idx)
             .run();
 
+        // Single tool call without the optional id.
+        tst.test(
+               "<|END_THINKING|>"
+               "<|START_ACTION|>[\n"
+               "    {\"tool_name\": \"special_function\", \"parameters\": {\"arg1\": 1}}\n"
+               "]<|END_ACTION|>")
+            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
+            .tools({ special_function_tool })
+            .expect(message_assist_call)
+            .run();
+
         // Tool call with an array argument (todo_list).
         tst.test(
                "<|END_THINKING|>"
