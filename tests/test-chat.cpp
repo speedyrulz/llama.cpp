@@ -7881,6 +7881,20 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .expect_grammar()
             .run();
 
+        // a brace in plain text does not open a call
+        for (const char * text : { "int main() { return 0; }", "Use {1, 2} or {\"a\": {}} in Python.", "{\"type\": \"object\"}" }) {
+            tst.test(text).tools({ special_function_tool }).expect_content(text).run();
+        }
+        for (const std::string text : { "Use {1}: ", "Schema {\"type\": \"object\"} fits: ", "Not {\"type\":\"function\"} but " }) {
+            for (const std::string type : { "", "\"type\": \"function\", " }) {
+                tst.test(text + "{" + type + "\"name\": \"special_function\", \"parameters\": {\"arg1\": 1}}")
+                    .tools({ special_function_tool })
+                    .expect_content(text)
+                    .expect_tool_calls({ { "special_function", R"({"arg1": 1})", {} } })
+                    .run();
+            }
+        }
+
         // Continuation tests
         tst.test("world!\nWhat's up?")
             .messages({ message_user, message_assist_prefill_content })

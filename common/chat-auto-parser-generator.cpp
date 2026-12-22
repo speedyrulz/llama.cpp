@@ -254,7 +254,20 @@ common_peg_parser analyze_tools::build_tool_parser_json_native(parser_build_cont
         tool_start = format.per_call_start;
     }
 
-    return ctx.reasoning_parser + p.optional(p.content(p.until(tool_start))) + tools_parser + p.end();
+    auto parser = p.optional(p.content(p.until(tool_start))) + tools_parser + p.end();
+    if (format.section_start.empty() && format.per_call_start.empty() && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO) {
+        // Without a marker the calls start with a bare '{', which plain text may contain as well.
+        // Skip the ones that do not open a call, and take everything as content if no call follows.
+        auto type_field = p.eps();
+        if (format.openai_wrapper_trigger) {
+            type_field = p.optional(p.literal("\"type\"") + p.space() + p.literal(":") + p.space() +
+                                    p.literal("\"function\"") + p.space() + p.literal(",") + p.space());
+        }
+        auto call_open = p.literal("{") + p.space() + type_field + p.literal("\"" + name_field + "\"") + p.space() + p.literal(":");
+        auto braces = p.one_or_more(p.until(tool_start) + p.negate(call_open) + p.literal(tool_start)) + p.until(tool_start);
+        parser = p.choice({ parser, p.content(braces) + tools_parser + p.end(), p.content(p.rest()) + p.end() });
+    }
+    return ctx.reasoning_parser + parser;
 }
 
 common_peg_parser analyze_tools::build_func_parser(common_chat_peg_builder & p, const std::string & name,
