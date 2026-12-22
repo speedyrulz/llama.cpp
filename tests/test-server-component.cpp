@@ -1926,6 +1926,41 @@ static void test_stream_start_events(testing & t) {
     }
 }
 
+static void test_stream_final_diffs(testing & t) {
+    common_chat_msg_diff text;
+    text.content_delta = "<";
+    common_chat_msg_diff args;
+    args.tool_call_index = 0;
+    args.tool_call_delta.arguments = "}";
+
+    // text and tool call were started by the chunks before, the parser released the rest at the end
+    server_task_result_cmpl_final result{};
+    result.oaicompat_msg.role       = "assistant";
+    result.oaicompat_msg.content    = "a <";
+    result.oaicompat_msg.tool_calls = {{"clock", "{}", "clock_id"}};
+    result.oaicompat_msg_diffs      = {text, args};
+    result.text_block_started       = true;
+    result.oai_resp_created         = true;
+    result.oai_resp_fc_id           = "clock_id";
+
+    const json anthropic = result.to_json_anthropic_stream();
+    t.assert_equal("no block is started again", (size_t) 0, count_events(anthropic, "content_block_start"));
+    t.assert_equal("anthropic deltas",          (size_t) 2, count_events(anthropic, "content_block_delta"));
+
+    const json resp = result.to_json_oaicompat_resp_stream();
+    t.assert_equal("no item is added again", (size_t) 0, count_events(resp, "response.output_item.added"));
+    t.assert_equal("text delta",             (size_t) 1, count_events(resp, "response.output_text.delta"));
+    t.assert_equal("arguments delta",        (size_t) 1, count_events(resp, "response.function_call_arguments.delta"));
+    t.assert_true ("deltas come first",      resp.at(0).at("event") == "response.output_text.delta");
+    t.assert_true ("arguments item id",      resp.at(1).at("data").at("item_id") == "fc_clock_id");
+
+    // the final result is the first one with text
+    result.text_block_started = false;
+    t.assert_equal("anthropic block start", (size_t) 1, count_events(result.to_json_anthropic_stream(), "content_block_start"));
+    result.text_block_started = false;
+    t.assert_equal("responses item added", (size_t) 1, count_events(result.to_json_oaicompat_resp_stream(), "response.output_item.added"));
+}
+
 int main(int argc, char ** argv) {
     testing t;
 
@@ -1939,6 +1974,7 @@ int main(int argc, char ** argv) {
     }
 
     t.test("server_tokens",                   test_server_tokens);
+    t.test("stream_final_diffs",              test_stream_final_diffs);
     t.test("stream_start_events",             test_stream_start_events);
     t.test("server_slot_sched",               test_server_slot_sched);
     t.test("server_prompt_cache_disk",        test_server_prompt_cache_disk);

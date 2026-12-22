@@ -352,6 +352,11 @@ server_task_result_cmpl_partial server_task_result_cmpl_final::to_last_partial()
     res.oai_resp_id           = oai_resp_id;
     res.oai_resp_reasoning_id = oai_resp_reasoning_id;
     res.oai_resp_message_id   = oai_resp_message_id;
+    res.oai_resp_fc_id        = oai_resp_fc_id;
+
+    res.thinking_block_started  = thinking_block_started;
+    res.text_block_started      = text_block_started;
+    res.anthropic_has_reasoning = !oaicompat_msg.reasoning_content.empty();
     return res;
 }
 
@@ -666,6 +671,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
     size_t output_index = 0;
 
     auto last = to_last_partial();
+    last.oaicompat_msg_diffs = oaicompat_msg_diffs;
     for (const auto & event : last.to_json_oaicompat_resp()) {
         server_sent_events.push_back(event);
     }
@@ -911,10 +917,6 @@ json server_task_result_cmpl_final::to_json_anthropic_stream() {
     size_t thinking_block_index = 0;
     size_t text_block_index     = has_thinking ? 1 : 0;
 
-    bool thinking_block_started = false;
-    bool text_block_started     = false;
-    std::unordered_set<size_t> tool_calls_started;
-
     for (const auto & diff : oaicompat_msg_diffs) {
         // handle thinking/reasoning content
         if (!diff.reasoning_content_delta.empty()) {
@@ -980,7 +982,7 @@ json server_task_result_cmpl_final::to_json_anthropic_stream() {
         if (diff.tool_call_index != std::string::npos) {
             size_t content_block_index = (has_thinking ? 1 : 0) + (has_text ? 1 : 0) + diff.tool_call_index;
 
-            if (tool_calls_started.find(diff.tool_call_index) == tool_calls_started.end()) {
+            if (!diff.tool_call_delta.name.empty()) {
                 const auto & full_tool_call = oaicompat_msg.tool_calls[diff.tool_call_index];
 
                 events.push_back({
@@ -995,7 +997,6 @@ json server_task_result_cmpl_final::to_json_anthropic_stream() {
                         }}
                     }}
                 });
-                tool_calls_started.insert(diff.tool_call_index);
             }
 
             if (!diff.tool_call_delta.arguments.empty()) {

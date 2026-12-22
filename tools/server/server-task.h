@@ -460,11 +460,16 @@ struct server_task_result_cmpl_final : server_task_result {
     bool is_updated = false;
     bool is_first = false; // no chunk was sent before, the start events are still missing
 
+    // streaming state before this result, copied from task_result_state
+    bool thinking_block_started = false;
+    bool text_block_started     = false;
+
     // for OpenAI Responses API
     bool oai_resp_created = false;
     std::string oai_resp_id;
     std::string oai_resp_reasoning_id;
     std::string oai_resp_message_id;
+    std::string oai_resp_fc_id;
 
     virtual bool is_stop() override {
         return true; // in stream mode, final responses are considered stop
@@ -477,10 +482,13 @@ struct server_task_result_cmpl_final : server_task_result {
         oaicompat_msg = state.update_chat_msg(content, false, oaicompat_msg_diffs);
 
         is_first = !state.first_chunk_sent;
+        thinking_block_started = state.thinking_block_started;
+        text_block_started = state.text_block_started;
         oai_resp_created = state.oai_resp_created;
         oai_resp_id = state.oai_resp_id;
         oai_resp_reasoning_id = state.oai_resp_reasoning_id;
         oai_resp_message_id = state.oai_resp_message_id;
+        oai_resp_fc_id = state.oai_resp_fc_id;
     }
 
     // for the events that have to be sent before the final ones
