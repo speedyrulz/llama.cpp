@@ -174,6 +174,18 @@ static void test_whitespace_control(testing & t) {
         "    hello\n"
     );
 
+    test_template(t, "lstrip_blocks keeps a single leading char",
+        "a {% if true %}b{% endif %}",
+        json::object(),
+        "a b"
+    );
+
+    test_template(t, "lstrip_blocks keeps a leading newline",
+        "\n  {% if true %}b{% endif %}",
+        json::object(),
+        "\nb"
+    );
+
     test_template(t, "for loop with trim_blocks",
         "{% for i in items %}\n"
         "{{ i }}\n"
