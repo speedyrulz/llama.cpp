@@ -171,7 +171,7 @@ export function expandTemplate(template: string, values: Record<string, string>)
 								(name: string, i: number) =>
 									`${encodeURIComponent(name)}=${encodeURIComponent(expandedParts[i])}`
 							)
-							.join(URI_TEMPLATE_SYMBOLS.COMMA)
+							.join(URI_TEMPLATE_SYMBOLS.FORM_CONTINUATION)
 					);
 				default:
 					// Simple string expansion (default operator)

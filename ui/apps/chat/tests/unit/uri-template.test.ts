@@ -138,6 +138,12 @@ describe('expandTemplate', () => {
 
 		expect(result).toBe('http://example.com/static');
 	});
+
+	it('joins form continuation parameters with an ampersand', () => {
+		expect(expandTemplate('x://search?fixed=1{&c,d}', { c: '3', d: '4' })).toBe(
+			'x://search?fixed=1&c=3&d=4'
+		);
+	});
 });
 
 describe('isTemplateComplete', () => {
