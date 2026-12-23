@@ -4800,6 +4800,15 @@ void llm_graph_context::build_layer_inp_dev() const {
     res->add_input(std::move(inp));
 }
 
+ggml_tensor * llm_graph_context::build_h_nextn(ggml_tensor * cur, ggml_tensor * inp_out_ids) const {
+    ggml_tensor * out = ggml_get_rows(ctx0, cur, inp_out_ids);
+
+    res->t_h_nextn = cparams.embeddings_nextn_masked ? out : cur;
+    cb(res->t_h_nextn, "h_nextn", -1);
+
+    return out;
+}
+
 void llm_graph_context::build_h_nextn_dev() const {
     ggml_tensor * src = res->t_h_nextn;
     if (h_nextn_dev == nullptr || src == nullptr) {

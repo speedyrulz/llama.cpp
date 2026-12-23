@@ -1075,7 +1075,7 @@ static llama_model_ptr get_model(
         struct gguf_context * gguf_ctx, FILE * file, const size_t seed, const float stdev,
         const std::vector<ggml_backend_dev_t> & devs,
         const llama_split_mode split_mode = LLAMA_SPLIT_MODE_LAYER,
-        const llama_model_tensor_buft_override * tensor_buft_overrides = nullptr, bool pos_invariant = false) {
+        const llama_model_tensor_buft_override * tensor_buft_overrides = nullptr, bool pos_invariant = false, bool load_mtp = false) {
     GGML_ASSERT((gguf_ctx == nullptr) != (file == nullptr));
     llama_model_params model_params = llama_model_default_params();
     model_params.progress_callback = silent_model_load_progress;
@@ -1084,6 +1084,7 @@ static llama_model_ptr get_model(
     model_params.devices = devs_copy.data();
     model_params.split_mode = split_mode;
     model_params.tensor_buft_overrides = tensor_buft_overrides;
+    model_params.load_mtp = load_mtp;
 
     tensor_data_params tensor_params = { seed, stdev, pos_invariant };
     llama_model_ptr model(gguf_ctx != nullptr ?
@@ -1347,6 +1348,79 @@ static bool check_seq_subset(llama_model * model, const std::vector<llama_token>
     }
 
     return nmse(logits[0], logits[1]) <= 1e-4;
+}
+
+// number of MTP layers for check_nextn, 0 if the arch is not checked
+// TODO: mimo2 needs a fused attn_qkv, deepseek4 only enables MTP when the tensors are in a file,
+//       bailingmoe3 needs per-layer arrays that match the changed block count
+static uint32_t nextn_n_layer(const llm_arch arch) {
+    switch (arch) {
+        case LLM_ARCH_HY_V3:
+            return 2;
+        case LLM_ARCH_COHERE2MOE:
+        case LLM_ARCH_DEEPSEEK2:
+        case LLM_ARCH_DEEPSEEK32:
+        case LLM_ARCH_GLM4_MOE:
+        case LLM_ARCH_GLM_DSA:
+        case LLM_ARCH_MELLUM:
+        case LLM_ARCH_QWEN35:
+        case LLM_ARCH_QWEN35MOE:
+        case LLM_ARCH_XING4_0:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+// chained MTP heads: the draft prefix is decoded with an output on the last token only
+// the h_nextn of that token (masked) or of all tokens (unmasked) must match a decode where every token is an output
+static bool check_nextn(const llm_arch arch, const bool masked, const size_t seed, const float stdev, const std::vector<ggml_backend_dev_t> & devs) {
+    const uint32_t n_tokens = 3;
+
+    gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, true);
+    const std::string prefix = llama_arch_name(arch);
+    gguf_set_val_u32(gguf_ctx.get(), (prefix + ".block_count").c_str(), 4);
+    gguf_set_val_u32(gguf_ctx.get(), (prefix + ".nextn_predict_layers").c_str(), nextn_n_layer(arch));
+    llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, devs, LLAMA_SPLIT_MODE_LAYER, nullptr, false, true);
+
+    llama_context_params ctx_params = llama_context_default_params();
+    ctx_params.n_ctx           = 0;
+    ctx_params.n_threads       = 4;
+    ctx_params.n_threads_batch = 4;
+    ctx_params.n_ubatch        = 64;
+    ctx_params.ctx_type        = LLAMA_CONTEXT_TYPE_MTP;
+
+    llama_context_ptr lctx(llama_init_from_model(model.get(), ctx_params));
+    if (!lctx) {
+        throw std::runtime_error("failed to create llama context");
+    }
+    llama_set_embeddings_nextn(lctx.get(), true, masked);
+
+    const size_t n_embd = llama_model_n_embd_nextn(model.get());
+    std::vector<float> state(n_tokens*n_embd);
+    for (size_t i = 0; i < state.size(); i++) {
+        state[i] = sinf(1.7f*i);
+    }
+
+    std::vector<float> h[2];
+    for (const bool all : { false, true }) {
+        llama_memory_clear(llama_get_memory(lctx.get()), true);
+        common_batch batch(lctx.get());
+        for (uint32_t i = 0; i < n_tokens; i++) {
+            const int32_t idx = batch.add(i + 1, i, 0, all || i == n_tokens - 1);
+            batch.set_embd_state(idx, { state.data() + i*n_embd, 1, n_embd });
+        }
+        if (llama_process(lctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+            throw std::runtime_error("failed to decode batch");
+        }
+        for (uint32_t i = masked ? n_tokens - 1 : 0; i < n_tokens; i++) {
+            const float * h_ith = llama_get_embeddings_nextn_ith(lctx.get(), i);
+            GGML_ASSERT(h_ith != nullptr);
+            h[all].insert(h[all].end(), h_ith, h_ith + n_embd);
+        }
+    }
+
+    return nmse(h[1], h[0]) <= 1e-4;
 }
 
 static bool moe_mandatory(const llm_arch arch) {
@@ -1833,6 +1907,15 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                         if (arch == LLM_ARCH_PLAMO2 && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR && !check_seq_subset(model_and_ctx_dev.first.get(), tokens)) {
                             if (test_ok) {
                                 status_nmse = "\033[1;31mFAIL\033[0m (seq subset)";
+                            }
+                            test_ok = false;
+                        }
+
+                        // the MTP graph must export the h_nextn rows of the outputs, or of all tokens if not masked
+                        if (nextn_n_layer(arch) > 0 && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR &&
+                                (!check_nextn(arch, true, seed, stdev, dc.devs) || !check_nextn(arch, false, seed, stdev, dc.devs))) {
+                            if (test_ok) {
+                                status_nmse = "\033[1;31mFAIL\033[0m (nextn)";
                             }
                             test_ok = false;
                         }
