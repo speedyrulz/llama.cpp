@@ -70,7 +70,7 @@ int main(int argc, char ** argv) {
     common_init_result_ptr llama_init = common_init_from_params(params);
     struct llama_model   * model = llama_init->model();
     struct llama_context * lctx  = llama_init->context();
-    if (model == nullptr) {
+    if (model == nullptr || lctx == nullptr) {
         LOG_ERR("%s: unable to load model\n", __func__);
         return 1;
     }

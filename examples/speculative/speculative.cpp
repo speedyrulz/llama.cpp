@@ -90,12 +90,22 @@ int main(int argc, char ** argv) {
     model_tgt = llama_init_tgt->model();
     ctx_tgt   = llama_init_tgt->context();
 
+    if (model_tgt == nullptr || ctx_tgt == nullptr) {
+        LOG_ERR("%s: unable to load model\n", __func__);
+        return 1;
+    }
+
     // load the draft model
     params.devices = params.speculative.draft.devices;
     params.model = params.speculative.draft.mparams;
     params.n_gpu_layers = params.speculative.draft.n_gpu_layers;
     params.n_outputs_max = params.n_parallel;
     params.n_outputs_max_per_seq = 1;
+    if (!params.control_vectors.empty()) {
+        // made for the target model; they also turn off --decensor, so keep it off for the draft
+        params.control_vectors.clear();
+        params.decensor_spec.clear();
+    }
     if (params.speculative.draft.cpuparams.n_threads > 0) {
         params.cpuparams.n_threads = params.speculative.draft.cpuparams.n_threads;
     }

@@ -1959,6 +1959,10 @@ llama_context * common_init_result::context() {
     return pimpl->context.get();
 }
 
+void common_init_result::free_context() {
+    pimpl->context.reset();
+}
+
 common_sampler * common_init_result::sampler(llama_seq_id seq_id) {
     if (seq_id < 0 || seq_id >= (int) pimpl->samplers.size()) {
         return nullptr;
@@ -2016,6 +2020,8 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
 
         const auto cvec = common_control_vector_load(params.control_vectors, llama_model_n_layer(model), params.control_vector_mode);
         if (cvec.n_embd == -1) {
+            COM_ERR("%s", "failed to load control vector\n");
+            res->free_context();
             return res;
         }
 
@@ -2030,6 +2036,8 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
                 params.control_vector_mode,
                 cvec.scale);
         if (err) {
+            COM_ERR("%s", "failed to apply control vector\n");
+            res->free_context();
             return res;
         }
         if (!params.decensor_spec.empty()) {
