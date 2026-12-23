@@ -861,6 +861,25 @@ static std::pair<int, int> test_regression(
     return std::make_pair(npass, ntest);
 }
 
+// builds and evaluates a new graph, returns the gradient accumulator of the weights (nullptr if there is none)
+static struct ggml_tensor * helper_eval_dynamic_graph(const struct helper_ctx_data & cd, ggml_opt_context_t opt_ctx, const bool backward) {
+    struct ggml_init_params params = {
+        /*.mem_size   =*/ GGML_DEFAULT_GRAPH_SIZE*ggml_tensor_overhead() + 3*ggml_graph_overhead_custom(GGML_DEFAULT_GRAPH_SIZE, /*grads =*/ true),
+        /*.mem_buffer =*/ nullptr,
+        /*.no_alloc   =*/ true,
+    };
+    struct ggml_context * ctx = ggml_init(params);
+    struct ggml_tensor  * out = ggml_add(ctx, cd.inputs, cd.weights);
+    struct ggml_cgraph  * gf  = ggml_new_graph_custom(ctx, GGML_DEFAULT_GRAPH_SIZE, /*grads =*/ true);
+    ggml_build_forward_expand(gf, out);
+    ggml_opt_prepare_alloc(opt_ctx, ctx, gf, cd.inputs, out);
+    ggml_opt_alloc(opt_ctx, backward);
+    struct ggml_tensor * grad_acc = backward ? ggml_opt_grad_acc(opt_ctx, cd.weights) : nullptr;
+    ggml_opt_eval(opt_ctx, /*result =*/ nullptr);
+    ggml_free(ctx);
+    return grad_acc;
+}
+
 // each optimizer step must only use the gradients of its own period
 static std::pair<int, int> test_dynamic_graphs(
         enum ggml_opt_optimizer_type optim,
@@ -878,22 +897,6 @@ static std::pair<int, int> test_dynamic_graphs(
     opt_params.build_type  = build_type;
     ggml_opt_context_t opt_ctx = ggml_opt_init(opt_params);
 
-    auto eval = [&](const bool backward) {
-        struct ggml_init_params params = {
-            /*.mem_size   =*/ GGML_DEFAULT_GRAPH_SIZE*ggml_tensor_overhead() + 3*ggml_graph_overhead_custom(GGML_DEFAULT_GRAPH_SIZE, /*grads =*/ true),
-            /*.mem_buffer =*/ nullptr,
-            /*.no_alloc   =*/ true,
-        };
-        struct ggml_context * ctx = ggml_init(params);
-        struct ggml_tensor  * out = ggml_add(ctx, cd.inputs, cd.weights);
-        struct ggml_cgraph  * gf  = ggml_new_graph_custom(ctx, GGML_DEFAULT_GRAPH_SIZE, /*grads =*/ true);
-        ggml_build_forward_expand(gf, out);
-        ggml_opt_prepare_alloc(opt_ctx, ctx, gf, cd.inputs, out);
-        ggml_opt_alloc(opt_ctx, backward);
-        ggml_opt_eval(opt_ctx, /*result =*/ nullptr);
-        ggml_free(ctx);
-    };
-
     const float input = 0.0f;
     ggml_backend_tensor_set(cd.inputs, &input, 0, sizeof(float));
 
@@ -903,9 +906,9 @@ static std::pair<int, int> test_dynamic_graphs(
     bool subtest_ok = true;
     for (int step = 0; step < 4; ++step) {
         for (int32_t i = 0; i < opt_period; ++i) {
-            eval(/*backward =*/ true);
+            helper_eval_dynamic_graph(cd, opt_ctx, /*backward =*/ true);
         }
-        eval(/*backward =*/ false); // must not count towards the period
+        helper_eval_dynamic_graph(cd, opt_ctx, /*backward =*/ false); // must not count towards the period
 
         float w;
         ggml_backend_tensor_get(cd.weights, &w, 0, sizeof(float));
@@ -918,6 +921,86 @@ static std::pair<int, int> test_dynamic_graphs(
     print_ok(__func__, subtest_ok, npass, ntest, args.c_str());
 
     ggml_opt_free(opt_ctx);
+    helper_free_ctx_data(cd);
+
+    return std::make_pair(npass, ntest);
+}
+
+static ggml_opt_optimizer_params helper_get_momenta_opt_pars(void * userdata) {
+    ggml_opt_optimizer_params result = helper_get_test_opt_pars(userdata);
+    result.adamw.beta1 = 0.9f;
+    result.adamw.beta2 = 0.99f;
+    return result;
+}
+
+// after a reset in the middle of a period the optimizer must behave like a new one
+static std::pair<int, int> test_reset(
+        enum ggml_opt_optimizer_type optim,
+        ggml_backend_sched_t backend_sched, ggml_backend_t backend, const bool static_graphs, const enum ggml_opt_build_type build_type) {
+    int ntest = 0;
+    int npass = 0;
+
+    struct helper_ctx_data cd = helper_get_ctx_data(optim, backend_sched, backend, /*init_opt_ctx =*/ false, /*optimizer_defaults =*/ false);
+
+    struct ggml_opt_params opt_params = cd.opt_params;
+    if (!static_graphs) {
+        opt_params.ctx_compute = nullptr;
+        opt_params.inputs      = nullptr;
+        opt_params.outputs     = nullptr;
+    }
+    opt_params.opt_period   = 3;
+    opt_params.build_type   = build_type;
+    opt_params.get_opt_pars = helper_get_momenta_opt_pars;
+    cd.opt_ctx = ggml_opt_init(opt_params);
+
+    ggml_opt_reset(cd.opt_ctx, /*optimizer =*/ true); // nothing is allocated yet with dynamic graphs
+
+    const float input = 0.0f;
+
+    // evaluate n times, returns the change of the weights
+    struct ggml_tensor * grad_acc = nullptr;
+    auto eval = [&](const int n) {
+        float w0;
+        float w1;
+        ggml_backend_tensor_get(cd.weights, &w0, 0, sizeof(float));
+        for (int i = 0; i < n; ++i) {
+            if (static_graphs) {
+                ggml_opt_alloc(cd.opt_ctx, /*backward =*/ true);
+                ggml_backend_tensor_set(cd.inputs, &input, 0, sizeof(float));
+                grad_acc = ggml_opt_grad_acc(cd.opt_ctx, cd.weights);
+                ggml_opt_eval(cd.opt_ctx, /*result =*/ nullptr);
+            } else {
+                ggml_backend_tensor_set(cd.inputs, &input, 0, sizeof(float));
+                grad_acc = helper_eval_dynamic_graph(cd, cd.opt_ctx, /*backward =*/ true);
+            }
+        }
+        ggml_backend_tensor_get(cd.weights, &w1, 0, sizeof(float));
+        return w0 - w1;
+    };
+    // the gradient of each evaluation is 1
+    auto grad_acc_is = [&](const float expected) {
+        float grad;
+        ggml_backend_tensor_get(grad_acc, &grad, 0, sizeof(float));
+        return grad == expected;
+    };
+
+    const bool has_opt = build_type == GGML_OPT_BUILD_TYPE_OPT;
+
+    const float step = has_opt ? (optim == GGML_OPT_OPTIMIZER_TYPE_SGD ? 3.0f : 1.0f) : 0.0f;
+
+    bool subtest_ok = almost_equal(eval(3), step, 1e-5);
+    subtest_ok = subtest_ok && eval(1) == 0.0f && grad_acc_is(has_opt ? 1.0f : 4.0f);
+
+    ggml_opt_reset(cd.opt_ctx, /*optimizer =*/ true);
+    subtest_ok = subtest_ok && grad_acc_is(0.0f);
+
+    subtest_ok = subtest_ok && eval(2) == 0.0f && grad_acc_is(2.0f);
+    subtest_ok = subtest_ok && almost_equal(eval(1), step, 1e-5) && grad_acc_is(3.0f);
+
+    const std::string args = std::string("optim=") + ggml_opt_optimizer_name(optim) +
+        ", static_graphs=" + (static_graphs ? "yes" : "no") + ", grad_only=" + (has_opt ? "no" : "yes");
+    print_ok(__func__, subtest_ok, npass, ntest, args.c_str());
+
     helper_free_ctx_data(cd);
 
     return std::make_pair(npass, ntest);
@@ -977,6 +1060,13 @@ static std::pair<int, int> test_backend(
                 npass += partial.first;
                 ntest += partial.second;
             }
+        }
+    }
+    for (bool static_graphs : { false, true }) {
+        for (enum ggml_opt_build_type build_type : { GGML_OPT_BUILD_TYPE_OPT, GGML_OPT_BUILD_TYPE_GRAD }) {
+            std::pair<int, int> partial = test_reset(optim, backend_sched, backend, static_graphs, build_type);
+            npass += partial.first;
+            ntest += partial.second;
         }
     }
     {

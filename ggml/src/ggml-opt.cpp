@@ -58,6 +58,7 @@ struct ggml_opt_context {
     std::vector<struct ggml_tensor *> grad_accs;
     std::vector<struct ggml_tensor *> grad_m;
     std::vector<struct ggml_tensor *> grad_v;
+    struct ggml_tensor *              loss_grad_acc = nullptr; // entry of grad_accs, always 1
 
     int64_t iter               = 1;
     int32_t opt_period         = 1;
@@ -464,6 +465,9 @@ static void ggml_opt_build(ggml_opt_context_t opt_ctx) {
             ggml_tensor * node = opt_ctx->gf->nodes[i];
             if ((accumulate && (node->flags & GGML_TENSOR_FLAG_PARAM)) || (node->flags & GGML_TENSOR_FLAG_LOSS)) {
                 opt_ctx->grad_accs[i] = ggml_new_tensor(opt_ctx->ctx_static, GGML_TYPE_F32, GGML_MAX_DIMS, node->ne);
+                if (node->flags & GGML_TENSOR_FLAG_LOSS) {
+                    opt_ctx->loss_grad_acc = opt_ctx->grad_accs[i];
+                }
             } else {
                 opt_ctx->grad_accs[i] = nullptr;
             }
@@ -595,9 +599,21 @@ void ggml_opt_free(ggml_opt_context_t opt_ctx) {
 }
 
 void ggml_opt_reset(ggml_opt_context_t opt_ctx, bool optimizer) {
-    // there is no optimizer graph with GGML_OPT_BUILD_TYPE_GRAD
-    ggml_graph_reset(optimizer && opt_ctx->gb_opt ? opt_ctx->gb_opt : opt_ctx->gb_grad);
+    // do not use the graphs, dynamic ones only exist until the end of an evaluation
+    for (struct ggml_tensor * grad_acc : opt_ctx->grad_accs) {
+        if (grad_acc && grad_acc != opt_ctx->loss_grad_acc) {
+            ggml_set_zero(grad_acc);
+        }
+    }
+    opt_ctx->opt_i = 0;
     if (optimizer) {
+        for (const auto * momenta : { &opt_ctx->grad_m, &opt_ctx->grad_v }) {
+            for (struct ggml_tensor * m : *momenta) {
+                if (m) {
+                    ggml_set_zero(m);
+                }
+            }
+        }
         opt_ctx->iter = 1;
     }
 }
@@ -828,7 +844,8 @@ void ggml_opt_eval(ggml_opt_context_t opt_ctx, ggml_opt_result_t result) {
     ggml_backend_sched_graph_compute(opt_ctx->backend_sched, opt_ctx->allocated_graph_copy);
     opt_ctx->iter += opt_ctx->allocated_graph == opt_ctx->gb_opt;
     if (opt_ctx->build_type != GGML_OPT_BUILD_TYPE_FORWARD) {
-        opt_ctx->opt_i = (opt_ctx->opt_i + 1) % opt_ctx->opt_period;
+        // an optimizer step always ends the period, even if there was a reset after ggml_opt_alloc
+        opt_ctx->opt_i = opt_ctx->build_type == GGML_OPT_BUILD_TYPE_OPT ? 0 : (opt_ctx->opt_i + 1) % opt_ctx->opt_period;
     }
 
     if (!opt_ctx->static_graphs) {
