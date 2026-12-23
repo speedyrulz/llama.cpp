@@ -1268,8 +1268,10 @@ struct test_bin_bcast : public test_case {
             ggml_set_name(b[i], (std::string("b") + std::to_string(i)).c_str());
         }
 
-        // The backward pass supports broadcasting only for GGML_ADD:
-        const bool grad_supported = op == ggml_add && type_dst == GGML_TYPE_COUNT && ggml_are_same_shape(a, b[0]) && nf == 1 && !perm1;
+        const bool grad_supported = type_dst == GGML_TYPE_COUNT && nf == 1 && !perm1 && (
+            (op == ggml_add && ggml_are_same_shape(a, b[0])) ||
+            ((op == ggml_sub || op == ggml_div) && type == GGML_TYPE_F32 && type_b == GGML_TYPE_COUNT && !weights && !src_overlap &&
+             ggml_nelements(a) <= 128)); // finite differences are slow
         if (grad_supported) {
             ggml_set_param(a);
             ggml_set_param(b[0]);
@@ -4469,6 +4471,11 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
         test_cases.emplace_back(new test_bin_bcast(op, GGML_TYPE_F32, {1, 2, 2, 2}, {17, 1, 1, 1}, 1, false, false, GGML_TYPE_COUNT, true));
     }
     test_cases.emplace_back(new test_bin_bcast(ggml_add, GGML_TYPE_F32, {2, 2, 2, 2}, {17, 1, 1, 1}, 1, false, false, GGML_TYPE_COUNT, true));
+
+    // small enough for the gradients
+    for (auto op : {ggml_sub, ggml_div}) {
+        test_cases.emplace_back(new test_bin_bcast(op, GGML_TYPE_F32, {5, 3, 2, 1}, {2, 2, 1, 1}));
+    }
 
     // single inplace tests, especially important for WebGPU backend since kernels for inplace vs. not are different
     test_cases.emplace_back(new test_bin_bcast(ggml_add_inplace, GGML_TYPE_F32, {16, 5, 4, 3}, {1, 1, 1, 1}, 16));
