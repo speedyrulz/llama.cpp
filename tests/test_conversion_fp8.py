@@ -1066,7 +1066,7 @@ class TestQwen4ExpPleScale(unittest.TestCase):
 class TestLoraConversion(unittest.TestCase):
     NAME = "model.layers.0.mlp.down_proj"
 
-    def convert(self, base_config=None, base_tensors=None, **adapter_config):
+    def convert(self, base_config=None, base_tensors=None, args=(), **adapter_config):
         generator = torch.Generator().manual_seed(0)
         self.lora_a = torch.randn(4, 8, generator=generator)
         self.lora_b = torch.randn(4, 4, generator=generator)
@@ -1089,7 +1089,7 @@ class TestLoraConversion(unittest.TestCase):
             (lora / "adapter_config.json").write_text(json.dumps({"r": 4, "lora_alpha": 8, **adapter_config}))
             save_file({f"base_model.model.{self.NAME}.lora_A.weight": self.lora_a, f"base_model.model.{self.NAME}.lora_B.weight": self.lora_b}, str(lora / "adapter_model.safetensors"))
             script = Path(__file__).parent.parent / "convert_lora_to_gguf.py"
-            process = subprocess.run([sys.executable, str(script), "--base", str(base), "--outfile", str(lora / "out.gguf"), str(lora)], capture_output=True, text=True)
+            process = subprocess.run([sys.executable, str(script), "--base", str(base), "--outfile", str(lora / "out.gguf"), *args, str(lora)], capture_output=True, text=True)
             self.assertEqual(process.returncode, 0, process.stderr)
             reader = gguf.GGUFReader(lora / "out.gguf")
             alpha = reader.fields["adapter.lora.alpha"].contents()
@@ -1135,6 +1135,23 @@ class TestLoraConversion(unittest.TestCase):
             for base_tensors in (None, {n: torch.ones(4) for n in tensors}):
                 with self.subTest(name, weights=base_tensors is not None):
                     self.convert({"architectures": [name], "moe_intermediate_size": 8, **config}, base_tensors)
+
+    def test_scaling(self):
+        # the expected factors are the ones of PEFT
+        for config, scaling in (
+            ({}, 8 / 4),
+            ({"use_rslora": True}, 8 / 4 ** 0.5),
+            ({"alpha_pattern": {"o_proj": 2, "down_proj": 32}}, 32 / 4),
+            ({"alpha_pattern": {"up_proj": 32, r"layers\.[1-9]\.mlp\.down_proj": 32}}, 8 / 4),
+            ({"alpha_pattern": {r"layers\.0\.mlp\..*": 32}, "use_rslora": True}, 32 / 4 ** 0.5),
+        ):
+            with self.subTest(**config):
+                delta = self.convert(**config)
+                np.testing.assert_allclose(delta, (self.lora_b @ self.lora_a).numpy() * scaling, rtol=1e-3, atol=1e-5)
+
+    def test_outtype_auto(self):
+        delta = self.convert(args=("--outtype", "auto"), use_rslora=True)
+        np.testing.assert_allclose(delta, (self.lora_b @ self.lora_a).numpy() * 8 / 4 ** 0.5, rtol=1e-2, atol=1e-2)
 
 
 if __name__ == "__main__":

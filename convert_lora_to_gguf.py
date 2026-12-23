@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import logging
 import argparse
 import os
+import re
 import sys
 import json
 from math import prod
@@ -414,10 +415,12 @@ if __name__ == '__main__':
 
             def __init__(self, *args, dir_lora_model: Path, lora_alpha: float, **kwargs):
 
+                # get_tensors uses it, and __init__ calls get_tensors to guess the output type
+                self.lora_alpha = float(lora_alpha)
+
                 super().__init__(*args, **kwargs)
 
                 self.dir_model_card = dir_lora_model
-                self.lora_alpha = float(lora_alpha)
 
             def prepare_tensors(self):
                 # the weights of the base model are not converted
@@ -491,6 +494,17 @@ if __name__ == '__main__':
                             logger.error("Embeddings is present in the adapter. This can be due to new tokens added during fine tuning")
                             logger.error("Please refer to https://github.com/ggml-org/llama.cpp/pull/9948")
                         sys.exit(1)
+
+                    if is_lora_b and self.lora_alpha != 0:
+                        # the runtime scales by lora_alpha / rank, apply the rest of the PEFT scaling of this module here
+                        module = name.removeprefix("base_model.model.").split(".lora_")[0]
+                        alpha_pattern = lparams.get("alpha_pattern") or {}
+                        alpha = next((v for k, v in alpha_pattern.items() if re.match(rf"(.*\.)?({k})$", module)), self.lora_alpha)
+                        factor = alpha / self.lora_alpha
+                        if lparams.get("use_rslora"):
+                            factor *= tensor.shape[1] ** 0.5
+                        if factor != 1.0:
+                            tensor = tensor * factor
 
                     if base_name in tensor_map:
                         if is_lora_a:
