@@ -121,6 +121,11 @@ int main(int argc, char ** argv) {
     model_dft = llama_init_dft->model();
     ctx_dft   = llama_init_dft->context();
 
+    if (model_dft == nullptr || ctx_dft == nullptr) {
+        LOG_ERR("%s: unable to load draft model\n", __func__);
+        return 1;
+    }
+
     const llama_vocab * vocab_tgt = llama_model_get_vocab(model_tgt);
     const llama_vocab * vocab_dft = llama_model_get_vocab(model_dft);
 
