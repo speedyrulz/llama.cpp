@@ -1658,8 +1658,9 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 				? configValue.titleGenerationPrompt
 				: TITLE_GENERATION.DEFAULT_PROMPT;
 		const titlePrompt = titlePromptTemplate
-			.replace('{{USER}}', String(userContent || ''))
-			.replace('{{ASSISTANT}}', String(assistantContent || ''));
+			// functions keep the text literal: a string would read $& or $$ in it as patterns
+			.replace('{{USER}}', () => String(userContent || ''))
+			.replace('{{ASSISTANT}}', () => String(assistantContent || ''));
 		const titleMessage: ApiChatMessageData = {
 			content: titlePrompt,
 			role: MessageRole.USER
@@ -1799,10 +1800,10 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 
 		if (lastMessage?.role !== MessageRole.ASSISTANT) return;
 
-		const partialContent = streamingState.response;
 		// a finished turn whose tools are answering: its tool calls must stay
 		if (messages.some((m) => m.role === MessageRole.TOOL && m.parent === lastMessage.id)) return;
 
+		const partialContent = streamingState.response;
 		const partialReasoning = lastMessage.reasoningContent || '';
 		// snapshot the streamed tool calls before clearing so we still know whether
 		// anything was captured when deciding to skip the DB write below

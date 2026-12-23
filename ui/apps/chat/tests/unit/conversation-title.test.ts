@@ -1,5 +1,7 @@
+import { ChatService } from '#lib/services/chat.service.ts';
+import { chatStore } from '#lib/stores/chat/index.svelte.ts';
 import { generateConversationTitle, stripMentionLinks } from '#lib/utils/index.ts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 describe('stripMentionLinks', () => {
 	it('replaces a mention with its label', () => {
@@ -65,5 +67,22 @@ describe('generateConversationTitle', () => {
 
 	it('returns an empty title for content that is nothing but whitespace', () => {
 		expect(generateConversationTitle('  \n\t \n', true)).toBe('');
+	});
+});
+
+describe('generateTitleWithLLM', () => {
+	it('sends text with $ patterns unchanged', async () => {
+		const generate = vi.spyOn(ChatService, 'generateTitle').mockResolvedValue('');
+		const store = chatStore as unknown as {
+			generateTitleWithLLM(user: string, assistant: string, convId: string): Promise<void>;
+		};
+
+		await store.generateTitleWithLLM("$$x^2$$ and $& and $'", 'cost $$5', 'conv-a');
+
+		const prompt = generate.mock.calls[0][0].content;
+
+		expect(prompt).toContain("User: $$x^2$$ and $& and $'\n");
+		expect(prompt).toContain('Assistant: cost $$5\n');
+		generate.mockRestore();
 	});
 });
