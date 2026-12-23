@@ -2448,6 +2448,13 @@ static bool comm_caps_handshake(const socket_ptr & peer, bool recv_first) {
     return true;
 }
 
+// Limits for joining a communicator. Without them a peer that cannot be reached blocks the server
+// forever, and the client never falls back. Rank 0 waits longer than the other ranks try to connect.
+static constexpr int COMM_ACCEPT_TIMEOUT_MS  = 15000;
+static constexpr int COMM_CONNECT_TIMEOUT_MS = 5000;
+// Limit of a single attempt: WSAPoll does not report a refused connection before Windows 10 version 2004.
+static constexpr int COMM_CONNECT_ATTEMPT_MS = 1000;
+
 // The comm link between servers uses the same caps negotiation as the client HELLO,
 // so it gets the same transport upgrades (e.g. RDMA).
 bool rpc_server::comm_init(const rpc_msg_comm_init_req & request, rpc_msg_comm_init_rsp & response) {
@@ -2476,23 +2483,31 @@ bool rpc_server::comm_init(const rpc_msg_comm_init_req & request, rpc_msg_comm_i
         // Each peer sends its rank because peers may connect in any order.
         state.peers.resize(request.world - 1);
         for (uint32_t i = 1; i < request.world; i++) {
-            socket_ptr peer = srv->accept();
+            socket_ptr peer = srv->accept(COMM_ACCEPT_TIMEOUT_MS);
+            if (peer == nullptr) {
+                LOG_ERROR("[%s] no peer connected to comm port %u\n", __func__, request.port);
+                state.peers.clear();
+                return true;
+            }
+            peer->set_recv_timeout(COMM_ACCEPT_TIMEOUT_MS);
             uint32_t peer_rank = 0;
-            if (peer == nullptr || !comm_caps_handshake(peer, /*recv_first =*/ true) ||
+            if (!comm_caps_handshake(peer, /*recv_first =*/ true) ||
                 !peer->recv_data(&peer_rank, sizeof(peer_rank)) ||
                 peer_rank == 0 || peer_rank >= request.world || state.peers[peer_rank - 1] != nullptr) {
                 LOG_ERROR("[%s] bad peer connection (rank %u)\n", __func__, peer_rank);
                 state.peers.clear();
                 return true;
             }
+            peer->set_recv_timeout(0);
             state.peers[peer_rank - 1] = std::move(peer);
         }
     } else {
         const std::string host(request.host, strnlen(request.host, sizeof(request.host)));
         socket_ptr peer;
         // rank 0 may not be listening yet, retry for a few seconds
-        for (int i = 0; i < 100 && peer == nullptr; i++) {
-            peer = socket_t::connect(host.c_str(), request.port);
+        const auto t_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(COMM_CONNECT_TIMEOUT_MS);
+        while (peer == nullptr && std::chrono::steady_clock::now() < t_end) {
+            peer = socket_t::connect(host.c_str(), request.port, COMM_CONNECT_ATTEMPT_MS);
             if (peer == nullptr) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
@@ -2501,10 +2516,12 @@ bool rpc_server::comm_init(const rpc_msg_comm_init_req & request, rpc_msg_comm_i
             LOG_ERROR("[%s] failed to connect to peer %s:%u\n", __func__, host.c_str(), request.port);
             return true;
         }
+        peer->set_recv_timeout(COMM_ACCEPT_TIMEOUT_MS);
         if (!comm_caps_handshake(peer, /*recv_first =*/ false) ||
             !peer->send_data(&request.rank, sizeof(request.rank)) || !peer->flush()) {
             return true;
         }
+        peer->set_recv_timeout(0);
         state.peers.push_back(std::move(peer));
     }
 
