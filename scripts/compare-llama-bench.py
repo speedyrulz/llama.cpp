@@ -8,7 +8,7 @@ import logging
 import os
 import sqlite3
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from glob import glob
 from typing import Any, Optional, Union
 
@@ -245,6 +245,11 @@ class LlamaBenchData:
             return self.check_keys - keys
         return None
 
+    @staticmethod
+    def _tool_from_keys(keys: Iterable[str]) -> str:
+        """Private helper method to determine the tool from the keys of its data."""
+        return "test-backend-ops" if "op_name" in keys else "llama-bench"
+
     def _get_parents(self, commit: git.Commit) -> Sequence[git.Commit]:
         """Private helper method to get the parents of a commit, none if it is cut off by a shallow clone."""
         try:
@@ -468,7 +473,11 @@ class LlamaBenchDataSQLite3File(LlamaBenchDataSQLite3):
 
 
 class LlamaBenchDataJSONL(LlamaBenchDataSQLite3):
-    def __init__(self, data_file: str, tool: str = "llama-bench"):
+    def __init__(self, data_file: str, tool: Optional[str] = None):
+        if tool is None:
+            with open(data_file, "r", encoding="utf-8") as fp:
+                tool = self._tool_from_keys(json.loads(fp.readline()))
+
         super().__init__(tool)
 
         # Get the appropriate field list based on tool
@@ -503,7 +512,11 @@ class LlamaBenchDataJSONL(LlamaBenchDataSQLite3):
 
 
 class LlamaBenchDataJSON(LlamaBenchDataSQLite3):
-    def __init__(self, data_files: list[str], tool: str = "llama-bench"):
+    def __init__(self, data_files: list[str], tool: Optional[str] = None):
+        if tool is None:
+            with open(data_files[0], "r", encoding="utf-8") as fp:
+                tool = self._tool_from_keys(next(iter(json.load(fp)), {}))
+
         super().__init__(tool)
 
         # Get the appropriate field list based on tool
@@ -532,7 +545,8 @@ class LlamaBenchDataJSON(LlamaBenchDataSQLite3):
         for data_file in data_files:
             try:
                 with open(data_file, "r", encoding="utf-8") as fp:
-                    json.load(fp)
+                    if not isinstance(json.load(fp), list):
+                        raise ValueError("The file does not contain a list, it may be a JSONL file with a single row.")
             except Exception as e:
                 logger.debug(f'"{data_file}" is not a valid JSON file.', exc_info=e)
                 return False
@@ -541,7 +555,11 @@ class LlamaBenchDataJSON(LlamaBenchDataSQLite3):
 
 
 class LlamaBenchDataCSV(LlamaBenchDataSQLite3):
-    def __init__(self, data_files: list[str], tool: str = "llama-bench"):
+    def __init__(self, data_files: list[str], tool: Optional[str] = None):
+        if tool is None:
+            with open(data_files[0], "r", encoding="utf-8") as fp:
+                tool = self._tool_from_keys(csv.DictReader(fp).fieldnames or [])
+
         super().__init__(tool)
 
         # Get the appropriate field list based on tool
