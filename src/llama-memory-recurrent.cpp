@@ -1544,7 +1544,11 @@ int32_t llama_memory_recurrent_context::s_copy(int i) const {
 
     uint32_t idx = 0;
     if (!mem->cells[cell_idx].seq_id.empty()) {
-        const llama_seq_id seq = *mem->cells[cell_idx].seq_id.begin();
+        llama_seq_id seq = *mem->cells[cell_idx].seq_id.begin();
+        // a coupled token continues from the cell of its first sequence, see find_slot()
+        if (!is_full && (uint32_t) i < get_ubatch().n_seqs) {
+            seq = get_ubatch().seq_id[i*get_ubatch().n_seq_tokens][0];
+        }
         if (seq >= 0 && (size_t) seq < mem->rs_idx.size()) {
             idx = mem->rs_idx[seq];
         }
