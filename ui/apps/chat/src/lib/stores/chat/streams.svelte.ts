@@ -358,10 +358,10 @@ export class ChatStreamManager {
 		// when the assistant slot already has content, the running session is a continue or
 		// another append flow and its buffer holds only the appended deltas. preserve the prefix
 		// and let the replay add to it. when the slot is empty the session buffer holds the whole
-		// message so we wipe and rebuild from byte 0
+		// message so we wipe and rebuild from byte 0. a continued slot can hold reasoning only
 		const existingContent = targetMessage.content ?? '';
 		const existingReasoning = targetMessage.reasoningContent ?? '';
-		const isAppendMode = existingContent.length > 0;
+		const isAppendMode = targetMessageId === continuedId || existingContent.length > 0;
 		// helper: write to the active store only when the attached conv is currently displayed.
 		// the lookup by message id is robust to reordering of activeMessages, two parallel attaches
 		// can no longer step on each other's indices

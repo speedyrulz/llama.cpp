@@ -162,4 +162,24 @@ describe('attach to a running server stream', () => {
 		expect(update).not.toHaveBeenCalled();
 		expect(ChatService.getStreamState(CONV)).not.toBeNull();
 	});
+
+	it('keeps the reasoning of a continued reply that has no text yet', async () => {
+		const messages = [
+			message('u1', MessageRole.USER, 'q'),
+			{ ...message('a1', MessageRole.ASSISTANT, ''), reasoningContent: 'OLD' }
+		];
+
+		await continueAndReload(messages, 'a1');
+
+		const update = await attach(messages, [
+			{ choices: [{ delta: { reasoning_content: ' NEW' } }] },
+			text('answer'),
+			'[DONE]'
+		]);
+
+		expect(update).toHaveBeenLastCalledWith(
+			'a1',
+			expect.objectContaining({ content: 'answer', reasoningContent: 'OLD NEW' })
+		);
+	});
 });
