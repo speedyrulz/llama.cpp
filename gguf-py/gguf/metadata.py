@@ -4,6 +4,7 @@ import re
 import json
 import yaml
 import logging
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal, Optional
 from dataclasses import dataclass
@@ -369,9 +370,20 @@ class Metadata:
         ########################
         if model_card is not None:
 
+            def to_str(value: Any) -> Any:
+                # YAML parses unquoted values such as 'version: 1.0' as other types
+                if isinstance(value, bool):
+                    return None # not a meaningful value for any of the text fields
+                if isinstance(value, (int, float, date)):
+                    return str(value)
+                return value
+
             def use_model_card_metadata(metadata_key: str, model_card_key: str):
                 if model_card_key in model_card and getattr(metadata, metadata_key, None) is None:
-                    setattr(metadata, metadata_key, model_card.get(model_card_key))
+                    value = model_card.get(model_card_key)
+                    if isinstance(value, list):
+                        value = [v for v in map(to_str, value) if v is not None]
+                    setattr(metadata, metadata_key, to_str(value))
 
             def use_array_model_card_metadata(metadata_key: str, model_card_key: str):
                 # Note: Will append rather than replace if already exist
@@ -383,10 +395,11 @@ class Metadata:
                 if current_value is None:
                     current_value = []
 
-                if isinstance(tags_value, str):
-                    current_value.append(tags_value)
-                elif isinstance(tags_value, list):
-                    current_value.extend(tags_value)
+                for value in tags_value if isinstance(tags_value, list) else [tags_value]:
+                    # YAML parses the unquoted language code 'no' as False
+                    value = "no" if metadata_key == "languages" and value is False else to_str(value)
+                    if isinstance(value, str):
+                        current_value.append(value)
 
                 setattr(metadata, metadata_key, current_value)
 
@@ -484,7 +497,7 @@ class Metadata:
                                 base_model["repo_url"] = f"https://huggingface.co/{org_component}/{model_full_name_component}"
 
                     elif isinstance(model_id, dict):
-                        base_model = model_id
+                        base_model = {k: to_str(v) for k, v in model_id.items()}
 
                     else:
                         logger.error(f"base model entry '{str(model_id)}' not in a known format")
@@ -542,7 +555,7 @@ class Metadata:
                                 dataset["repo_url"] = f"https://huggingface.co/{org_component}/{dataset_name_component}"
 
                     elif isinstance(dataset_id, dict):
-                        dataset = dataset_id
+                        dataset = {k: to_str(v) for k, v in dataset_id.items()}
 
                     else:
                         logger.error(f"dataset entry '{str(dataset_id)}' not in a known format")
