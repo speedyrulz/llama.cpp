@@ -282,12 +282,16 @@ static std::pair<int, int> test_dataset(
 
 static std::pair<int, int> test_grad(
     enum ggml_opt_optimizer_type optim,
-    ggml_backend_sched_t backend_sched, ggml_backend_t backend) {
+    ggml_backend_sched_t backend_sched, ggml_backend_t backend, const enum ggml_opt_build_type build_type) {
     int ntest = 0;
     int npass = 0;
 
-    struct helper_ctx_data cd = helper_get_ctx_data(optim, backend_sched, backend, /*init_opt_ctx =*/ true, /*optimizer_defaults =*/ false,
-    /*nbatch_logical =*/ 999999, /*nbatch_physical =*/ 1);
+    const bool grad_only = build_type == GGML_OPT_BUILD_TYPE_GRAD;
+
+    struct helper_ctx_data cd = helper_get_ctx_data(optim, backend_sched, backend, /*init_opt_ctx =*/ false, /*optimizer_defaults =*/ false,
+    /*nbatch_logical =*/ grad_only ? 1 : 999999, /*nbatch_physical =*/ 1);
+    cd.opt_params.build_type = build_type;
+    cd.opt_ctx = ggml_opt_init(cd.opt_params);
 
     std::vector<float> grad_history(ndata);
     for (int64_t idata = 0; idata < ndata; ++idata) {
@@ -310,7 +314,7 @@ static std::pair<int, int> test_grad(
                 subtest_ok = false;
             }
         }
-        printf("  %s(): ", __func__);
+        printf("  %s(grad_only=%s): ", __func__, grad_only ? "yes" : "no");
         if (subtest_ok) {
             printf("\033[1;32mOK\033[0m\n");
             npass++;
@@ -318,6 +322,24 @@ static std::pair<int, int> test_grad(
             printf("\033[1;31mFAIL\033[0m\n");
         }
         ntest++;
+    }
+
+    if (grad_only) {
+        // must clear the accumulators even though there is no optimizer to reset
+        ggml_opt_reset(cd.opt_ctx, /*optimizer =*/ true);
+
+        float grad_reset;
+        ggml_backend_tensor_get(ggml_opt_grad_acc(cd.opt_ctx, cd.weights), &grad_reset, 0, sizeof(float));
+
+        ggml_opt_alloc(cd.opt_ctx, /*backward =*/ true);
+        const float input = 0.0f;
+        ggml_backend_tensor_set(cd.inputs, &input, 0, ggml_nbytes(cd.inputs));
+        ggml_opt_eval(cd.opt_ctx, cd.result);
+
+        float grad_next;
+        ggml_backend_tensor_get(ggml_opt_grad_acc(cd.opt_ctx, cd.weights), &grad_next, 0, sizeof(float));
+
+        print_ok(__func__, grad_reset == 0.0f && grad_next == 1.0f, npass, ntest, "grad_only=yes, reset");
     }
 
     helper_free_ctx_data(cd);
@@ -842,7 +864,7 @@ static std::pair<int, int> test_regression(
 // each optimizer step must only use the gradients of its own period
 static std::pair<int, int> test_dynamic_graphs(
         enum ggml_opt_optimizer_type optim,
-        ggml_backend_sched_t backend_sched, ggml_backend_t backend, const int32_t opt_period) {
+        ggml_backend_sched_t backend_sched, ggml_backend_t backend, const int32_t opt_period, const enum ggml_opt_build_type build_type) {
     int ntest = 0;
     int npass = 0;
 
@@ -853,6 +875,7 @@ static std::pair<int, int> test_dynamic_graphs(
     opt_params.inputs      = nullptr;
     opt_params.outputs     = nullptr;
     opt_params.opt_period  = opt_period;
+    opt_params.build_type  = build_type;
     ggml_opt_context_t opt_ctx = ggml_opt_init(opt_params);
 
     auto eval = [&](const bool backward) {
@@ -886,12 +909,12 @@ static std::pair<int, int> test_dynamic_graphs(
 
         float w;
         ggml_backend_tensor_get(cd.weights, &w, 0, sizeof(float));
-        // the gradient of each evaluation and the learning rate are 1
-        subtest_ok = subtest_ok && almost_equal(w_prev - w, opt_period, 1e-6);
+        // the gradient of each evaluation and the learning rate are 1, there are no steps without an optimizer
+        subtest_ok = subtest_ok && almost_equal(w_prev - w, build_type == GGML_OPT_BUILD_TYPE_OPT ? opt_period : 0, 1e-6);
         w_prev = w;
     }
 
-    const std::string args = "opt_period=" + std::to_string(opt_period);
+    const std::string args = "opt_period=" + std::to_string(opt_period) + ", grad_only=" + (build_type == GGML_OPT_BUILD_TYPE_GRAD ? "yes" : "no");
     print_ok(__func__, subtest_ok, npass, ntest, args.c_str());
 
     ggml_opt_free(opt_ctx);
@@ -910,8 +933,8 @@ static std::pair<int, int> test_backend(
         npass += partial.first;
         ntest += partial.second;
     }
-    {
-        std::pair<int, int> partial = test_grad(optim, backend_sched, backend);
+    for (enum ggml_opt_build_type build_type : { GGML_OPT_BUILD_TYPE_OPT, GGML_OPT_BUILD_TYPE_GRAD }) {
+        std::pair<int, int> partial = test_grad(optim, backend_sched, backend, build_type);
         npass += partial.first;
         ntest += partial.second;
     }
@@ -949,9 +972,11 @@ static std::pair<int, int> test_backend(
     }
     if (optim == GGML_OPT_OPTIMIZER_TYPE_SGD) {
         for (int32_t opt_period : { 1, 2 }) {
-            std::pair<int, int> partial = test_dynamic_graphs(optim, backend_sched, backend, opt_period);
-            npass += partial.first;
-            ntest += partial.second;
+            for (enum ggml_opt_build_type build_type : { GGML_OPT_BUILD_TYPE_OPT, GGML_OPT_BUILD_TYPE_GRAD }) {
+                std::pair<int, int> partial = test_dynamic_graphs(optim, backend_sched, backend, opt_period, build_type);
+                npass += partial.first;
+                ntest += partial.second;
+            }
         }
     }
     {
