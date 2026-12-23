@@ -598,6 +598,88 @@ static int test_quantized_ops(bool verbose) {
     return num_failed;
 }
 
+// mul_mat with the weights in the extra buffer types of the CPU backend (AMX, repack, ...)
+// must give the same result as with a plain buffer
+static int test_mul_mat_extra_bufts(bool verbose) {
+    int num_failed = 0;
+
+    ggml_backend_t backend = ggml_backend_cpu_init();
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    ggml_backend_cpu_set_n_threads(backend, 2);
+
+    auto get_extra_bufts = (ggml_backend_dev_get_extra_bufts_t)
+        ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_get_extra_bufts");
+    ggml_backend_buffer_type_t * bufts = get_extra_bufts ? get_extra_bufts(dev) : nullptr;
+
+    const int64_t m = 64;
+
+    for (; bufts && *bufts; bufts++) {
+        for (ggml_type type : {GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_Q4_K}) {
+            for (int64_t k : {32, 64, 256}) { // one block per row is a special case
+                if (k % ggml_blck_size(type) != 0) {
+                    continue;
+                }
+                for (int64_t n : {1, 4, 33}) {
+                    std::vector<float> w(k*m);
+                    std::vector<float> x(k*n);
+                    generate_data(0.0, w.size(), w.data());
+                    generate_data(1.0, x.size(), x.data());
+                    std::vector<uint8_t> q(ggml_row_size(type, k)*m);
+                    ggml_quantize_chunk(type, w.data(), q.data(), 0, m, k, nullptr);
+
+                    std::vector<float> res[2];
+                    for (int i = 0; i < 2; i++) {
+                        ggml_init_params params = { 8*ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
+                        ggml_context * ctx_w = ggml_init(params);
+                        ggml_context * ctx   = ggml_init(params);
+
+                        ggml_tensor * a = ggml_new_tensor_2d(ctx_w, type, k, m);
+                        ggml_backend_buffer_t buf_w = ggml_backend_alloc_ctx_tensors_from_buft(ctx_w, i == 0 ? ggml_backend_cpu_buffer_type() : *bufts);
+                        assert(buf_w);
+
+                        ggml_tensor * b   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
+                        ggml_tensor * out = ggml_mul_mat(ctx, a, b);
+                        if (ggml_backend_dev_supports_op(dev, out)) {
+                            ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
+                            ggml_backend_buffer_clear(buf, 0x7f); // the result must not depend on old data
+                            ggml_backend_tensor_set(a, q.data(), 0, q.size());
+                            ggml_backend_tensor_set(b, x.data(), 0, ggml_nbytes(b));
+
+                            ggml_cgraph * gf = ggml_new_graph(ctx);
+                            ggml_build_forward_expand(gf, out);
+                            assert(ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS);
+
+                            res[i].resize(m*n);
+                            ggml_backend_tensor_get(out, res[i].data(), 0, ggml_nbytes(out));
+                            ggml_backend_buffer_free(buf);
+                        }
+                        ggml_backend_buffer_free(buf_w);
+                        ggml_free(ctx);
+                        ggml_free(ctx_w);
+                    }
+
+                    if (res[1].empty()) {
+                        continue; // not supported by this buffer type
+                    }
+
+                    bool failed = false;
+                    for (size_t i = 0; i < res[0].size(); i++) {
+                        failed = failed || !(fabsf(res[0][i] - res[1][i]) < 0.1f);
+                    }
+                    num_failed += failed;
+                    if (failed || verbose) {
+                        printf("%5s mul_mat in %s, k = %d, n = %d: %s\n", ggml_type_name(type), ggml_backend_buft_name(*bufts), (int) k, (int) n, RESULT_STR[failed]);
+                    }
+                }
+            }
+        }
+    }
+
+    ggml_backend_free(backend);
+
+    return num_failed;
+}
+
 int main(int argc, char * argv[]) {
     bool verbose = false;
 
@@ -623,6 +705,7 @@ int main(int argc, char * argv[]) {
     num_failed += test_quantize_imatrix_degenerate(verbose);
     num_failed += test_ptq1_0_roundtrip(verbose);
     num_failed += test_quantized_ops(verbose);
+    num_failed += test_mul_mat_extra_bufts(verbose);
 
     if (num_failed || verbose) {
         printf("%d tests failed\n", num_failed);
