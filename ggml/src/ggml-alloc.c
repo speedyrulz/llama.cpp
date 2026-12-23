@@ -1014,6 +1014,12 @@ static bool ggml_gallocr_reserve_n_impl(
             }
             ggml_vbuffer_free(galloc->buffers[i]);
             galloc->buffers[i] = NULL;
+            // the other users of this buffer must not keep the freed pointer if the allocation below fails
+            for (int k = i + 1; k < galloc->n_buffers; k++) {
+                if (galloc->buf_tallocs[k] == galloc->buf_tallocs[i]) {
+                    galloc->buffers[k] = NULL;
+                }
+            }
             // the tensors allocated in the old buffer are no longer valid
             galloc->pool->gen++;
             if (!no_alloc) {
