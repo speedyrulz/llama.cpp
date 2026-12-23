@@ -1984,7 +1984,7 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                         }
 
                         // control vectors must apply to the output of every layer, whatever its type
-                        if ((arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE) && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR && !check_cvec_project(model_and_ctx_dev.first.get(), tokens)) {
+                        if ((arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE || arch == LLM_ARCH_PLAMO2) && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR && !check_cvec_project(model_and_ctx_dev.first.get(), tokens)) {
                             if (test_ok) {
                                 status_nmse = "\033[1;31mFAIL\033[0m (cvec)";
                             }

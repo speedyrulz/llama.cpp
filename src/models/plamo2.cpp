@@ -176,6 +176,9 @@ llama_model_plamo2::graph::graph(const llm_graph_params & params) :
         cur = ggml_add(ctx0, cur, residual);
         cb(cur, "ffn_residual", il);
 
+        cur = build_cvec(cur, il);
+        cb(cur, "l_out", il);
+
         // input for next layer
         inpL = cur;
     }
