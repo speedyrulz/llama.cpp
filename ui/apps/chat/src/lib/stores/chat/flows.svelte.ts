@@ -162,14 +162,12 @@ export class ChatMessageFlows {
 						await DatabaseService.updateMessage(msg.id, {
 							content: fullContent,
 							reasoningContent: fullReasoning,
-							timestamp: Date.now(),
 							timings
 						});
 
 						conversationsStore.updateMessageAtIndex(conversationsStore.findMessageIndex(msg.id), {
 							content: fullContent,
 							reasoningContent: fullReasoning,
-							timestamp: Date.now(),
 							timings
 						});
 
@@ -196,16 +194,14 @@ export class ChatMessageFlows {
 							if (hasReceivedContent && appendedContent) {
 								await DatabaseService.updateMessage(msg.id, {
 									content: originalContent + appendedContent,
-									reasoningContent: originalReasoning + appendedReasoning || undefined,
-									timestamp: Date.now()
+									reasoningContent: originalReasoning + appendedReasoning || undefined
 								});
 
 								conversationsStore.updateMessageAtIndex(
 									conversationsStore.findMessageIndex(msg.id),
 									{
 										content: originalContent + appendedContent,
-										reasoningContent: originalReasoning + appendedReasoning || undefined,
-										timestamp: Date.now()
+										reasoningContent: originalReasoning + appendedReasoning || undefined
 									}
 								);
 							}
@@ -219,13 +215,11 @@ export class ChatMessageFlows {
 						// keep whatever was appended so far, the message stays in memory and in DB
 						await DatabaseService.updateMessage(msg.id, {
 							content: originalContent + appendedContent,
-							reasoningContent: originalReasoning + appendedReasoning || undefined,
-							timestamp: Date.now()
+							reasoningContent: originalReasoning + appendedReasoning || undefined
 						});
 						conversationsStore.updateMessageAtIndex(conversationsStore.findMessageIndex(msg.id), {
 							content: originalContent + appendedContent,
-							reasoningContent: originalReasoning + appendedReasoning || undefined,
-							timestamp: Date.now()
+							reasoningContent: originalReasoning + appendedReasoning || undefined
 						});
 
 						this.host.cleanupStreaming(msg.convId);

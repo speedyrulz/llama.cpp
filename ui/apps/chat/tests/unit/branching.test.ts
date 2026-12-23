@@ -3,6 +3,7 @@
 // deep-chain and multi-branch cases below pin the resolution down.
 
 import { MessageRole, MessageType } from '#lib/enums/index.ts';
+import { ChatService } from '#lib/services/chat.service.ts';
 import { DatabaseService } from '#lib/services/database.service.ts';
 import { chatStore } from '#lib/stores/chat/index.svelte.ts';
 import { conversationsStore } from '#lib/stores/conversations/index.svelte.ts';
@@ -138,5 +139,19 @@ describe('chat flows on a branched conversation', () => {
 		await chatStore.deleteMessage('a1');
 
 		expect(update).toHaveBeenCalledWith('c1', 'u1');
+	});
+
+	it('keeps the timestamp of a continued reply, which orders the path', async () => {
+		const reply = { ...msg('a1', 'u1', ['u2']), role: MessageRole.ASSISTANT };
+		const update = vi.spyOn(DatabaseService, 'updateMessage').mockResolvedValue();
+
+		vi.spyOn(ChatService, 'sendMessage').mockImplementation(async (_messages, options) => {
+			await options?.onComplete?.('more');
+		});
+		await open([msg('m0', null, ['u1']), msg('u1', 'm0', ['a1']), reply, msg('u2', 'a1')], 'u2');
+		await chatStore.continueAssistantMessage('a1');
+
+		expect(update).toHaveBeenCalledWith('a1', expect.objectContaining({ content: 'more' }));
+		expect(update.mock.calls.some(([, updates]) => 'timestamp' in updates)).toBe(false);
 	});
 });
