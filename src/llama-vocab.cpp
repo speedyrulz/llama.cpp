@@ -3853,10 +3853,14 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
                 _set_tokenid_attr(id, LLAMA_TOKEN_ATTR_RSTRIP, true);
             }
             for (const auto * token : {"</s>"}) {
-                _set_token_attr(token, LLAMA_TOKEN_ATTR_RSTRIP, true);
+                if (token_to_id.count(token) > 0) {
+                    _set_token_attr(token, LLAMA_TOKEN_ATTR_RSTRIP, true);
+                }
             }
             for (const auto * token : {"<unk>", "<s>", "<|endoftext|>"}) {
-                _set_token_attr(token, LLAMA_TOKEN_ATTR_RSTRIP, false);
+                if (token_to_id.count(token) > 0) {
+                    _set_token_attr(token, LLAMA_TOKEN_ATTR_RSTRIP, false);
+                }
             }
         } else if (general_arch == "aion") {
             for (const auto * token : {"<|assistant|>", "<|end|>", "<|user|>", "<|system|>", "<|tool|>", "<|/tool|>", "<|tool_call|>", "<|/tool_call|>", "<|tool_response|>", "<|tag|>"}) {
