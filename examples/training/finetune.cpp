@@ -47,7 +47,7 @@ int main(int argc, char ** argv) {
     auto * model = llama_init->model();
     auto * ctx   = llama_init->context();
 
-    if (model == NULL) {
+    if (model == NULL || ctx == NULL) {
         LOG_ERR("%s: unable to load model\n", __func__);
         return 1;
     }
@@ -60,6 +60,9 @@ int main(int argc, char ** argv) {
 
     std::vector<llama_token> tokens  = common_tokenize(ctx, params.prompt, true);
     ggml_opt_dataset_t       dataset = common_opt_dataset_init(ctx, tokens, llama_n_ctx(ctx) / 2);
+    if (dataset == NULL) {
+        return 1;
+    }
 
     struct lr_opt & lr = params.lr;
     LOG_INF("-optimizer %s -lr0 %.2g -wd %.2g -lr-min %.2g -min-epochs %.2g -epochs %d -period %.2g -val %.2g\n",

@@ -311,9 +311,23 @@ void postprocess_cpu_params(common_cpu_params & cpuparams, const common_cpu_para
     int32_t n_set = 0;
 
     if (cpuparams.n_threads < 0) {
-        // Assuming everything about cpuparams is invalid
+        // inherit everything that was not set explicitly
         if (role_model != nullptr) {
+            const common_cpu_params user = cpuparams;
             cpuparams = *role_model;
+            if (user.mask_valid) {
+                std::copy(std::begin(user.cpumask), std::end(user.cpumask), std::begin(cpuparams.cpumask));
+                cpuparams.mask_valid = true;
+            }
+            if (user.priority_set) {
+                cpuparams.priority = user.priority;
+            }
+            if (user.strict_cpu_set) {
+                cpuparams.strict_cpu = user.strict_cpu;
+            }
+            if (user.poll_set) {
+                cpuparams.poll = user.poll;
+            }
         } else {
             cpuparams.n_threads = common_cpu_get_num_math();
         }
@@ -2008,6 +2022,10 @@ llama_context * common_init_result::context() {
     return pimpl->context.get();
 }
 
+void common_init_result::free_context() {
+    pimpl->context.reset();
+}
+
 common_sampler * common_init_result::sampler(llama_seq_id seq_id) {
     if (seq_id < 0 || seq_id >= (int) pimpl->samplers.size()) {
         return nullptr;
@@ -2066,6 +2084,8 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
 
         const auto cvec = common_control_vector_load(params.control_vectors, llama_model_n_layer(model), params.control_vector_mode);
         if (cvec.n_embd == -1) {
+            COM_ERR("%s", "failed to load control vector\n");
+            res->free_context();
             return res;
         }
 
@@ -2080,6 +2100,8 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
                 params.control_vector_mode,
                 cvec.scale);
         if (err) {
+            COM_ERR("%s", "failed to apply control vector\n");
+            res->free_context();
             return res;
         }
         if (!params.decensor_spec.empty()) {
@@ -2820,7 +2842,11 @@ common_control_vector_data common_control_vector_load(
 
 ggml_opt_dataset_t common_opt_dataset_init(struct llama_context * ctx, const std::vector<llama_token> & tokens, int64_t stride) {
     const int64_t ne_datapoint = llama_n_ctx(ctx);
-    const int64_t ndata        = (tokens.size() - ne_datapoint - 1) / stride;
+    const int64_t ndata        = ((int64_t) tokens.size() - ne_datapoint - 1) / stride;
+    if (ndata < 1) {
+        COM_ERR("not enough training data: got %zu tokens, need at least %" PRId64 "\n", tokens.size(), ne_datapoint + 1 + stride);
+        return nullptr;
+    }
     ggml_opt_dataset_t result = ggml_opt_dataset_init(
         GGML_TYPE_I32, GGML_TYPE_I32, ne_datapoint, ne_datapoint, ndata, /*ndata_shard =*/ 1);
 

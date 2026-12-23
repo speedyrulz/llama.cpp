@@ -43,6 +43,11 @@ int main(int argc, char ** argv){
     auto * model = llama_init->model();
     auto * ctx   = llama_init->context();
 
+    if (model == nullptr || ctx == nullptr) {
+        LOG_ERR("%s: unable to load model\n", __func__);
+        return 1;
+    }
+
     const llama_vocab * vocab = llama_model_get_vocab(model);
 
     // tokenize the prompt

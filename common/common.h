@@ -82,6 +82,11 @@ struct common_cpu_params {
     enum ggml_sched_priority  priority   = GGML_SCHED_PRIO_NORMAL;  // Scheduling prio : (0 - normal, 1 - medium, 2 - high, 3 - realtime)
     bool     strict_cpu                  = false;   // Use strict CPU placement
     uint32_t poll                        = 50;      // Polling (busywait) level (0 - no polling, 100 - mostly polling)
+
+    // set explicitly by the user, not inherited from the role model
+    bool priority_set   = false;
+    bool strict_cpu_set = false;
+    bool poll_set       = false;
 };
 
 int32_t common_cpu_get_num_physical_cores();
@@ -1095,6 +1100,7 @@ struct common_init_result {
 
     llama_model * model();
     llama_context * context();
+    void free_context(); // context() returns nullptr afterwards
 
     common_sampler * sampler(llama_seq_id seq_id);
     void reset_samplers();

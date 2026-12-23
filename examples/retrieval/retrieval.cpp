@@ -157,7 +157,7 @@ int main(int argc, char ** argv) {
     auto * model = llama_init->model();
     auto * ctx   = llama_init->context();
 
-    if (model == NULL) {
+    if (model == NULL || ctx == NULL) {
         LOG_ERR("%s: unable to load model\n", __func__);
         return 1;
     }
