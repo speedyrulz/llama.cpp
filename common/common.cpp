@@ -1951,7 +1951,8 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         params.sampling.ignore_eos = false;
     }
 
-    // initialize once
+    // the params can come from an earlier load, e.g. when the server wakes up from sleep
+    params.sampling.logit_bias_eog.clear();
     for (llama_token i = 0; i < llama_vocab_n_tokens(vocab); i++) {
         if (llama_vocab_is_eog(vocab, i)) {
             COM_TRC("added %s logit bias = %f\n", common_token_to_piece(vocab, i).c_str(), -INFINITY);
@@ -1961,9 +1962,15 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
 
     if (params.sampling.ignore_eos) {
         // add EOG biases to the active set of logit biases
-        params.sampling.logit_bias.insert(
-                params.sampling.logit_bias.end(),
-                params.sampling.logit_bias_eog.begin(), params.sampling.logit_bias_eog.end());
+        auto & logit_bias = params.sampling.logit_bias;
+        for (const auto & eog : params.sampling.logit_bias_eog) {
+            const bool found = std::any_of(logit_bias.begin(), logit_bias.end(), [&](const llama_logit_bias & lb) {
+                return lb.token == eog.token && lb.bias == eog.bias;
+            });
+            if (!found) {
+                logit_bias.push_back(eog);
+            }
+        }
     }
 
     // init the backend samplers as part of the context creation
