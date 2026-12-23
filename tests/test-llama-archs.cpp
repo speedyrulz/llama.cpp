@@ -1294,6 +1294,61 @@ static double check_draft_rollback(llama_model * model, const std::vector<llama_
     return nmse(ref, logits);
 }
 
+// decodes two of four sequences together, so that their recurrent cells do not start at 0
+// all sequences must match a decode where each one is alone in its batches
+static bool check_seq_subset(llama_model * model, const std::vector<llama_token> & tokens) {
+    const uint32_t n_vocab  = llama_vocab_n_tokens(llama_model_get_vocab(model));
+    const uint32_t n_seq    = 4;
+    const uint32_t n_prompt = 8;
+    const uint32_t n_gen    = 3;
+
+    llama_context_params ctx_params = llama_context_default_params();
+    ctx_params.n_ctx           = 0;
+    ctx_params.n_threads       = 4;
+    ctx_params.n_threads_batch = 4;
+    ctx_params.n_ubatch        = 64;
+    ctx_params.n_seq_max       = n_seq;
+
+    std::vector<float> logits[2];
+    for (const bool joint : { false, true }) {
+        llama_context_ptr lctx(llama_init_from_model(model, ctx_params));
+        if (!lctx) {
+            throw std::runtime_error("failed to create llama context");
+        }
+        common_batch batch(lctx.get());
+        const auto decode = [&](const std::vector<llama_seq_id> & seqs, uint32_t pos0, uint32_t n) {
+            batch.clear();
+            for (const llama_seq_id s : seqs) {
+                for (uint32_t pos = pos0; pos < pos0 + n; pos++) {
+                    batch.add(tokens[16*s + pos], pos, s, pos == pos0 + n - 1);
+                }
+            }
+            if (llama_process(lctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+                throw std::runtime_error("failed to decode batch");
+            }
+            for (size_t i = 0; i < seqs.size(); i++) {
+                const float * logits_ith = llama_get_logits_ith(lctx.get(), (i + 1)*n - 1);
+                logits[joint].insert(logits[joint].end(), logits_ith, logits_ith + n_vocab);
+            }
+        };
+
+        for (uint32_t s = 0; s < n_seq; s++) {
+            decode({ (llama_seq_id) s }, 0, n_prompt);
+        }
+        for (uint32_t pos = n_prompt; pos < n_prompt + n_gen; pos++) {
+            if (joint) {
+                decode({ 1, 2 }, pos, 1);
+            } else {
+                decode({ 1 }, pos, 1);
+                decode({ 2 }, pos, 1);
+            }
+        }
+        decode({ 3 }, n_prompt, 1);
+    }
+
+    return nmse(logits[0], logits[1]) <= 1e-4;
+}
+
 static bool moe_mandatory(const llm_arch arch) {
     switch (arch) {
         case LLM_ARCH_FLINT:
@@ -1772,6 +1827,14 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                                 }
                                 test_ok = false;
                             }
+                        }
+
+                        // the recurrent states must be written back to the cells of the decoded sequences
+                        if (arch == LLM_ARCH_PLAMO2 && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR && !check_seq_subset(model_and_ctx_dev.first.get(), tokens)) {
+                            if (test_ok) {
+                                status_nmse = "\033[1;31mFAIL\033[0m (seq subset)";
+                            }
+                            test_ok = false;
                         }
                     }
 
