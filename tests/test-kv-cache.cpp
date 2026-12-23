@@ -1,8 +1,11 @@
+#include "llama-io.h"
 #include "llama-kv-cache.h"
 #include "llama-model.h"
 
 #include <algorithm>
+#include <cstring>
 #include <numeric>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -42,6 +45,44 @@ struct test_ubatch {
         ubatch.seq_id       = seq_ids.data();
         ubatch.seq_id_unq   = seq_id.data();
     }
+};
+
+struct test_io_write : public llama_io_write_i {
+    std::vector<uint8_t> data;
+
+    void write(const void * src, size_t size) override {
+        data.insert(data.end(), (const uint8_t *) src, (const uint8_t *) src + size);
+    }
+
+    void write_tensor(ggml_tensor * tensor, size_t offset, size_t size) override {
+        data.resize(data.size() + size);
+        ggml_backend_tensor_get(tensor, data.data() + data.size() - size, offset, size);
+    }
+
+    size_t n_bytes() override { return data.size(); }
+};
+
+struct test_io_read : public llama_io_read_i {
+    const std::vector<uint8_t> & data;
+    size_t pos = 0;
+
+    test_io_read(const std::vector<uint8_t> & data) : data(data) {}
+
+    void read(void * dst, size_t size) override {
+        if (size > data.size() - pos) {
+            throw std::runtime_error("out of data");
+        }
+        memcpy(dst, data.data() + pos, size);
+        pos += size;
+    }
+
+    void read_tensor(ggml_tensor * tensor, size_t offset, size_t size) override {
+        std::vector<uint8_t> tmp(size);
+        read(tmp.data(), size);
+        ggml_backend_tensor_set(tensor, tmp.data(), offset, size);
+    }
+
+    size_t n_bytes() override { return pos; }
 };
 
 static void add_tokens(llama_kv_cache & kv, llama_seq_id seq_id, llama_pos p0, uint32_t n) {
@@ -333,6 +374,27 @@ int main() {
         GGML_ASSERT(kv.seq_pos_min(0) == 0 && kv.seq_pos_max(0) == 7);
         kv.seq_rm(0, -1, 5);
         GGML_ASSERT(kv.seq_pos_min(0) == 5);
+    }
+
+    // restoring the state of an empty sequence empties the destination, and only that one
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
+        init_model(*model, 1);
+
+        for (const bool unified : { true, false }) {
+            llama_kv_cache kv(*model, false, model->hparams, GGML_TYPE_F16, GGML_TYPE_F16,
+                    false, false, unified, 32, 2, 0, LLAMA_SWA_TYPE_NONE, nullptr, nullptr, nullptr, nullptr);
+
+            test_io_write io_empty;
+            kv.state_write(io_empty, 0, 0);
+
+            add_tokens(kv, 0, 0, 8);
+            add_tokens(kv, 1, 0, 4);
+
+            test_io_read io(io_empty.data);
+            kv.state_read(io, 0, 0);
+            GGML_ASSERT(kv.seq_pos_max(0) == -1 && kv.seq_pos_max(1) == 3);
+        }
     }
 
     llama_backend_free();

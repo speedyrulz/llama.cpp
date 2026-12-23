@@ -2503,8 +2503,11 @@ const slot_info_vec_t *   sinfos_in) {
 
     // a whole-context restore replaces every stream, so the cache is emptied once here
     // clear() resets all streams at once, so doing it per stream below would keep only the last one
+    // a sequence is emptied here as well, because the loop skips the streams that have no saved cells
     if (seq_id == -1) {
         clear(true);
+    } else {
+        seq_rm(seq_id, -1, -1);
     }
 
     for (uint32_t s = 0; s < n_stream; ++s) {
