@@ -146,6 +146,11 @@ static bool ggml_metal_fusion_check_norm(
             return false;
         }
 
+        // the fused kernel has no bias
+        if (ggml_get_op_params_f32(scale, 1) != 0.0f) {
+            return false;
+        }
+
         return true;
     }
 
@@ -595,6 +600,11 @@ static bool ggml_metal_fusion_check_topk_moe(
             return false;
         }
     } else if (with_scale && out->src[0] != get_rows) {
+        return false;
+    }
+
+    // the fused kernel has no output bias
+    if (with_scale && ggml_get_op_params_f32(out, 1) != 0.0f) {
         return false;
     }
 
