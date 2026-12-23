@@ -3061,7 +3061,8 @@ struct ggml_cplan ggml_graph_plan(
                             // conversion between F32 and I32
                             (node->src[0]->type == GGML_TYPE_F32 && node->src[1] && node->src[1]->type == GGML_TYPE_I32) ||
                             (node->src[0]->type == GGML_TYPE_I32 && node->src[1] && node->src[1]->type == GGML_TYPE_F32)) {
-                            cur = ggml_type_size(GGML_TYPE_F32) * node->ne[0] * n_tasks;
+                            // the rows of src0 are converted, dst can have a different shape
+                            cur = ggml_type_size(GGML_TYPE_F32) * MAX(node->ne[0], node->src[0]->ne[0]) * n_tasks;
                         }
                     } break;
                 case GGML_OP_ADD:

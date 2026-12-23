@@ -489,6 +489,60 @@ static int test_ptq1_0_roundtrip(bool verbose) {
     return failed || byte_failures != 0;
 }
 
+// graph ops on the CPU backend that convert or reshape rows of quantized tensors
+static int test_quantized_ops(bool verbose) {
+    int num_failed = 0;
+
+    const auto check = [&](const char * name, bool failed) {
+        num_failed += failed;
+        if (failed || verbose) {
+            printf("%-34s  %s\n", name, RESULT_STR[failed]);
+        }
+    };
+
+    const auto compute = [](ggml_context * ctx, ggml_tensor * out, int n_threads) {
+        ggml_cgraph * gf = ggml_new_graph(ctx);
+        ggml_build_forward_expand(gf, out);
+        const ggml_cplan plan = ggml_graph_plan(gf, n_threads, nullptr);
+        // the part past the planned size must stay untouched
+        std::vector<uint8_t> work(plan.work_size + 16384, 0xa5);
+        ggml_cplan cplan = plan;
+        cplan.work_data = work.data();
+        ggml_graph_compute(gf, &cplan);
+        return std::all_of(work.begin() + plan.work_size, work.end(), [](uint8_t v) { return v == 0xa5; });
+    };
+
+    std::vector<float> data(2048);
+    generate_data(0.0, data.size(), data.data());
+
+    printf("Testing quantized ops:\n");
+    for (int n_threads : {1, 3}) {
+        ggml_init_params params = {
+            /* .mem_size   = */ 4*1024*1024,
+            /* .mem_buffer = */ NULL,
+            /* .no_alloc   = */ false,
+        };
+        ggml_context * ctx = ggml_init(params);
+
+        // copy into a quantized tensor with shorter rows
+        {
+            ggml_tensor * src = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 1);
+            ggml_tensor * dst = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, 64, 32);
+            memcpy(src->data, data.data(), ggml_nbytes(src));
+
+            const bool ok = compute(ctx, ggml_cpy(ctx, src, dst), n_threads);
+
+            std::vector<uint8_t> ref(ggml_nbytes(dst));
+            ggml_get_type_traits_cpu(dst->type)->from_float(data.data(), ref.data(), data.size());
+            check("cpy f32 -> q8_0 with reshape", !ok || memcmp(ref.data(), dst->data, ref.size()) != 0);
+        }
+
+        ggml_free(ctx);
+    }
+
+    return num_failed;
+}
+
 int main(int argc, char * argv[]) {
     bool verbose = false;
 
@@ -513,6 +567,7 @@ int main(int argc, char * argv[]) {
     num_failed += test_vec_dot_q(verbose);
     num_failed += test_quantize_imatrix_degenerate(verbose);
     num_failed += test_ptq1_0_roundtrip(verbose);
+    num_failed += test_quantized_ops(verbose);
 
     if (num_failed || verbose) {
         printf("%d tests failed\n", num_failed);
