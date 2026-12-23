@@ -1774,6 +1774,7 @@ bool rpc_server::deserialize_tensors(struct ggml_context * ctx, const rpc_tensor
     };
     for (uint32_t i = 0; i < n_tensors; i++) {
         const rpc_tensor & wire = tensors[i];
+        const uint64_t id = wire.id; // wire can be misaligned, do not bind a reference to its fields
         ggml_tensor * result = deserialize_tensor(ctx, &wire);
         if (result == nullptr) {
             return false;
@@ -1782,7 +1783,7 @@ bool rpc_server::deserialize_tensors(struct ggml_context * ctx, const rpc_tensor
             LOG_ERROR("[%s] tensor %u (id=%" PRIu64 ") has a data pointer but no buffer\n", __func__, i, wire.id);
             return false;
         }
-        if (wire.id == 0 || !tensor_idx.emplace(wire.id, i).second) {
+        if (id == 0 || !tensor_idx.emplace(id, i).second) {
             LOG_ERROR("[%s] tensor %u has a zero or duplicate id %" PRIu64 "\n", __func__, i, wire.id);
             return false;
         }
@@ -2396,7 +2397,8 @@ bool rpc_server::graph_recompute(const rpc_msg_graph_recompute_req & request) {
     if (device >= backends.size()) {
         return false;
     }
-    auto it = stored_graphs[device].find(request.uid);
+    const uint64_t uid = request.uid; // the field is misaligned, do not bind a reference to it
+    auto it = stored_graphs[device].find(uid);
     if (it == stored_graphs[device].end() || it->second.graph == nullptr) {
         LOG_ERROR("[%s] device: %u, graph with uid %" PRIu64 " not found\n", __func__, device, request.uid);
         return false;
