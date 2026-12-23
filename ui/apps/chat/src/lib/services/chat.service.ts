@@ -70,6 +70,9 @@ interface ResumableStreamState {
 	bytesReceived: number;
 	updatedAt: number;
 
+	// message being continued, null when the stream fills the newest reply
+	messageId?: string | null;
+
 	// model frozen at POST time, lets a reload rebuild the exact conv::model identity the
 	// server keyed the session under. null when the POST carried no explicit model
 	model?: string | null;
@@ -1080,11 +1083,12 @@ export class ChatService {
 	static saveStreamState(
 		conversationId: string,
 		bytesReceived: number,
-		model?: string | null
+		model?: string | null,
+		messageId?: string | null
 	): void {
 		if (!conversationId) return;
 
-		ChatService.writeStreamState(conversationId, bytesReceived, model);
+		ChatService.writeStreamState(conversationId, bytesReceived, model, messageId);
 		// record the write so a throttled save landing inside the interval
 		// holds its value pending instead of re-writing
 		ChatService.streamStateSaveTrackers.set(conversationId, {
@@ -1361,6 +1365,10 @@ export class ChatService {
 			}
 		}
 
+		const previousMessageId = conversationId
+			? ChatService.getStreamState(conversationId)?.messageId
+			: undefined;
+
 		try {
 			const headers: Record<string, string> = { ...getJsonHeaders() };
 
@@ -1371,7 +1379,12 @@ export class ChatService {
 				headers[HEADERS.X_CONVERSATION_ID_HEADER] = streamIdentity(conversationId, options.model);
 				// persist the pending stream before the fetch: a reload during the model load or
 				// the prompt processing must still find its way back to the session once it exists
-				ChatService.saveStreamState(conversationId, 0, options.model ?? null);
+				ChatService.saveStreamState(
+					conversationId,
+					0,
+					options.model ?? null,
+					options.continueMessageId ?? null
+				);
 			}
 
 			const response = await fetch(serverUrl(API_CHAT.COMPLETIONS), {
@@ -1379,6 +1392,19 @@ export class ChatService {
 				headers,
 				method: 'POST',
 				signal
+			}).catch((error) => {
+				// the server may still run an earlier session for another reply, a replay of that one
+				// must not go into the message this request failed to continue
+				if (
+					stream &&
+					conversationId &&
+					!isAbortError(error) &&
+					previousMessageId !== options.continueMessageId
+				) {
+					ChatService.saveStreamState(conversationId, 0, options.model ?? null, null);
+				}
+
+				throw error;
 			});
 
 			if (!response.ok) {
@@ -1838,15 +1864,18 @@ export class ChatService {
 		});
 	}
 
-	// write the resume state straight to localStorage, bypassing the throttle
+	// write the resume state straight to localStorage, bypassing the throttle. the message id
+	// belongs to the request, a write without one keeps it
 	private static writeStreamState(
 		conversationId: string,
 		bytesReceived: number,
-		model?: string | null
+		model?: string | null,
+		messageId = ChatService.getStreamState(conversationId)?.messageId
 	): void {
 		try {
 			const state: ResumableStreamState = {
 				bytesReceived,
+				messageId: messageId ?? null,
 				model: model ?? null,
 				updatedAt: Date.now()
 			};

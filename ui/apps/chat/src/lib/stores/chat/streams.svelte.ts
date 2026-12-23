@@ -294,8 +294,15 @@ export class ChatStreamManager {
 		}
 
 		// locate the slot to splice into, create a placeholder assistant message if there is none.
+		// a continued reply is found by its persisted id, it is not always the last one.
 		// we use the conv-scoped findLastAssistantIdx helpers, they only depend on the array
-		let targetIdx = this.findLastAssistantIdx(messages);
+		const continuedId = ChatService.getStreamState(convId)?.messageId;
+
+		let targetIdx = messages.findIndex(
+			(m) => m.id === continuedId && m.role === MessageRole.ASSISTANT
+		);
+
+		if (targetIdx === -1) targetIdx = this.findLastAssistantIdx(messages);
 
 		if (targetIdx === -1) {
 			const lastUserIdx = this.findLastUserIdx(messages);
