@@ -56,6 +56,10 @@ common_chat_params common_chat_params_init_minicpm5(const common_chat_template &
 
         // Response format parser
         if (has_response_format) {
+            // The answer must be bare JSON, so the think block is consumed even when it is not extracted
+            if (!extract_reasoning) {
+                reasoning = p.optional("<think>" + p.until("</think>") + "</think>") + p.space();
+            }
             return generation_prompt + reasoning + p.content(p.schema(p.json(), "response-format", inputs.json_schema));
         }
 
@@ -68,7 +72,7 @@ common_chat_params common_chat_params_init_minicpm5(const common_chat_template &
             });
 
             auto tool_choice = p.choice();
-            foreach_function(inputs.tools, [&](size_t tool_index, const json & tool) {
+            foreach_function(inputs.tools, inputs.tool_choice, [&](size_t tool_index, const json & tool) {
                 const auto &      function = tool.at("function");
                 const std::string name     = function.at("name");
 

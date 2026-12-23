@@ -174,6 +174,18 @@ static void test_whitespace_control(testing & t) {
         "    hello\n"
     );
 
+    test_template(t, "lstrip_blocks keeps a single leading char",
+        "a {% if true %}b{% endif %}",
+        json::object(),
+        "a b"
+    );
+
+    test_template(t, "lstrip_blocks keeps a leading newline",
+        "\n  {% if true %}b{% endif %}",
+        json::object(),
+        "\nb"
+    );
+
     test_template(t, "for loop with trim_blocks",
         "{% for i in items %}\n"
         "{{ i }}\n"
@@ -427,6 +439,25 @@ static void test_loops(testing & t) {
         "{% for i in items %}{% if loop.first %}[{% endif %}{{ i }}{% if loop.last %}]{% endif %}{% endfor %}",
         {{"items", json::array({1, 2, 3})}},
         "[123]"
+    );
+
+    test_template(t, "text in an if body before continue",
+        "{% for i in items %}{% if i == 2 %}two{% continue %}{% endif %}{{ i }}{% endfor %}",
+        {{"items", json::array({1, 2, 3})}},
+        "1two3"
+    );
+
+    test_template(t, "text in nested if bodies before break",
+        "{% for i in items %}{{ i }}{% if i == 2 %}a{% if true %}b{% break %}{% endif %}{% endif %}{% endfor %}",
+        {{"items", json::array({1, 2, 3})}},
+        "12ab"
+    );
+
+    test_template(t, "break in a filter block or a set block drops the captured text",
+        "{% for i in items %}{{ i }}{% if true %}x{% filter upper %}a{% if i == 2 %}b{% break %}{% endif %}{% endfilter %}{% endif %}{% endfor %}|"
+        "{% for i in items %}{{ i }}{% set v %}a{% if i == 2 %}b{% continue %}{% endif %}{% endset %}{{ v }}{% endfor %}",
+        {{"items", json::array({1, 2, 3})}},
+        "1xA2x|1a23a"
     );
 
     test_template(t, "loop.length",
@@ -1788,6 +1819,24 @@ static void test_macros(testing & t) {
         "Hello, John Smith,Hi, Jane Doe"
     );
 
+    test_template(t, "macro with kwarg that skips a default",
+        "{% macro f(a, b=1, c=2) %}[{{ a }},{{ b }},{{ c }}]{% endmacro %}{{ f(1, c=3) }}{{ f(c=9, a=1) }}{{ f(1, x) }}{{ f(1, b=x) }}",
+        json::object(),
+        "[1,1,3][1,1,9][1,,2][1,,2]"
+    );
+
+    test_template(t, "macro default that refers to an earlier parameter",
+        "{% set a = 'x' %}{% macro f(a, b=a, c=b ~ '!') %}[{{ a }},{{ b }},{{ c }}]{% endmacro %}{{ f(1) }}{{ f(1, 2) }}{{ f(1, c=3) }}",
+        json::object(),
+        "[1,1,1!][1,2,2!][1,1,3]"
+    );
+
+    test_template(t, "caller default that refers to an earlier parameter",
+        "{% macro m(x) %}{{ caller(x) }}{% endmacro %}{% call(a, b=a) m(1) %}{{ a }}{{ b }}{% endcall %}",
+        json::object(),
+        "11"
+    );
+
     test_template(t, "macro with unpacked args",
         "{% macro add(a, b, c=0) %}{{ a + b + c }}{% endmacro %}{{ add(*[1, 2]) }},{{ add(1, **{'b': 2, 'c': 3}) }},{{ add(*xs, **kw) }}",
         {{"xs", json::array({1, 2})}, {"kw", {{"c", 5}}}},
@@ -2427,6 +2476,18 @@ static void test_array_methods(testing & t) {
             json::array({2, "y"}),
         })}},
         "z y "
+    );
+
+    test_template(t, "array filters with dotted attribute",
+        "{{ items|selectattr('f.name', 'equalto', 'b')|list|length }} {{ items|map(attribute='f.name')|join(',') }} "
+        "{{ items|map(attribute='f.x.y', default='-')|join(',') }} {{ items|map(attribute='p.0.k')|join(',') }} "
+        "{{ (items|min(attribute='p.0.k')).f.name }} {{ (items|max(attribute='p.0.k')).f.name }} "
+        "{{ items|unique(attribute='f.name')|list|length }} {{ items|sort(attribute='f.name', reverse=true)|map(attribute='f.name')|join(',') }}",
+        {{"items", json::array({
+            {{"f", {{"name", "a"}}}, {"p", json::array({{{"k", 1}}})}},
+            {{"f", {{"name", "b"}}}, {"p", json::array({{{"k", 2}}})}}
+        })}},
+        "1 a,b -,- 1,2 a b 2 b,a"
     );
 
     test_template(t, "array|selectattr ne keeps items without the attribute",

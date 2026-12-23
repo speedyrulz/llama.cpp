@@ -194,7 +194,7 @@ static void test_all(const std::string & title, std::function<void(const TestCas
             "maximum": -5
         })""",
         R"""(
-            root ::= ("-" ([0-4] [0-9]{1,15} | [5-9] [0-9]{0,15}))
+            root ::= ("-" ([1-4] [0-9]{1,15} | [5-9] [0-9]{0,15}))
             space ::= | " " | "\n"{1,2} [ \t]{0,20}
         )"""
     });
@@ -996,7 +996,7 @@ static void test_all(const std::string & title, std::function<void(const TestCas
         })""",
         R"""(
             a-kv ::= "\"a\"" space ":" space number
-            additional-k ::= ["] ( [a] char+ | [^"a] char* )? ["]
+            additional-k ::= ["] ( [a] char+ | ([^"\\\x7F\x00-\x1Fa] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})) char* )? ["]
             additional-kv ::= additional-k ":" space string
             char ::= [^"\\\x7F\x00-\x1F] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})
             decimal-part ::= [0-9]{1,16}
@@ -1021,7 +1021,7 @@ static void test_all(const std::string & title, std::function<void(const TestCas
         R"""(
             a-kv ::= "\"a\"" space ":" space number
             a-rest ::= ( "," space additional-kv )*
-            additional-k ::= ["] ( [a] char+ | [^"a] char* )? ["]
+            additional-k ::= ["] ( [a] char+ | ([^"\\\x7F\x00-\x1Fa] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})) char* )? ["]
             additional-kv ::= additional-k ":" space number
             char ::= [^"\\\x7F\x00-\x1F] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})
             decimal-part ::= [0-9]{1,16}
@@ -1045,7 +1045,7 @@ static void test_all(const std::string & title, std::function<void(const TestCas
             "additionalProperties": {"type": "number"}
         })""",
         R"""(
-            additional-k ::= ["] ( [a] ([l] ([s] ([o] char+ | [^"o] char*) | [^"s] char*) | [n] ([d] char+ | [^"d] char*) | [^"ln] char*) | [^"a] char* )? ["]
+            additional-k ::= ["] ( [a] ([l] ([s] ([o] char+ | ([^"\\\x7F\x00-\x1Fo] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})) char*)? | ([^"\\\x7F\x00-\x1Fs] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})) char*)? | [n] ([d] char+ | ([^"\\\x7F\x00-\x1Fd] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})) char*)? | ([^"\\\x7F\x00-\x1Fln] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})) char*)? | ([^"\\\x7F\x00-\x1Fa] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})) char* )? ["]
             additional-kv ::= additional-k ":" space number
             also-kv ::= "\"also\"" space ":" space number
             also-rest ::= ( "," space additional-kv )*
@@ -1074,7 +1074,7 @@ static void test_all(const std::string & title, std::function<void(const TestCas
             -rest ::= ( "," space a-kv )? a-rest
             a-kv ::= "\"a\"" space ":" space integer
             a-rest ::= ( "," space additional-kv )*
-            additional-k ::= ["] ( [a] char+ | [^"a] char* ) ["]
+            additional-k ::= ["] ( [a] char+ | ([^"\\\x7F\x00-\x1Fa] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})) char* ) ["]
             additional-kv ::= additional-k ":" space integer
             char ::= [^"\\\x7F\x00-\x1F] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})
             integer ::= ("-"? integral-part)
@@ -1100,7 +1100,7 @@ static void test_all(const std::string & title, std::function<void(const TestCas
             a-rest ::= ( "," space aa-kv )? aa-rest
             aa-kv ::= "\"aa\"" space ":" space integer
             aa-rest ::= ( "," space additional-kv )*
-            additional-k ::= ["] ( [a] ([a] char+ | [^"a] char*) | [^"a] char* )? ["]
+            additional-k ::= ["] ( [a] ([a] char+ | ([^"\\\x7F\x00-\x1Fa] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})) char*) | ([^"\\\x7F\x00-\x1Fa] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})) char* )? ["]
             additional-kv ::= additional-k ":" space integer
             char ::= [^"\\\x7F\x00-\x1F] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})
             integer ::= ("-"? integral-part)
@@ -1125,7 +1125,7 @@ static void test_all(const std::string & title, std::function<void(const TestCas
             ab-rest ::= ( "," space ac-kv )? ac-rest
             ac-kv ::= "\"ac\"" space ":" space integer
             ac-rest ::= ( "," space additional-kv )*
-            additional-k ::= ["] ( [a] ([b] char+ | [c] char+ | [^"bc] char*) | [^"a] char* )? ["]
+            additional-k ::= ["] ( [a] ([b] char+ | [c] char+ | ([^"\\\x7F\x00-\x1Fbc] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})) char*)? | ([^"\\\x7F\x00-\x1Fa] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})) char* )? ["]
             additional-kv ::= additional-k ":" space integer
             char ::= [^"\\\x7F\x00-\x1F] | [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4})
             integer ::= ("-"? integral-part)
@@ -1252,10 +1252,12 @@ static void test_all(const std::string & title, std::function<void(const TestCas
             ],
             "definitions": {
                 "foo": {
-                    "properties": {"a": {"type": "number"}}
+                    "properties": {"a": {"type": "number"}},
+                    "required": ["a"]
                 },
                 "bar": {
-                    "properties": {"b": {"type": "number"}}
+                    "properties": {"b": {"type": "number"}},
+                    "required": ["b"]
                 },
                 "bam": {
                     "properties": {"c": {"type": "number"}}
@@ -1672,6 +1674,29 @@ int main() {
         tc.verify(build_grammar([&](const common_grammar_builder & builder) {
             const auto & item = static_cast<const common_chat_schema_object &>(*doc.root).properties.at(0);
             builder.add_schema("root", *item.schema);
+        }));
+    }
+
+    // the documents of two tools can define the same name differently
+    {
+        fprintf(stderr, "- same $defs name in two documents\n");
+        auto doc_a = common_chat_schema_from_json(common_json::parse(R"""({"$ref": "#/$defs/T", "$defs": {"T": {"enum": ["a"]}}})"""));
+        auto doc_b = common_chat_schema_from_json(common_json::parse(R"""({"$ref": "#/$defs/T", "$defs": {"T": {"enum": ["b"]}}})"""));
+        TestCase tc {
+            SUCCESS,
+            "same $defs name in two documents",
+            "",
+            R"""(
+                a ::= ref-defs-T
+                b ::= ref-defs-T0
+                ref-defs-T ::= ("\"a\"")
+                ref-defs-T0 ::= ("\"b\"")
+                space ::= | " " | "\n"{1,2} [ \t]{0,20}
+            )""",
+        };
+        tc.verify(build_grammar([&](const common_grammar_builder & builder) {
+            builder.add_schema("a", *doc_a.root);
+            builder.add_schema("b", *doc_b.root);
         }));
     }
 

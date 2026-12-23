@@ -169,7 +169,8 @@ class common_chat_peg_builder : public common_peg_parser_builder {
     common_peg_parser python_style_tool_calls(const common_json & tools,
                                               bool                           parallel_tool_calls,
                                               bool                           allow_json_literals,
-                                              bool                           allow_undeclared = false);
+                                              bool                           allow_undeclared = false,
+                                              const common_chat_tool_choice & tool_choice = {});
 
   private:
     // Python values plus JSON true/false/null.

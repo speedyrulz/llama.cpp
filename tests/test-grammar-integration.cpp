@@ -631,6 +631,23 @@ static void test_token_sets() {
     );
 
     test_grammar(
+        "skip left factoring inside token sets",
+        R"""(
+            root ::= <[1,2]> | <[1,3]> | <[1,4]> | <[1,5-7]>)""",
+        // Passing strings
+        {
+            token(1),
+            token(4),
+            token(6),
+        },
+        // Failing strings
+        {
+            token(8),
+            token(1) + token(2),
+        }
+    );
+
+    test_grammar(
         "negated token set",
         R"""(
             root ::= <[10]> (!<[11,20-29]>)* <[11]>)""",
@@ -1674,6 +1691,345 @@ static void test_json_schema() {
             R"""({"productId": 1, "productName": "A green door", "price": 12.50, "dimensions": {"length": 785, "width": 250.5, "height": -0.359}, "tags": ["home", "green"]})""", // Tags and dimensions are out of order
             // TODO: The following line should fail, but currently it passes. `uniqueItems` is not supported, as it would likely be too difficult to implement.
             // R"""({"productId": 1, "productName": "A green door", "price": 12.50, "tags": ["home", "green", "home"]})""",
+        }
+    );
+
+    test_schema(
+        "$ref name that is also the rule name of a nested property",
+        R"""({
+            "$ref": "#/$defs/Order_item",
+            "$defs": {
+                "Order_item": {"type": "object", "properties": {"order": {"$ref": "#/$defs/Order"}}, "additionalProperties": false},
+                "Order": {"type": "object", "properties": {"item": {"type": "array", "items": {"$ref": "#/$defs/Order_item"}}}, "additionalProperties": false}
+            }
+        })""",
+        // Passing strings
+        {
+            R"""({"order": {"item": [{}]}})""",
+            R"""({"order": {"item": [{"order": {"item": []}}]}})""",
+        },
+        // Failing strings
+        {
+            R"""({"order": {"item": [[]]}})""",
+        }
+    );
+
+    test_schema(
+        "$ref names that give the same rule name",
+        R"""({
+            "type": "object",
+            "properties": {"a": {"$ref": "#/$defs/T_1"}, "b": {"$ref": "#/$defs/T.1"}},
+            "required": ["a", "b"],
+            "$defs": {"T_1": {"type": "integer", "minimum": 1, "maximum": 3}, "T.1": {"enum": ["x", "y"]}}
+        })""",
+        // Passing strings
+        {
+            R"""({"a": 1, "b": "x"})""",
+        },
+        // Failing strings
+        {
+            R"""({"a": 1, "b": 2})""",
+        }
+    );
+
+    test_schema(
+        "integer with a minimum of 3 digits",
+        R"""({"type": "integer", "minimum": 110})""",
+        // Passing strings
+        {
+            R"""(110)""",
+            R"""(119)""",
+            R"""(200)""",
+            R"""(999)""",
+            R"""(1000)""",
+            R"""(1050)""",
+        },
+        // Failing strings
+        {
+            R"""(11)""",
+            R"""(109)""",
+            R"""(-110)""",
+            R"""(0110)""",
+        }
+    );
+
+    test_schema(
+        "integer with a minimum of 18 digits",
+        R"""({"type": "integer", "minimum": 200000000000000000})""",
+        // Passing strings
+        {
+            R"""(200000000000000000)""",
+            R"""(1000000000000000000)""",
+        },
+        // Failing strings
+        {
+            R"""(199999999999999999)""",
+        }
+    );
+
+    test_schema(
+        "integer with a negative maximum of 3 digits",
+        R"""({"type": "integer", "maximum": -100})""",
+        // Passing strings
+        {
+            R"""(-100)""",
+            R"""(-1000)""",
+        },
+        // Failing strings
+        {
+            R"""(-10)""",
+            R"""(-99)""",
+            R"""(-0100)""",
+            R"""(100)""",
+        }
+    );
+
+    test_schema(
+        "allOf with a type and an enum",
+        R"""({"allOf": [{"type": "string"}, {"enum": ["a", "b"]}]})""",
+        // Passing strings
+        {
+            R"""("a")""",
+            R"""("b")""",
+        },
+        // Failing strings
+        {
+            R"""("c")""",
+            R"""({})""",
+        }
+    );
+
+    test_schema(
+        "allOf with string lengths",
+        R"""({"allOf": [{"type": "string", "minLength": 2}, {"type": "string", "maxLength": 3}]})""",
+        // Passing strings
+        {
+            R"""("ab")""",
+            R"""("abc")""",
+        },
+        // Failing strings
+        {
+            R"""("a")""",
+            R"""("abcd")""",
+            R"""({})""",
+        }
+    );
+
+    test_schema(
+        "allOf with an anyOf",
+        R"""({"allOf": [{"anyOf": [{"enum": ["a"]}, {"type": "null"}]}, {"description": "x"}]})""",
+        // Passing strings
+        {
+            R"""("a")""",
+            R"""(null)""",
+        },
+        // Failing strings
+        {
+            R"""("b")""",
+            R"""({})""",
+        }
+    );
+
+    test_schema(
+        "allOf with a type and an anyOf of suggested values or any string",
+        R"""({"allOf": [{"type": "string"}, {"anyOf": [{"enum": ["a", "b"]}, {"type": "string"}]}]})""",
+        // Passing strings
+        {
+            R"""("a")""",
+            R"""("zzz")""",
+        },
+        // Failing strings
+        {
+            R"""(1)""",
+            R"""({})""",
+        }
+    );
+
+    test_schema(
+        "allOf with a type and an anyOf of enums",
+        R"""({"allOf": [{"type": "string"}, {"anyOf": [{"enum": ["a", "b"]}, {"enum": ["b", "c"]}]}]})""",
+        // Passing strings
+        {
+            R"""("a")""",
+            R"""("b")""",
+            R"""("c")""",
+        },
+        // Failing strings
+        {
+            R"""("d")""",
+        }
+    );
+
+    test_schema(
+        "allOf with a type and a const",
+        R"""({"allOf": [{"type": "string"}, {"const": "a"}]})""",
+        // Passing strings
+        {
+            R"""("a")""",
+        },
+        // Failing strings
+        {
+            R"""("b")""",
+            R"""({})""",
+        }
+    );
+
+    test_schema(
+        "allOf with a type and an anyOf of consts",
+        R"""({"allOf": [{"type": "string"}, {"anyOf": [{"const": "a"}, {"const": "b"}]}]})""",
+        // Passing strings
+        {
+            R"""("a")""",
+            R"""("b")""",
+        },
+        // Failing strings
+        {
+            R"""("c")""",
+        }
+    );
+
+    test_schema(
+        "allOf with a single anyOf of a const and an object",
+        R"""({"allOf": [{"anyOf": [{"const": 1}, {"properties": {"x": {"type": "integer"}}}]}]})""",
+        // Passing strings
+        {
+            R"""(1)""",
+            R"""({"x": 1})""",
+        },
+        // Failing strings
+        {
+            R"""(2)""",
+        }
+    );
+
+    test_schema(
+        "allOf with optional and required properties",
+        R"""({
+            "allOf": [
+                {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}}, "required": ["x"]},
+                {"$ref": "#/$defs/Z"},
+                {"required": ["z"]}
+            ],
+            "$defs": {"Z": {"type": "object", "properties": {"z": {"type": "integer"}, "w": {"type": "integer"}, "v": {"type": "integer"}}, "required": ["w"]}}
+        })""",
+        // Passing strings
+        {
+            R"""({"x": 1, "z": 2, "w": 3})""",
+            R"""({"x": 1, "z": 2, "w": 3, "y": 4})""",
+            R"""({"x": 1, "z": 2, "w": 3, "y": 4, "v": 5})""",
+        },
+        // Failing strings
+        {
+            R"""({})""",
+            R"""({"x": 1, "z": 2})""",
+            R"""({"x": 1, "w": 3})""",
+            R"""({"z": 2, "w": 3})""",
+        }
+    );
+
+    test_schema(
+        "allOf with a $ref to an enum and a description",
+        R"""({"allOf": [{"$ref": "#/$defs/E"}, {"description": "x"}], "$defs": {"E": {"enum": ["a", "b"]}}})""",
+        // Passing strings
+        {
+            R"""("a")""",
+        },
+        // Failing strings
+        {
+            R"""("c")""",
+            R"""({})""",
+        }
+    );
+
+    test_schema(
+        "regexp with a quantifier after an escape",
+        R"""({"type": "string", "pattern": "^v1\\.?a\\+{2}$"})""",
+        // Passing strings
+        {
+            R"""("v1a++")""",
+            R"""("v1.a++")""",
+        },
+        // Failing strings
+        {
+            R"""("a++")""",
+            R"""("v1a+a+")""",
+        }
+    );
+
+    test_schema(
+        "regexp with a quantifier after a multibyte char",
+        R"""({"type": "string", "pattern": "^a\u00e9+$"})""",
+        // Passing strings
+        {
+            "\"a\u00e9\"",
+            "\"a\u00e9\u00e9\"",
+        },
+        // Failing strings
+        {
+            R"""("a")""",
+            "\"a\u00e9a\u00e9\"",
+        }
+    );
+
+    test_schema(
+        "additional props next to names with special chars",
+        R"""({
+            "type": "object",
+            "properties": {"items[]": {"type": "string"}, "foo-bar": {"type": "string"}, "foozbar": {"type": "string"}, "^": {"type": "string"}},
+            "additionalProperties": {"type": "integer"}
+        })""",
+        // Passing strings
+        {
+            R"""({"items[]": "x", "q": 1})""",
+            R"""({"foo0": 1})""",
+            R"""({"foo+a": 1})""",
+            R"""({"fo": 1})""",
+            R"""({"^a": 1})""",
+            R"""({"a\n": 1})""",
+            R"""({"\n": 1})""",
+        },
+        // Failing strings
+        {
+            R"""({"items[]": 1})""",
+            R"""({"foo-bar": 1})""",
+            R"""({"^": 1})""",
+            R"""({"\": 1})""",
+            R"""({"\q": 1})""",
+        }
+    );
+
+    test_schema(
+        "additional props next to names with escaped chars",
+        R"""({
+            "type": "object",
+            "properties": {"a\"b": {"type": "string"}, "c\\d": {"type": "string"}, "e\n": {"type": "string"}, "f\u0001": {"type": "string"}},
+            "additionalProperties": {"type": "integer"}
+        })""",
+        // Passing strings
+        {
+            R"""({"a\"b": "x", "c\\d": "x", "e\n": "x", "f\u0001": "x", "q": 1})""",
+            R"""({"a": 1})""",
+            R"""({"a\"": 1})""",
+            R"""({"a\"c": 1})""",
+            R"""({"a\"bc": 1})""",
+            R"""({"a\\": 1})""",
+            R"""({"c\\": 1})""",
+            R"""({"c\"": 1})""",
+            R"""({"e\nn": 1})""",
+            R"""({"e\r": 1})""",
+        },
+        // Failing strings
+        {
+            R"""({"a"": 1})""",
+            R"""({"a"b": 1})""",
+            R"""({"a"bc": 1})""",
+            R"""({"a\"b": 1})""",
+            R"""({"a\": 1})""",
+            R"""({"c\d": 1})""",
+            R"""({"c\\d": 1})""",
+            R"""({"e\n": 1})""",
+            "{\"e\nn\": 1}",
+            "{\"f\001a\": 1}",
         }
     );
 

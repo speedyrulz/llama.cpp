@@ -142,17 +142,33 @@ class common_chat_schema_builder {
         return node;
     }
 
-    common_chat_schema_ptr build_object(const common_json & schema, const std::string & path) {
-        auto node = std::make_unique<common_chat_schema_object>();
-
-        std::unordered_set<std::string> required;
-        if (schema.contains("required") && schema.at("required").is_array()) {
+    static void add_required(const common_json & schema, std::unordered_set<std::string> & required) {
+        if (schema.is_object() && schema.contains("required") && schema.at("required").is_array()) {
             for (const auto & name : schema.at("required")) {
                 if (name.is_string()) {
                     required.insert(name.get<std::string>());
                 }
             }
         }
+    }
+
+    common_chat_schema_ptr build_all_of(const common_json & schema, const std::string & path) {
+        const common_json & alts = schema.at("allOf");
+        auto node = build_alternatives<common_chat_schema_all_of>(alts, path + "/allOf");
+        // a child with only a "required" list has no node that could keep it
+        auto & required = static_cast<common_chat_schema_all_of &>(*node).required;
+        add_required(schema, required);
+        for (const auto & alt : alts) {
+            add_required(alt, required);
+        }
+        return node;
+    }
+
+    common_chat_schema_ptr build_object(const common_json & schema, const std::string & path) {
+        auto node = std::make_unique<common_chat_schema_object>();
+
+        std::unordered_set<std::string> required;
+        add_required(schema, required);
 
         if (schema.contains("properties")) {
             const common_json & properties = schema.at("properties");
@@ -307,7 +323,7 @@ class common_chat_schema_builder {
                 return build_object(schema, path);
             }
             if (schema.contains("allOf")) {
-                return build_alternatives<common_chat_schema_all_of>(schema.at("allOf"), path + "/allOf");
+                return build_all_of(schema, path);
             }
             if (schema.contains("items") || schema.contains("prefixItems")) {
                 return build_array(schema, path);
@@ -319,13 +335,13 @@ class common_chat_schema_builder {
         }
         if (type_name == "object") {
             if (!has_properties && schema.contains("allOf")) {
-                return build_alternatives<common_chat_schema_all_of>(schema.at("allOf"), path + "/allOf");
+                return build_all_of(schema, path);
             }
             return build_object(schema, path);
         }
         if (type_name == "string") {
             if (schema.contains("allOf")) {
-                return build_alternatives<common_chat_schema_all_of>(schema.at("allOf"), path + "/allOf");
+                return build_all_of(schema, path);
             }
             return build_string(schema, path);
         }

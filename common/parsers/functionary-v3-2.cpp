@@ -28,9 +28,7 @@ common_chat_params common_chat_params_init_functionary_v3_2(const common_chat_te
         // Generation prompt ends with ">>>" so model outputs recipient immediately
 
         // Build content parser for >>>all\n{content}
-        // When tools are present, content stops before the next ">>>" (tool call)
         // When no tools, content goes until end
-        auto content_until_tool = p.literal("all\n") + p.content(p.until(">>>"));
         auto content_until_end  = p.literal("all\n") + p.content(p.rest());
         auto generation_prompt  = p.literal("<|start_header_id|>assistant<|end_header_id|>\n\n>>>");
 
@@ -42,7 +40,8 @@ common_chat_params common_chat_params_init_functionary_v3_2(const common_chat_te
 
         // Build tool call parsers for each available function
         auto tool_choice = p.choice();
-        foreach_function(inputs.tools, [&](size_t tool_index, const json & tool) {
+        std::vector<std::string> tool_starts;
+        foreach_function(inputs.tools, inputs.tool_choice, [&](size_t tool_index, const json & tool) {
             const auto & function = tool.at("function");
             std::string  name     = function.at("name");
             const auto   schema   = common_chat_tool_parameters(function);
@@ -53,25 +52,22 @@ common_chat_params common_chat_params_init_functionary_v3_2(const common_chat_te
                 p.tool_args(p.schema(p.json(), "tool-" + std::to_string(tool_index) + "-schema", schema))
             );
 
+            tool_starts.push_back(">>>" + name + "\n");
             tool_choice |= p.rule("tool-" + std::to_string(tool_index), tool_parser);
         });
 
+        // When tools are present, content stops before the next ">>>" that is followed by a tool name
+        auto content_until_tool = p.literal("all\n") + p.content(p.until_one_of(tool_starts)) + p.literal(">>>");
         auto content_only = content_until_end;
-        auto tools_only = p.trigger_rule("tools", p.one_or_more(tool_choice));
+        auto tools_only = p.trigger_rule("tools", inputs.parallel_tool_calls ?
+            tool_choice + p.zero_or_more(p.literal(">>>") + tool_choice) : tool_choice);
         auto content_and_tools = content_until_tool + tools_only;
 
         auto ret = p.eps();
         if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {
-            if (inputs.parallel_tool_calls) {
-                ret = p.choice({ content_and_tools, tools_only }) + p.end();
-            } else {
-                ret = p.choice({ content_until_tool + tool_choice, tools_only }) + p.end();
-            }
-        } else if (inputs.parallel_tool_calls) {
-            ret = p.choice({ content_and_tools, content_only, tools_only }) + p.end();
+            ret = p.choice({ content_and_tools, tools_only }) + p.end();
         } else {
-            auto content_and_tool = content_until_tool + tool_choice;
-            ret = p.choice({ content_and_tool, content_only, tool_choice }) + p.end();
+            ret = p.choice({ content_and_tools, content_only, tools_only }) + p.end();
         }
         return generation_prompt + ret;
     });
@@ -83,11 +79,19 @@ common_chat_params common_chat_params_init_functionary_v3_2(const common_chat_te
             data.parser.build_grammar(builder, data.grammar_lazy);
         });
 
-        // Grammar trigger for when the model starts outputting a tool call
-        // (after the initial ">>>" in the generation prompt but recipient other than "all")
+        // Grammar trigger for when the model starts outputting a tool call. The grammar starts at the
+        // tool name, so the group leaves out the ">>>"
+        std::string names;
+        foreach_function(inputs.tools, inputs.tool_choice, [&](size_t, const json & tool) {
+            names += (names.empty() ? "" : "|") + regex_escape(tool.at("function").at("name").get<std::string>());
+        });
         data.grammar_triggers = {
-            { COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN, ">>>(?!all)" }
+            { COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN, ">>>((?:" + names + ")\\n)" }
         };
+        if (!inputs.has_continuation()) {
+            // The ">>>" of the first recipient is in the generation prompt, which the trigger does not see
+            data.grammar_triggers.push_back({ COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN_FULL, "((?:" + names + ")\\n)[\\s\\S]*" });
+        }
     }
 
     return data;

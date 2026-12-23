@@ -341,7 +341,7 @@ static value tojson(const func_args & args) {
     return res;
 }
 
-static value & get_attribute(const value & val, const value & attr, value & default_val) {
+static value & get_attribute_part(const value & val, const value & attr, value & default_val) {
     if (!attr->is_undefined()) {
         if (is_val<value_array>(val)) {
             value idx = attr;
@@ -363,6 +363,27 @@ static value & get_attribute(const value & val, const value & attr, value & defa
         }
     }
     return default_val;
+}
+
+// same as jinja2: the parts of 'a.b.0' are looked up one after the other
+static value & get_attribute(const value & val, const value & attr, value & default_val) {
+    const std::string path = is_val<value_string>(attr) ? attr->as_string().str() : "";
+    size_t dot = path.find('.');
+    if (dot == std::string::npos) {
+        return get_attribute_part(val, attr, default_val);
+    }
+    value missing = nullptr;
+    const value * cur = &val;
+    size_t start = 0;
+    while (dot != std::string::npos) {
+        cur = &get_attribute_part(*cur, mk_val<value_string>(path.substr(start, dot - start)), missing);
+        if (!*cur) {
+            return default_val;
+        }
+        start = dot + 1;
+        dot = path.find('.', start);
+    }
+    return get_attribute_part(*cur, mk_val<value_string>(path.substr(start)), default_val);
 }
 
 template<bool is_reject, bool lookup_attr>
