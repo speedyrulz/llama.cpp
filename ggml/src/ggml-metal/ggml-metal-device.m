@@ -1842,9 +1842,8 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
         case GGML_OP_UPSCALE:
             return op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_POOL_1D:
-            return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_POOL_2D:
-            return op->src[0]->type == GGML_TYPE_F32;
+            return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_PAD:
         case GGML_OP_PAD_REFLECT_1D:
         case GGML_OP_TIMESTEP_EMBEDDING:
@@ -2029,8 +2028,9 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
         case GGML_OP_SSM_CONV:
             return has_simdgroup_reduction && op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32;
         case GGML_OP_RWKV_WKV6:
+            return op->src[0]->ne[0] == 64; // the kernel hardcodes the head size
         case GGML_OP_RWKV_WKV7:
-            return true;
+            return op->src[2]->ne[0] == 64; // the kernel hardcodes the head size
         case GGML_OP_GATED_DELTA_NET:
             return has_simdgroup_reduction && op->src[0]->type == GGML_TYPE_F32 && op->src[2]->ne[0] % 32 == 0;
         case GGML_OP_SOLVE_TRI:
