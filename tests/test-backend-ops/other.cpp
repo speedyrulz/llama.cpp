@@ -786,14 +786,15 @@ struct test_count_equal : public test_case {
     const ggml_type type;
     const std::array<int64_t, 4> ne;
     const bool same_src;
+    const bool view; // compare non-contiguous views
 
     std::string vars() override {
-        return VARS_TO_STR3(type, ne, same_src);
+        return VARS_TO_STR4(type, ne, same_src, view);
     }
 
     test_count_equal(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {4, 500, 1, 1}, bool same_src = false)
-        : type(type), ne(ne), same_src(same_src) {}
+            std::array<int64_t, 4> ne = {4, 500, 1, 1}, bool same_src = false, bool view = false)
+        : type(type), ne(ne), same_src(same_src), view(view) {}
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
         ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
@@ -807,6 +808,11 @@ struct test_count_equal : public test_case {
 
         ggml_tensor * b_argmax = ggml_argmax(ctx, b);
         ggml_set_name(b_argmax, "b_argmax");
+
+        if (view) {
+            a_argmax = ggml_view_2d(ctx, a_argmax, 6, ne[1]/10, 10*a_argmax->nb[0], 0);
+            b_argmax = ggml_view_2d(ctx, b_argmax, 6, ne[1]/10, 10*b_argmax->nb[0], 0);
+        }
 
         ggml_tensor * out = ggml_count_equal(ctx, a_argmax, same_src ? a_argmax : b_argmax);
         ggml_set_name(out, "out");
@@ -4237,6 +4243,7 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     }
 
     for (bool same_src : {false, true}) {
+        test_cases.emplace_back(new test_count_equal(GGML_TYPE_F32, {4,  500, 1, 1}, same_src, true));
         test_cases.emplace_back(new test_count_equal(GGML_TYPE_F32, {4,  500, 1, 1}, same_src));
         test_cases.emplace_back(new test_count_equal(GGML_TYPE_F32, {4, 5000, 1, 1}, same_src));
     }
