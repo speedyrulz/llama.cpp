@@ -411,6 +411,81 @@ struct case_rollback_bound : ctx_test {
     }
 };
 
+// roll back a sequence, then copy it, keep another one or remove its remaining part before the rollback is consumed
+// the copy must continue from the rolled back state, a removed sequence must start from an empty one
+struct case_rollback_seq_ops : ctx_test {
+    test_group group() const override { return TEST_GROUP_RS; }
+
+    const char * name() const override { return "rollback_seq"; }
+
+    const char * description() const override {
+        return "seq_cp, seq_keep and seq_rm of a sequence with a pending rollback match a reference context";
+    }
+
+    case_result run(model_run & mr) const override {
+        const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(mr.model));
+
+        // the removed tokens cross DSV4's ratio-4 compressor boundary
+        constexpr llama_pos n_keep   = 6;
+        constexpr llama_pos n_prompt = 9;
+
+        for (const std::string op : { "seq_cp", "seq_keep", "seq_rm" }) {
+            ctx_opts opts;
+            opts.n_ctx      = 256;
+            opts.n_seq_max  = 2;
+            opts.n_rs_seq   = 8;
+            opts.kv_unified = op == "seq_keep"; // the KV cache keeps the cells of the other streams on seq_keep
+
+            llama_context_ptr ctx     = mr.ctx(opts);
+            llama_context_ptr ctx_ref = mr.ctx(opts);
+            if (!ctx || !ctx_ref) {
+                return case_result::fail();
+            }
+            if (llama_n_rs_seq(ctx.get()) < n_prompt - n_keep) {
+                return case_result::skip("n_rs_seq is too small");
+            }
+
+            llama_memory_t mem = llama_get_memory(ctx.get());
+
+            CTX_REQUIRE(decode_gen(ctx.get(), n_vocab, 0, 0, n_keep - 1) &&
+                        decode_gen(ctx.get(), n_vocab, 0, n_keep - 1, n_prompt) &&
+                        llama_memory_seq_rm(mem, 0, n_keep, -1),
+                    "the prefill / rollback failed");
+
+            const bool copy = op == "seq_cp";
+            if (copy) {
+                CTX_REQUIRE(decode_gen(ctx_ref.get(), n_vocab, 0, 0, n_keep - 1) &&
+                            decode_gen(ctx_ref.get(), n_vocab, 0, n_keep - 1, n_keep),
+                        "the reference prefill failed");
+
+                llama_memory_seq_cp(mem, 0, 1, -1, -1);
+                CTX_REQUIRE(llama_state_get_size(ctx.get()) > 0, "no state size after the copy");
+            } else if (op == "seq_keep") {
+                llama_memory_seq_keep(mem, 1);
+            } else if (!llama_memory_seq_rm(mem, 0, 0, n_keep)) {
+                continue; // a bounded removal can be refused
+            }
+
+            const llama_pos p0 = copy ? n_keep : 0;
+            for (llama_pos pos = p0; pos < p0 + 8; ++pos) {
+                const llama_token tok = gen_token(n_vocab, 0, pos);
+
+                std::vector<float> logits;
+                std::vector<float> logits_ref;
+                CTX_REQUIRE(decode_one(ctx.get(), tok, pos, copy ? 1 : 0) && decode_one(ctx_ref.get(), tok, pos) &&
+                            get_current_logits(ctx.get(), logits) && get_current_logits(ctx_ref.get(), logits_ref),
+                        op + ": the decode failed at pos " + std::to_string(pos));
+
+                const logits_diff diff = compare_logits(logits.data(), logits_ref.data(), logits.size());
+                CTX_REQUIRE(diff.nmse() <= 1e-6,
+                        op + ": logits mismatch at pos " + std::to_string(pos) + " (nmse " + std::to_string(diff.nmse()) + ")");
+            }
+        }
+
+        return case_result::pass();
+    }
+};
+
 // decode a prompt into seq 0, share its cells with the other sequences, then keep decoding all of them
 struct case_shared_seq_reserve : ctx_test {
     enum share_mode {
@@ -580,6 +655,7 @@ std::vector<ctx_test_ptr> make_rs_cases() {
 
     cases.push_back(std::make_unique<case_rollback>());
     cases.push_back(std::make_unique<case_rollback_bound>());
+    cases.push_back(std::make_unique<case_rollback_seq_ops>());
     cases.push_back(std::make_unique<case_multi_seq_split_replay>());
     cases.push_back(std::make_unique<case_shared_seq_reserve>(case_shared_seq_reserve::SHARE_CP));
     cases.push_back(std::make_unique<case_shared_seq_reserve>(case_shared_seq_reserve::SHARE_CP_FULL));

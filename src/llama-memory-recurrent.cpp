@@ -265,6 +265,7 @@ bool llama_memory_recurrent::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos
             // invalidate tails which will be cleared
             if (p0 <= cell.pos && cell.pos < p1) {
                 tail_id = -1;
+                set_rs_idx(seq_id, 0);
             }
         }
     } else {
@@ -340,6 +341,8 @@ void llama_memory_recurrent::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id
             cell_src.seq_id.insert(seq_id_dst);
             tail_dst.tail = tail_src.tail;
         }
+        // the copy shares the pending rollback of the source
+        set_rs_idx(seq_id_dst, tail_src.tail >= 0 ? rs_idx[seq_id_src] : 0);
     }
 }
 
@@ -349,6 +352,9 @@ void llama_memory_recurrent::seq_keep(llama_seq_id seq_id) {
     for (uint32_t i = 0; i < size; ++i) {
         if ((llama_seq_id) i != seq_id) {
             cells[i].tail = -1;
+            if (i < rs_idx.size()) {
+                rs_idx[i] = 0;
+            }
         }
 
         if (!cells[i].has_seq_id(seq_id)) {
@@ -1541,8 +1547,12 @@ int32_t llama_memory_recurrent_context::s_copy(int i) const {
         const llama_seq_id seq = *mem->cells[cell_idx].seq_id.begin();
         if (seq >= 0 && (size_t) seq < mem->rs_idx.size()) {
             idx = mem->rs_idx[seq];
-            // reset rollback idx
-            mem->rs_idx[seq] = 0;
+        }
+        // reset rollback idx of all sequences that share the cell
+        for (const llama_seq_id seq_id : mem->cells[cell_idx].seq_id) {
+            if (seq_id >= 0 && (size_t) seq_id < mem->rs_idx.size()) {
+                mem->rs_idx[seq_id] = 0;
+            }
         }
     }
     return (int32_t)(idx * mem->size) + src0;
