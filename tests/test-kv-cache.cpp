@@ -1,8 +1,15 @@
+#include "llama-io.h"
 #include "llama-kv-cache.h"
+#include "llama-kv-cache-dsa.h"
+#include "llama-kv-cache-iswa.h"
+#include "llama-memory-hybrid.h"
+#include "llama-memory-recurrent.h"
 #include "llama-model.h"
 
 #include <algorithm>
+#include <cstring>
 #include <numeric>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -15,6 +22,113 @@ static void init_model(llama_model & model, uint32_t n_layer) {
     model.hparams.n_head_kv_arr.fill(1);
     std::iota(model.hparams.kv_source_impl.begin(), model.hparams.kv_source_impl.end(), 0);
     model.layers.resize(n_layer);
+}
+
+// a ubatch of n consecutive tokens of one sequence
+struct test_ubatch {
+    std::vector<llama_token>    token;
+    std::vector<llama_pos>      pos;
+    std::vector<int32_t>        n_seq_id;
+    std::vector<llama_seq_id>   seq_id;
+    std::vector<llama_seq_id *> seq_ids;
+
+    llama_ubatch ubatch = {};
+
+    test_ubatch(llama_seq_id seq, llama_pos p0, uint32_t n) : token(n, 1), pos(n), n_seq_id(n, 1), seq_id(1, seq), seq_ids(n, seq_id.data()) {
+        std::iota(pos.begin(), pos.end(), p0);
+
+        ubatch.b_equal_seqs = 1;
+        ubatch.n_tokens     = n;
+        ubatch.n_seq_tokens = n;
+        ubatch.n_seqs       = 1;
+        ubatch.n_seqs_unq   = 1;
+        ubatch.n_pos        = 1;
+        ubatch.token        = token.data();
+        ubatch.pos          = pos.data();
+        ubatch.n_seq_id     = n_seq_id.data();
+        ubatch.seq_id       = seq_ids.data();
+        ubatch.seq_id_unq   = seq_id.data();
+    }
+};
+
+struct test_io_write : public llama_io_write_i {
+    std::vector<uint8_t> data;
+
+    void write(const void * src, size_t size) override {
+        data.insert(data.end(), (const uint8_t *) src, (const uint8_t *) src + size);
+    }
+
+    void write_tensor(ggml_tensor * tensor, size_t offset, size_t size) override {
+        data.resize(data.size() + size);
+        ggml_backend_tensor_get(tensor, data.data() + data.size() - size, offset, size);
+    }
+
+    size_t n_bytes() override { return data.size(); }
+};
+
+struct test_io_read : public llama_io_read_i {
+    const std::vector<uint8_t> & data;
+    size_t pos = 0;
+
+    test_io_read(const std::vector<uint8_t> & data) : data(data) {}
+
+    void read(void * dst, size_t size) override {
+        if (size > data.size() - pos) {
+            throw std::runtime_error("out of data");
+        }
+        memcpy(dst, data.data() + pos, size);
+        pos += size;
+    }
+
+    void read_tensor(ggml_tensor * tensor, size_t offset, size_t size) override {
+        std::vector<uint8_t> tmp(size);
+        read(tmp.data(), size);
+        ggml_backend_tensor_set(tensor, tmp.data(), offset, size);
+    }
+
+    size_t n_bytes() override { return pos; }
+};
+
+static void add_tokens(llama_kv_cache & kv, llama_seq_id seq_id, llama_pos p0, uint32_t n) {
+    test_ubatch tu(seq_id, p0, n);
+    const auto sinfo = kv.find_slot(tu.ubatch, false);
+    GGML_ASSERT(!sinfo.empty());
+    kv.apply_ubatch(sinfo, tu.ubatch);
+}
+
+static void add_tokens(llama_memory_recurrent & rs, llama_seq_id seq_id, llama_pos p0, uint32_t n) {
+    GGML_ASSERT(rs.find_slot(test_ubatch(seq_id, p0, n).ubatch));
+}
+
+// restore seq 0 from a state that is cut at every offset, part_a and part_b are the caches inside mem
+template <typename A, typename B>
+static void test_failed_restore(llama_memory_i & mem, A & part_a, B & part_b) {
+    const auto add = [&](llama_seq_id seq_id, uint32_t n) {
+        add_tokens(part_a, seq_id, 0, n);
+        add_tokens(part_b, seq_id, 0, n);
+    };
+    add(0, 4);
+    add(1, 2);
+
+    test_io_write io_full;
+    mem.state_write(io_full, 0, 0);
+
+    for (size_t size = 0; size < io_full.data.size(); size += 4) {
+        const std::vector<uint8_t> data(io_full.data.begin(), io_full.data.begin() + size);
+        test_io_read io(data);
+
+        bool failed = false;
+        try {
+            mem.state_read(io, 0, 0);
+        } catch (const std::runtime_error &) {
+            failed = true;
+        }
+        GGML_ASSERT(failed);
+        GGML_ASSERT(part_a.seq_pos_max(0) == -1 && part_a.seq_pos_max(1) == 1);
+        GGML_ASSERT(part_b.seq_pos_max(0) == -1 && part_b.seq_pos_max(1) == 1);
+
+        add(0, 4);
+    }
 }
 
 int main() {
@@ -48,6 +162,12 @@ int main() {
              2,  4,  5, 70, 71,
         };
         GGML_ASSERT(rows == expected);
+
+        // the K-shift is the new position minus the old one, for add and div alike
+        cells.pos_add(4, -2);
+        GGML_ASSERT(cells.pos_get(4) == 10 && cells.get_shift(4) == -2);
+        cells.pos_div(4, 2);
+        GGML_ASSERT(cells.pos_get(4) == 5 && cells.get_shift(4) == -7);
     }
 
     llama_backend_init();
@@ -269,6 +389,133 @@ int main() {
             GGML_ASSERT(kv.seq_pos_min(0) == kv.seq_pos_min(1));
             GGML_ASSERT(kv.seq_pos_max(0) - kv.seq_pos_min(0) + 1 >= (llama_pos) n_swa);
         }
+    }
+
+    // prepare() only looks for slots, it must not remove cells that the first ubatches still need
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
+        init_model(*model, 1);
+
+        llama_kv_cache kv(*model, false, model->hparams, GGML_TYPE_F16, GGML_TYPE_F16,
+                false, false, true, 8, 2, 4, LLAMA_SWA_TYPE_STANDARD, nullptr, nullptr, nullptr, nullptr);
+
+        // free a cell in the middle, so that pos 7 sits before pos 4-6
+        add_tokens(kv, 0, 0, 4);
+        add_tokens(kv, 1, 0, 1);
+        add_tokens(kv, 0, 4, 3);
+        kv.seq_rm(1, -1, -1);
+        add_tokens(kv, 0, 7, 1);
+
+        // the second ubatch takes the cell of pos 7, the first one still has pos 5-7 in its window
+        test_ubatch u0(0,  8, 4);
+        test_ubatch u1(0, 12, 2);
+        GGML_ASSERT(kv.prepare({ u0.ubatch, u1.ubatch }).size() == 2);
+        GGML_ASSERT(kv.seq_pos_min(0) == 0 && kv.seq_pos_max(0) == 7);
+        kv.seq_rm(0, -1, 5);
+        GGML_ASSERT(kv.seq_pos_min(0) == 5);
+    }
+
+    // seq_keep() removes the other sequences from all streams
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
+        init_model(*model, 1);
+
+        for (const bool unified : { true, false }) {
+            llama_kv_cache kv(*model, false, model->hparams, GGML_TYPE_F16, GGML_TYPE_F16,
+                    false, false, unified, 32, 3, 0, LLAMA_SWA_TYPE_NONE, nullptr, nullptr, nullptr, nullptr);
+
+            add_tokens(kv, 0, 0, 4);
+            add_tokens(kv, 1, 0, 3);
+            add_tokens(kv, 2, 0, 2);
+            kv.seq_keep(1);
+            GGML_ASSERT(kv.seq_pos_max(0) == -1 && kv.seq_pos_max(2) == -1);
+            GGML_ASSERT(kv.seq_pos_min(1) ==  0 && kv.seq_pos_max(1) ==  2);
+        }
+    }
+
+    // restoring the state of an empty sequence empties the destination, and only that one
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
+        init_model(*model, 1);
+
+        for (const bool unified : { true, false }) {
+            llama_kv_cache kv(*model, false, model->hparams, GGML_TYPE_F16, GGML_TYPE_F16,
+                    false, false, unified, 32, 2, 0, LLAMA_SWA_TYPE_NONE, nullptr, nullptr, nullptr, nullptr);
+
+            test_io_write io_empty;
+            kv.state_write(io_empty, 0, 0);
+
+            add_tokens(kv, 0, 0, 8);
+            add_tokens(kv, 1, 0, 4);
+
+            test_io_read io(io_empty.data);
+            kv.state_read(io, 0, 0);
+            GGML_ASSERT(kv.seq_pos_max(0) == -1 && kv.seq_pos_max(1) == 3);
+        }
+    }
+
+    // a negative seq_id matches any sequence
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_MAMBA, llama_model_default_params()));
+        init_model(*model, 1);
+
+        llama_memory_recurrent rs(*model, false, GGML_TYPE_F32, GGML_TYPE_F32, false, 2, 2, 0, false,
+                [](int32_t) { return false; });
+
+        for (int i = 0; i < 2; ++i) {
+            GGML_ASSERT(rs.find_slot(test_ubatch(0, 0, 8).ubatch));
+            GGML_ASSERT(rs.find_slot(test_ubatch(1, 0, 4).ubatch));
+            GGML_ASSERT(rs.seq_pos_max(0) == 7 && rs.seq_pos_max(1) == 3);
+
+            // a part of every sequence cannot be removed
+            GGML_ASSERT(!rs.seq_rm(-1, 2, -1));
+            GGML_ASSERT(!rs.seq_rm(2, -1, -1));
+            GGML_ASSERT(rs.seq_pos_max(0) == 7 && rs.seq_pos_max(1) == 3);
+
+            GGML_ASSERT(rs.seq_rm(-1, -1, -1));
+            GGML_ASSERT(rs.seq_pos_max(0) == -1 && rs.seq_pos_max(1) == -1);
+        }
+    }
+
+    // a failed restore leaves the sequence empty in both caches, wherever the data ends
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_GEMMA3, llama_model_default_params()));
+        init_model(*model, 2);
+        model->hparams.n_embd_head_k_swa = 4;
+        model->hparams.n_embd_head_v_swa = 4;
+        model->hparams.n_swa             = 8;
+        model->hparams.swa_type          = LLAMA_SWA_TYPE_STANDARD;
+        model->hparams.is_swa_impl[1]    = true;
+
+        llama_kv_cache_iswa kv(*model, false, GGML_TYPE_F16, GGML_TYPE_F16,
+                false, false, false, true, 32, 2, 8, nullptr, nullptr, nullptr, nullptr);
+
+        test_failed_restore(kv, *kv.get_base(), *kv.get_swa());
+    }
+
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
+        init_model(*model, 1);
+        model->hparams.indexer_head_size = 4;
+
+        llama_kv_cache_dsa kv(*model, false, GGML_TYPE_F16, GGML_TYPE_F16,
+                false, false, true, 32, 2, 0, LLAMA_SWA_TYPE_NONE, nullptr, nullptr, nullptr);
+
+        test_failed_restore(kv, *kv.get_mla(), *kv.get_lid());
+    }
+
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_JAMBA, llama_model_default_params()));
+        init_model(*model, 2);
+        model->hparams.ssm_d_conv      = 4;
+        model->hparams.ssm_d_inner     = 4;
+        model->hparams.ssm_d_state     = 2;
+        model->hparams.is_recr_impl[1] = true;
+
+        llama_memory_hybrid kv(*model, false, GGML_TYPE_F16, GGML_TYPE_F16, false, 32, 0, LLAMA_SWA_TYPE_NONE,
+                GGML_TYPE_F32, GGML_TYPE_F32, 2, 2, 0, false, false, true);
+
+        test_failed_restore(kv, *kv.get_mem_attn(), *kv.get_mem_recr());
     }
 
     llama_backend_free();

@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -138,6 +139,9 @@ static void split_params_parse_ex(int argc, const char ** argv, split_params & p
             }
             params.mode = MODE_TENSOR;
             params.n_split_tensors = atoi(argv[arg_idx]);
+            if (params.n_split_tensors <= 0) {
+                throw std::invalid_argument("error: --split-max-tensors must be a positive value");
+            }
         } else if (arg == "--split-max-size") {
             if (++arg_idx >= argc) {
                 invalid_param = true;
@@ -239,6 +243,8 @@ struct split_strategy {
             // Save all metadata in first split only
             if (i_split == 0) {
                 gguf_set_kv(ctx_out, ctx_gguf);
+                // the output is laid out with the default alignment
+                gguf_remove_key(ctx_out, GGUF_KEY_GENERAL_ALIGNMENT);
             }
             gguf_set_val_u16(ctx_out, LLM_KV_SPLIT_NO, i_split);
             gguf_set_val_u16(ctx_out, LLM_KV_SPLIT_COUNT, 0); // placeholder
@@ -315,9 +321,20 @@ struct split_strategy {
     void write() {
         int i_split = 0;
         int n_split = ctx_outs.size();
+        char split_path[PATH_MAX] = {0};
+
+        // the input file is read while the splits are written, so no split can be the input file
+        for (int i = 0; i < n_split; ++i) {
+            llama_split_path(split_path, sizeof(split_path), params.output.c_str(), i, n_split);
+            std::error_code ec;
+            if (std::filesystem::equivalent(params.input, split_path, ec)) {
+                fprintf(stderr, "error: output file %s is also the input file\n", split_path);
+                exit(EXIT_FAILURE);
+            }
+        }
+
         for (auto & ctx_out : ctx_outs) {
             // construct file path
-            char split_path[PATH_MAX] = {0};
             llama_split_path(split_path, sizeof(split_path), params.output.c_str(), i_split, n_split);
 
             // open the output file
@@ -507,6 +524,8 @@ static void gguf_merge(const split_params & split_params) {
 
             // Set metadata from the first split
             gguf_set_kv(ctx_out, ctx_gguf);
+            // the output is laid out with the default alignment
+            gguf_remove_key(ctx_out, GGUF_KEY_GENERAL_ALIGNMENT);
         }
 
         auto n_tensors = gguf_get_n_tensors(ctx_gguf);

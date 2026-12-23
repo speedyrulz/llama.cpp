@@ -210,13 +210,17 @@ bool llama_memory_recurrent::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos
         p1 = std::numeric_limits<llama_pos>::max();
     }
 
-    if ((uint32_t) seq_id >= this->n_seq_max) {
+    if (seq_id >= 0 && (uint32_t) seq_id >= this->n_seq_max) {
         LLAMA_LOG_ERROR("%s: invalid seq_id (%d) - larger than n_seq_max (%d)\n", __func__, seq_id, this->n_seq_max);
         return false;
     }
 
     const bool rm_all = p0 == 0 && p1 == std::numeric_limits<llama_pos>::max();
     if (rm_all) {
+        if (seq_id < 0) {
+            clear(false);
+            return true;
+        }
         set_rs_idx(seq_id, 0);
     }
 
@@ -261,6 +265,7 @@ bool llama_memory_recurrent::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos
             // invalidate tails which will be cleared
             if (p0 <= cell.pos && cell.pos < p1) {
                 tail_id = -1;
+                set_rs_idx(seq_id, 0);
             }
         }
     } else {
@@ -336,6 +341,8 @@ void llama_memory_recurrent::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id
             cell_src.seq_id.insert(seq_id_dst);
             tail_dst.tail = tail_src.tail;
         }
+        // the copy shares the pending rollback of the source
+        set_rs_idx(seq_id_dst, tail_src.tail >= 0 ? rs_idx[seq_id_src] : 0);
     }
 }
 
@@ -345,6 +352,9 @@ void llama_memory_recurrent::seq_keep(llama_seq_id seq_id) {
     for (uint32_t i = 0; i < size; ++i) {
         if ((llama_seq_id) i != seq_id) {
             cells[i].tail = -1;
+            if (i < rs_idx.size()) {
+                rs_idx[i] = 0;
+            }
         }
 
         if (!cells[i].has_seq_id(seq_id)) {
@@ -1534,11 +1544,19 @@ int32_t llama_memory_recurrent_context::s_copy(int i) const {
 
     uint32_t idx = 0;
     if (!mem->cells[cell_idx].seq_id.empty()) {
-        const llama_seq_id seq = *mem->cells[cell_idx].seq_id.begin();
+        llama_seq_id seq = *mem->cells[cell_idx].seq_id.begin();
+        // a coupled token continues from the cell of its first sequence, see find_slot()
+        if (!is_full && (uint32_t) i < get_ubatch().n_seqs) {
+            seq = get_ubatch().seq_id[i*get_ubatch().n_seq_tokens][0];
+        }
         if (seq >= 0 && (size_t) seq < mem->rs_idx.size()) {
             idx = mem->rs_idx[seq];
-            // reset rollback idx
-            mem->rs_idx[seq] = 0;
+        }
+        // reset rollback idx of all sequences that share the cell
+        for (const llama_seq_id seq_id : mem->cells[cell_idx].seq_id) {
+            if (seq_id >= 0 && (size_t) seq_id < mem->rs_idx.size()) {
+                mem->rs_idx[seq_id] = 0;
+            }
         }
     }
     return (int32_t)(idx * mem->size) + src0;

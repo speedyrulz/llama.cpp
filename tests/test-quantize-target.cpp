@@ -42,12 +42,12 @@ static void set_tensor_data(ggml_tensor * tensor, void * /*userdata*/) {
 }
 
 // test model
-static bool save_model(const std::string & fname, const uint32_t feed_forward_length) {
+static bool save_model(const std::string & fname, const uint32_t feed_forward_length, const uint32_t embedding_length = n_embd) {
     gguf_context_ptr meta(gguf_init_empty());
     gguf_set_val_str(meta.get(), "general.architecture",                   "llama");
     gguf_set_val_u32(meta.get(), "llama.vocab_size",                       n_vocab);
     gguf_set_val_u32(meta.get(), "llama.context_length",                   256);
-    gguf_set_val_u32(meta.get(), "llama.embedding_length",                 n_embd);
+    gguf_set_val_u32(meta.get(), "llama.embedding_length",                 embedding_length);
     gguf_set_val_u32(meta.get(), "llama.feed_forward_length",              feed_forward_length);
     gguf_set_val_u32(meta.get(), "llama.block_count",                      n_layer);
     gguf_set_val_u32(meta.get(), "llama.attention.head_count",             n_head);
@@ -1022,6 +1022,99 @@ static void test_needs_scale_pin(testing & t, const fixture & f) {
     t.assert_equal("without a target, the preliminary check gives the error", (size_t) 1, count_matches(no_target.log, "cannot quantize blk.0.attn_q.weight to nvfp4: this type needs a weight scale that llama-quantize does not compute"));
 }
 
+// write the model as three shards, the second one holds only block 1
+static std::vector<std::string> write_shards(const std::string & fname_model, const std::string & prefix) {
+    ggml_context * ctx_data = nullptr;
+    const gguf_init_params gparams = { /*.no_alloc =*/ false, /*.ctx =*/ &ctx_data };
+    gguf_context_ptr ctx(gguf_init_from_file(fname_model.c_str(), gparams));
+    ggml_context_ptr data(ctx_data);
+
+    std::vector<std::string> paths;
+    for (int i = 0; i < 3; i++) {
+        gguf_context_ptr shard(gguf_init_empty());
+        if (i == 0) { gguf_set_kv(shard.get(), ctx.get()); }
+        gguf_set_val_u16(shard.get(), "split.no",            i);
+        gguf_set_val_u16(shard.get(), "split.count",         3);
+        gguf_set_val_i32(shard.get(), "split.tensors.count", gguf_get_n_tensors(ctx.get()));
+        for (int64_t j = 0; j < gguf_get_n_tensors(ctx.get()); j++) {
+            const ggml_tensor * cur = ggml_get_tensor(ctx_data, gguf_get_tensor_name(ctx.get(), j));
+            int il = 0;
+            sscanf(cur->name, "blk.%d.", &il);
+            if (std::min(il, 2) == i) { gguf_add_tensor(shard.get(), cur); }
+        }
+        paths.push_back(prefix + "-0000" + std::to_string(i + 1) + "-of-00003.gguf");
+        gguf_write_to_file(shard.get(), paths.back().c_str(), false);
+    }
+
+    return paths;
+}
+
+static void test_output_is_input(testing & t, const fixture & f) {
+    const std::string prefix = sibling_path(f, "shards");
+    const auto paths = write_shards(f.fname_model, prefix);
+    std::vector<std::string> before;
+    for (const auto & path : paths) { before.push_back(read_file(path)); }
+
+    llama_model_quantize_params params = llama_model_quantize_default_params();
+    t.assert_equal("writing over the second shard fails", 1u, llama_model_quantize(paths[0].c_str(), paths[1].c_str(), &params));
+    params.keep_split = true;
+    t.assert_equal("keeping the split and the prefix fails", 1u, llama_model_quantize(paths[0].c_str(), prefix.c_str(), &params));
+    for (size_t i = 0; i < paths.size(); i++) { t.assert_true("the shard is unchanged", read_file(paths[i]) == before[i]); }
+
+    params.dry_run = true;
+    t.assert_equal("a dry run succeeds", 0u, llama_model_quantize(paths[0].c_str(), prefix.c_str(), &params));
+    params.dry_run = false;
+    t.assert_equal("another prefix succeeds", 0u, llama_model_quantize(paths[0].c_str(), sibling_path(f, "shards-out").c_str(), &params));
+}
+
+static void test_type_flags_fallback(testing & t, const fixture & f) {
+    // rows of 288 do not fit the 256 blocks of the K types
+    const std::string fname = sibling_path(f, "odd-embd.gguf");
+    t.assert_true("the model is saved", save_model(fname, n_ff, 288));
+    llama_model_quantize_params params = llama_model_quantize_default_params();
+    params.token_embedding_type = GGML_TYPE_Q4_K;
+    params.output_tensor_type   = GGML_TYPE_Q6_K;
+    const quant_run run = quantize(fname, f.fname_out, {}, params);
+    t.assert_equal("quantize succeeds", 0u, run.rc);
+    t.assert_equal("--token-embedding-type falls back", std::string("q5_0"), type_name_of(run, "token_embd.weight"));
+    t.assert_equal("--output-tensor-type falls back", std::string("q8_0"), type_name_of(run, "output.weight"));
+}
+
+static void test_alignment_key(testing & t, const fixture & f) {
+    // the output is written with the default alignment, so it must not claim another one
+    llama_model_kv_override overrides[2] = {};
+    overrides[0].tag     = LLAMA_KV_OVERRIDE_TYPE_INT;
+    overrides[0].val_i64 = 64;
+    snprintf(overrides[0].key, sizeof(overrides[0].key), "%s", GGUF_KEY_GENERAL_ALIGNMENT);
+    llama_model_quantize_params params = llama_model_quantize_default_params();
+    params.kv_overrides = overrides;
+    const quant_run run = quantize(f.fname_model, f.fname_out, {}, params);
+    t.assert_equal("quantize succeeds", 0u, run.rc);
+
+    const gguf_init_params gparams = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+    gguf_context_ptr ctx(gguf_init_from_file(f.fname_out.c_str(), gparams));
+    t.assert_true("the output has no alignment key", ctx && gguf_find_key(ctx.get(), GGUF_KEY_GENERAL_ALIGNMENT) < 0);
+}
+
+static void test_pruned_shard(testing & t, const fixture & f) {
+    const auto paths = write_shards(f.fname_model, sibling_path(f, "prune"));
+    const int32_t prune[] = { 1, -1 };
+    llama_model_quantize_params params = llama_model_quantize_default_params();
+    params.prune_layers = prune;
+    const quant_run single = quantize(paths[0], f.fname_out, {}, params);
+    params.keep_split = true;
+    const std::string prefix = sibling_path(f, "prune-out");
+    t.assert_equal("quantize succeeds", 0u, single.rc);
+    t.assert_equal("quantize succeeds when a shard loses all its tensors", 0u, llama_model_quantize(paths[0].c_str(), prefix.c_str(), &params));
+
+    // merge the shards to check that they load
+    params = llama_model_quantize_default_params();
+    params.only_copy = true;
+    const quant_run merged = quantize(prefix + "-00001-of-00003.gguf", f.fname_out, {}, params);
+    t.assert_equal("the shards load", 0u, merged.rc);
+    t.assert_true("the shards hold the same tensors as a single file", merged.types == single.types);
+}
+
 static void test_probed_file(testing & t, const fixture & f) {
     const auto errors = probe_errors(f);
     t.assert_equal("a run with dKL probes logs a measured score per scored tensor", scored_names(f).size(), errors.size());
@@ -1466,6 +1559,10 @@ static int run_tests(testing & t, const std::filesystem::path & dir) {
     t.test("signal_handlers",      [&](testing & t) { test_signal_handlers(t, f); });
     t.test("type_flags",           [&](testing & t) { test_type_flags(t, f); });
     t.test("needs_scale_pin",      [&](testing & t) { test_needs_scale_pin(t, f); });
+    t.test("output_is_input",      [&](testing & t) { test_output_is_input(t, f); });
+    t.test("type_flags_fallback",  [&](testing & t) { test_type_flags_fallback(t, f); });
+    t.test("alignment_key",        [&](testing & t) { test_alignment_key(t, f); });
+    t.test("pruned_shard",         [&](testing & t) { test_pruned_shard(t, f); });
     t.test("probed_file",          [&](testing & t) { test_probed_file(t, f); });
     t.test("unprobed_rule",        [&](testing & t) { test_unprobed_rule(t, f); });
     t.test("probe_key",            [&](testing & t) { test_probe_key(t, f); });

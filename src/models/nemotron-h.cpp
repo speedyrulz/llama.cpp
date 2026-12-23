@@ -243,6 +243,9 @@ llama_model_nemotron_h::graph::graph(const llm_graph_params & params) :
         cur = ggml_add(ctx0, cur, inpSA);
         cb(cur, "nemotron_h_block_out", il);
 
+        cur = build_cvec(cur, il);
+        cb(cur, "l_out", il);
+
         // input for next layer
         inpL = cur;
     }
@@ -340,9 +343,6 @@ ggml_tensor * llama_model_nemotron_h::graph::build_ffn_layer(ggml_tensor * cur, 
         cur = ggml_add(ctx0, moe_out, ffn_shexp);
         cb(cur, "ffn_out", il);
     }
-
-    cur = build_cvec(cur, il);
-    cb(cur, "l_out", il);
 
     return cur;
 }

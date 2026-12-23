@@ -703,7 +703,7 @@ bool IMatrixCollector::collect_imatrix(struct ggml_tensor * t, bool ask, void * 
             if (n_chunk > m_last_chunk) {
                 const int32_t chunk_step = n_chunk - m_last_chunk;
                 m_last_chunk = n_chunk;
-                if ((m_last_chunk % m_params.n_out_freq) / chunk_step == 0) {
+                if (m_params.n_out_freq > 0 && (m_last_chunk % m_params.n_out_freq) / chunk_step == 0) {
                     save_imatrix();
                 }
                 if (m_params.n_save_freq > 0 && (m_last_chunk % m_params.n_save_freq) / chunk_step == 0) {
@@ -772,7 +772,7 @@ bool IMatrixCollector::collect_imatrix(struct ggml_tensor * t, bool ask, void * 
             if (n_chunk > m_last_chunk) {
                 const int32_t chunk_step = n_chunk - m_last_chunk;
                 m_last_chunk = n_chunk;
-                if ((m_last_chunk % m_params.n_out_freq) / chunk_step == 0) {
+                if (m_params.n_out_freq > 0 && (m_last_chunk % m_params.n_out_freq) / chunk_step == 0) {
                     save_imatrix();
                 }
                 if (m_params.n_save_freq > 0 && (m_last_chunk % m_params.n_save_freq) / chunk_step == 0) {
@@ -1139,6 +1139,11 @@ bool IMatrixCollector::load_imatrix(const char * file_name) {
             if (e.values.empty()) {
                 e.values.resize(entry.sums.size(), 0.0f);
                 e.counts.resize(1, 0);
+            } else if (entry.sums.size() != e.values.size()) {
+                LOG_ERR("%s: mismatched sums size for %s: %zu != %zu\n",
+                    __func__, name.c_str(), entry.sums.size(), e.values.size());
+
+                return false;
             }
 
             for (size_t j = 0; j < entry.sums.size(); ++j) { e.values[j] += entry.sums[j] * chunk_size; }

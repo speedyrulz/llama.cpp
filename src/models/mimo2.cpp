@@ -354,10 +354,7 @@ llama_model_mimo2::graph_mtp::graph_mtp(const llm_graph_params & params)
     cur = ggml_add(ctx0, cur, ffn_inp);
     cb(cur, "mtp_post_ffn", il);
 
-    cur = ggml_get_rows(ctx0, cur, inp_out_ids);
-
-    cb(cur, "h_nextn", -1);
-    res->t_h_nextn = cur;
+    cur = build_h_nextn(cur, inp_out_ids);
 
     ggml_tensor * head_norm_w = layer.nextn.shared_head_norm
             ? layer.nextn.shared_head_norm

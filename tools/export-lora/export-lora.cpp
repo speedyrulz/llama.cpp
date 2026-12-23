@@ -6,6 +6,7 @@
 #include "common.h"
 
 #include <clocale>
+#include <filesystem>
 #include <map>
 #include <vector>
 #include <string>
@@ -192,6 +193,8 @@ struct lora_merge_ctx {
     void run_merge() {
         // prepare metadata
         gguf_set_kv(ctx_out, base_model.ctx_gguf);
+        // the output is laid out with the default alignment
+        gguf_remove_key(ctx_out, GGUF_KEY_GENERAL_ALIGNMENT);
         // output is forced to f16 for now
         gguf_set_val_u32(ctx_out, "general.file_type", LLAMA_FTYPE_MOSTLY_F16);
 
@@ -409,6 +412,20 @@ struct lora_merge_ctx {
     }
 };
 
+// the input files are read while the output is written, so the output cannot be one of them
+static void check_output_path(const common_params & params) {
+    std::vector<std::string> inputs = { params.model.path };
+    for (const auto & lora : params.lora_adapters) {
+        inputs.push_back(lora.path);
+    }
+    for (const auto & input : inputs) {
+        std::error_code ec;
+        if (std::filesystem::equivalent(input, params.out_file, ec)) {
+            throw std::runtime_error("output file " + params.out_file + " is also an input file");
+        }
+    }
+}
+
 static void print_usage(int, char ** argv) {
     printf("\nexample usage:\n");
     printf("\n  %s -m base-model.gguf --lora lora-file.gguf -o merged-model.gguf\n", argv[0]);
@@ -430,6 +447,7 @@ int main(int argc, char ** argv) {
 
     g_verbose = (params.verbosity > 1);
     try {
+        check_output_path(params);
         lora_merge_ctx ctx(params.model.path, params.lora_adapters, params.out_file, params.cpuparams.n_threads);
         ctx.run_merge();
     } catch (const std::exception & err) {

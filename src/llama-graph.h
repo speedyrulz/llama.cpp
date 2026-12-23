@@ -1218,6 +1218,12 @@ struct llm_graph_context {
         return inp_out_ids != nullptr && cparams.embeddings_nextn && !cparams.embeddings_nextn_masked;
     }
 
+    // sets t_h_nextn from the hidden state of all tokens: one row per output if masked, one row per token otherwise
+    // returns the rows of the outputs
+    ggml_tensor * build_h_nextn(
+             ggml_tensor * cur,
+             ggml_tensor * inp_out_ids) const;
+
     //
     // common
     //

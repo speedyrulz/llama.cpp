@@ -684,6 +684,21 @@ static void test_min_p(const test_params & params) {
         }
     }
 
+    // p >= 1.0 must keep exactly the best token
+    for (const float p_max : { 1.0f, 1.5f }) {
+        llama_sampler_ptr max_chain(llama_sampler_chain_init(llama_sampler_chain_default_params()));
+        llama_sampler_chain_add(max_chain.get(), llama_sampler_init_min_p(p_max, 0));
+        std::vector<llama_sampler_seq_config> max_configs = {{ seq_id, max_chain.get() }};
+
+        test_context max_ctx(params, max_configs);
+        GGML_ASSERT(max_ctx.decode({{seq_id, "Hello"}}));
+
+        const int32_t  idx        = max_ctx.idx_for_seq(seq_id);
+        const float  * max_logits = llama_get_sampled_logits_ith(max_ctx.ctx.get(), idx);
+        const uint32_t n_max      = llama_get_sampled_logits_count_ith(max_ctx.ctx.get(), idx);
+        GGML_ASSERT(std::count_if(max_logits, max_logits + n_max, [](float l) { return l > -1e9f; }) == 1);
+    }
+
     printf("min-p sampling test PASSED\n");
 }
 

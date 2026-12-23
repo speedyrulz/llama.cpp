@@ -1849,7 +1849,7 @@ static void llama_sampler_min_p_backend_apply(
     ggml_set_name(max_logit, "max_logit");
 
     // Calculate the threshold value.
-    struct ggml_tensor * threshold = ggml_scale_bias(ctx, max_logit, 1.0f, logf(sctx->p));
+    struct ggml_tensor * threshold = ggml_scale_bias(ctx, max_logit, 1.0f, logf(std::min(sctx->p, 1.0f)));
     ggml_set_name(threshold, "min_p_threshold");
 
     // Subtract the threshold from logits.
@@ -1857,7 +1857,8 @@ static void llama_sampler_min_p_backend_apply(
 
     // Create a mask where logits below the threshold are 0 (discard),
     // and others are 1 (keep).
-    struct ggml_tensor * mask = ggml_step(ctx, sub);
+    // ggml_step is strict, so invert it to also keep logits equal to the threshold (p = 1.0)
+    struct ggml_tensor * mask = ggml_scale_bias(ctx, ggml_step(ctx, ggml_neg(ctx, sub)), -1.0f, 1.0f);
     ggml_set_name(mask, "min_p_mask");
 
     // Apply -INFINITY bias for masked-out tokens
@@ -1928,7 +1929,10 @@ static void llama_sampler_typical_apply(struct llama_sampler * smpl, llama_token
 
     float entropy = 0.0f;
     for (size_t i = 0; i < cur_p->size; ++i) {
-        entropy += -cur_p->data[i].p * logf(cur_p->data[i].p);
+        // 0 * log(0) would be NaN
+        if (cur_p->data[i].p > 0.0f) {
+            entropy += -cur_p->data[i].p * logf(cur_p->data[i].p);
+        }
     }
 
     // Compute the absolute difference between negative log probability and entropy for each candidate
@@ -3825,9 +3829,12 @@ static struct llama_sampler * llama_sampler_adaptive_p_clone(const struct llama_
     auto * result     = llama_sampler_init_adaptive_p(ctx->target, ctx->decay, ctx->seed);
     auto * result_ctx = (llama_sampler_adaptive_p *) result->ctx;
 
-    // copy everything (target, decay, seed, and RNG are already set)
+    // copy everything else (target, decay, and seed are already set)
+    result_ctx->seed_cur          = ctx->seed_cur;
+    result_ctx->rng               = ctx->rng;
     result_ctx->weighted_sum      = ctx->weighted_sum;
     result_ctx->total_weight      = ctx->total_weight;
+    result_ctx->original_probs    = ctx->original_probs;
     result_ctx->pending_token_id  = ctx->pending_token_id;
     result_ctx->pending_token_idx = ctx->pending_token_idx;
 
@@ -4145,14 +4152,14 @@ static void llama_sampler_infill_apply(struct llama_sampler * smpl, llama_token_
 
             int len0 = ctx->vocab->token_to_piece(cur_p->data[i0].id, ctx->buf0.data(), ctx->buf0.size(), 0, false);
             if (len0 < 0) {
-                ctx->buf0.resize(len0);
+                ctx->buf0.resize(-len0);
                 len0 = ctx->vocab->token_to_piece(cur_p->data[i0].id, ctx->buf0.data(), ctx->buf0.size(), 0, false);
                 assert(len0 > 0);
             }
 
             int len1 = ctx->vocab->token_to_piece(cur_p->data[i1].id, ctx->buf1.data(), ctx->buf1.size(), 0, false);
             if (len1 < 0) {
-                ctx->buf1.resize(len1);
+                ctx->buf1.resize(-len1);
                 len1 = ctx->vocab->token_to_piece(cur_p->data[i1].id, ctx->buf1.data(), ctx->buf1.size(), 0, false);
                 assert(len1 > 0);
             }
