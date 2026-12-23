@@ -1339,6 +1339,8 @@ mtmd_image_preproc_out mtmd_image_preprocessor_idefics3::preprocess(const mtmd_i
             resized_size.width   = (int) (longest_edge * aspect_ratio);
             resized_size.width  += resized_size.width % 2;
         }
+        resized_size.width  = std::max(resized_size.width,  1);
+        resized_size.height = std::max(resized_size.height, 1);
 
         const int grid_x = (resized_size.width  + tile_size - 1) / tile_size;
         const int grid_y = (resized_size.height + tile_size - 1) / tile_size;

@@ -127,6 +127,24 @@ MAKE_TEST(test_pixtral_resize_opencv) {
     t.assert_true("placeholder", placeholder.entries.at(0).is_placeholder());
 }
 
+MAKE_TEST(test_image_preprocessor_idefics3_thin) {
+    mtmd_model model = {};
+    auto & hp = model.hparams;
+    hp.image_size         = 512;
+    hp.image_longest_edge = 2048;
+    hp.image_min_pixels   = -1;
+    hp.image_max_pixels   = -1;
+
+    mtmd_image_preprocessor_idefics3 preproc(&model);
+    for (const mtmd_image_size size : { mtmd_image_size{4000, 1}, mtmd_image_size{1, 4000} }) {
+        mtmd_image_u8 img;
+        img.set_size(size, false);
+        const auto out = preproc.preprocess(img);
+        t.assert_equal("grid_x", size.width  > 1 ? 4 : 1, out.grid_x);
+        t.assert_equal("grid_y", size.height > 1 ? 4 : 1, out.grid_y);
+    }
+}
+
 MAKE_TEST(test_image_preprocessor_dyn_size) {
     // { patch_size, image size, expected size }
     // a side that is an even number plus .5 merged patches rounds down, like Python round() in smart_resize
