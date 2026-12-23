@@ -1496,11 +1496,9 @@ llama_model_deepseek4::graph_mtp::graph_mtp(const llm_graph_params & params) :
     cb(inpL, "mtp_l_out", il);
 
     ggml_tensor * flat = ggml_reshape_2d(ctx0, inpL, n_embd*hc, n_tokens);
-    ggml_tensor * h_nextn = ggml_get_rows(ctx0, flat, inp_out_ids);
-    cb(h_nextn, "h_nextn", -1);
-    res->t_h_nextn = h_nextn;
+    ggml_tensor * flat_out = build_h_nextn(flat, inp_out_ids);
 
-    inpL = ggml_reshape_3d(ctx0, h_nextn, n_embd, hc, n_outputs);
+    inpL = ggml_reshape_3d(ctx0, flat_out, n_embd, hc, n_outputs);
 
     cur = build_hc_head(inpL, model.hc_head_fn, model.hc_head_scale, model.hc_head_base);
     cb(cur, "mtp_hc_head", -1);

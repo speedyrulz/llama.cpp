@@ -510,11 +510,9 @@ llama_model_step35::graph_mtp::graph_mtp(const llm_graph_params & params)
     cb(cur, "mtp_post_ffn", il);
 
     ggml_tensor * inp_out_ids = build_inp_out_ids();
-    cur = ggml_get_rows(ctx0, cur, inp_out_ids);
 
     // Pre-norm hidden state: used by the AR draft loop to seed the next MTP step.
-    cb(cur, "h_nextn", -1);
-    res->t_h_nextn = cur;
+    cur = build_h_nextn(cur, inp_out_ids);
 
     ggml_tensor * head_norm_w = layer.nextn.shared_head_norm
             ? layer.nextn.shared_head_norm

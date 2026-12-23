@@ -1356,6 +1356,7 @@ static bool check_seq_subset(llama_model * model, const std::vector<llama_token>
 static uint32_t nextn_n_layer(const llm_arch arch) {
     switch (arch) {
         case LLM_ARCH_HY_V3:
+        case LLM_ARCH_STEP35:
             return 2;
         case LLM_ARCH_COHERE2MOE:
         case LLM_ARCH_DEEPSEEK2:
@@ -1363,6 +1364,7 @@ static uint32_t nextn_n_layer(const llm_arch arch) {
         case LLM_ARCH_GLM4_MOE:
         case LLM_ARCH_GLM_DSA:
         case LLM_ARCH_MELLUM:
+        case LLM_ARCH_QWEN3NEXT:
         case LLM_ARCH_QWEN35:
         case LLM_ARCH_QWEN35MOE:
         case LLM_ARCH_XING4_0:
