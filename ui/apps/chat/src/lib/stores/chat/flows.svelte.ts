@@ -57,7 +57,8 @@ export interface ChatFlowsHost {
 		convId: string,
 		response: string,
 		messageId: string,
-		model?: string | null
+		model?: string | null,
+		reasoning?: string
 	): void;
 	showErrorDialog(state: ErrorDialogState | null): void;
 	stopGeneration(): Promise<void>;
@@ -141,6 +142,7 @@ export class ChatMessageFlows {
 				{
 					...this.host.getApiOptions(),
 					continueFinalMessage: true,
+					continueMessageId: msg.id,
 					onChunk: (chunk: string) => {
 						appendedContent += chunk;
 						hasReceivedContent = true;
@@ -162,14 +164,12 @@ export class ChatMessageFlows {
 						await DatabaseService.updateMessage(msg.id, {
 							content: fullContent,
 							reasoningContent: fullReasoning,
-							timestamp: Date.now(),
 							timings
 						});
 
 						conversationsStore.updateMessageAtIndex(conversationsStore.findMessageIndex(msg.id), {
 							content: fullContent,
 							reasoningContent: fullReasoning,
-							timestamp: Date.now(),
 							timings
 						});
 
@@ -196,16 +196,14 @@ export class ChatMessageFlows {
 							if (hasReceivedContent && appendedContent) {
 								await DatabaseService.updateMessage(msg.id, {
 									content: originalContent + appendedContent,
-									reasoningContent: originalReasoning + appendedReasoning || undefined,
-									timestamp: Date.now()
+									reasoningContent: originalReasoning + appendedReasoning || undefined
 								});
 
 								conversationsStore.updateMessageAtIndex(
 									conversationsStore.findMessageIndex(msg.id),
 									{
 										content: originalContent + appendedContent,
-										reasoningContent: originalReasoning + appendedReasoning || undefined,
-										timestamp: Date.now()
+										reasoningContent: originalReasoning + appendedReasoning || undefined
 									}
 								);
 							}
@@ -219,13 +217,11 @@ export class ChatMessageFlows {
 						// keep whatever was appended so far, the message stays in memory and in DB
 						await DatabaseService.updateMessage(msg.id, {
 							content: originalContent + appendedContent,
-							reasoningContent: originalReasoning + appendedReasoning || undefined,
-							timestamp: Date.now()
+							reasoningContent: originalReasoning + appendedReasoning || undefined
 						});
 						conversationsStore.updateMessageAtIndex(conversationsStore.findMessageIndex(msg.id), {
 							content: originalContent + appendedContent,
-							reasoningContent: originalReasoning + appendedReasoning || undefined,
-							timestamp: Date.now()
+							reasoningContent: originalReasoning + appendedReasoning || undefined
 						});
 
 						this.host.cleanupStreaming(msg.convId);
@@ -238,7 +234,13 @@ export class ChatMessageFlows {
 						appendedReasoning += chunk;
 						hasReceivedContent = true;
 						// mark streaming state so a stop mid-thinking can persist the partial reasoning
-						this.host.setChatStreaming(msg.convId, originalContent + appendedContent, msg.id);
+						this.host.setChatStreaming(
+							msg.convId,
+							originalContent + appendedContent,
+							msg.id,
+							undefined,
+							originalReasoning + appendedReasoning
+						);
 						conversationsStore.updateMessageAtIndex(conversationsStore.findMessageIndex(msg.id), {
 							reasoningContent: originalReasoning + appendedReasoning
 						});
@@ -285,9 +287,7 @@ export class ChatMessageFlows {
 
 					await conversationsStore.updateCurrentNode(findLeafNode(allMessages, latestSibling.id));
 				} else if (messageToDelete.parent) {
-					await conversationsStore.updateCurrentNode(
-						findLeafNode(allMessages, messageToDelete.parent)
-					);
+					await conversationsStore.updateCurrentNode(messageToDelete.parent);
 				}
 			}
 

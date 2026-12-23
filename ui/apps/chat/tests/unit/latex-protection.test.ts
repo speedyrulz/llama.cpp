@@ -416,3 +416,29 @@ describe('preprocessLaTeX fast path', () => {
 		expect(viaFullPipeline.startsWith(viaFastPath)).toBe(true);
 	});
 });
+
+describe('preprocessLaTeX blockquote markers', () => {
+	test('stay on their lines after a display formula that adds newlines', () => {
+		expect(preprocessLaTeX('Result: \\[x^2\\]\n\nRun:\n\n> one\n> two\n\nend')).toBe(
+			'Result: \n$$x^2$$\n\n\nRun:\n\n> one\n> two\n\nend'
+		);
+		expect(preprocessLaTeX('$$a \\\\ b$$\n\n```diff\na\n> new\nb\n```')).toBe(
+			'$$\na \\\\ b\n$$\n\n```diff\na\n> new\nb\n```'
+		);
+	});
+
+	test('stay on their lines after a formula that loses newlines', () => {
+		expect(preprocessLaTeX('Sum \\[\nx\n+ y\n\\] here\n\n> one\nend')).toBe(
+			'Sum \\(x\n+ y\\) here\n\n> one\nend'
+		);
+		expect(preprocessLaTeX('a \\[\nx\n\\] b\n> one\n> two\nend')).toBe(
+			'a $x$ b\n> one\n> two\nend'
+		);
+	});
+
+	test('cover the lines added inside a quote', () => {
+		expect(preprocessLaTeX('> Result: \\[x^2\\]\n> two\nend')).toBe(
+			'> Result: \n> $$x^2$$\n> \n> two\nend'
+		);
+	});
+});

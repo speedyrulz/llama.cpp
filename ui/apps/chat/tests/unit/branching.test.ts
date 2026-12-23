@@ -3,9 +3,13 @@
 // deep-chain and multi-branch cases below pin the resolution down.
 
 import { MessageRole, MessageType } from '#lib/enums/index.ts';
+import { ChatService } from '#lib/services/chat.service.ts';
+import { DatabaseService } from '#lib/services/database.service.ts';
+import { chatStore } from '#lib/stores/chat/index.svelte.ts';
+import { conversationsStore } from '#lib/stores/conversations/index.svelte.ts';
 import type { DatabaseMessage } from '#lib/types/database.js';
 import { buildSiblingInfoMap, filterByLeafNodeId, findLeafNode } from '#lib/utils/branching.ts';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 function msg(id: string, parent: string | null, children: string[] = []): DatabaseMessage {
 	return {
@@ -100,5 +104,54 @@ describe('filterByLeafNodeId', () => {
 		const ids = filterByLeafNodeId(linearChain(3), 'm3').map((message) => message.id);
 
 		expect(ids).toEqual(['m0', 'm1', 'm2', 'm3']);
+	});
+});
+
+describe('chat flows on a branched conversation', () => {
+	const open = async (messages: DatabaseMessage[], currNode: string) => {
+		vi.spyOn(DatabaseService, 'getConversation').mockResolvedValue({
+			currNode,
+			id: 'c1',
+			lastModified: 0,
+			name: 'c1'
+		});
+		vi.spyOn(DatabaseService, 'getConversationMessages').mockResolvedValue(messages);
+		vi.spyOn(DatabaseService, 'updateConversation').mockResolvedValue();
+
+		await conversationsStore.loadConversation('c1');
+	};
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('moves to the parent when a message without siblings is deleted', async () => {
+		const messages = [
+			{ ...msg('m0', null, ['u1', 'u2']), type: MessageType.ROOT },
+			msg('u1', 'm0', ['a1']),
+			msg('a1', 'u1'),
+			msg('u2', 'm0')
+		];
+		const update = vi.spyOn(DatabaseService, 'updateCurrentNode').mockResolvedValue();
+
+		vi.spyOn(DatabaseService, 'deleteMessageCascading').mockResolvedValue([]);
+		await open(messages, 'a1');
+		await chatStore.deleteMessage('a1');
+
+		expect(update).toHaveBeenCalledWith('c1', 'u1');
+	});
+
+	it('keeps the timestamp of a continued reply, which orders the path', async () => {
+		const reply = { ...msg('a1', 'u1', ['u2']), role: MessageRole.ASSISTANT };
+		const update = vi.spyOn(DatabaseService, 'updateMessage').mockResolvedValue();
+
+		vi.spyOn(ChatService, 'sendMessage').mockImplementation(async (_messages, options) => {
+			await options?.onComplete?.('more');
+		});
+		await open([msg('m0', null, ['u1']), msg('u1', 'm0', ['a1']), reply, msg('u2', 'a1')], 'u2');
+		await chatStore.continueAssistantMessage('a1');
+
+		expect(update).toHaveBeenCalledWith('a1', expect.objectContaining({ content: 'more' }));
+		expect(update.mock.calls.some(([, updates]) => 'timestamp' in updates)).toBe(false);
 	});
 });

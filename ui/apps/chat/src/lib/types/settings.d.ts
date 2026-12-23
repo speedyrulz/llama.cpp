@@ -144,6 +144,8 @@ export interface SettingsChatServiceOptions {
 	timings_per_token?: boolean;
 	// Continuation control (vLLM compat), opt in to the explicit continue final message flag
 	continueFinalMessage?: boolean;
+	/** Message a continuation is appended to, a reload finds it again by this id. */
+	continueMessageId?: string;
 	// Callbacks
 	onChunk?: (chunk: string) => void;
 	onReasoningChunk?: (chunk: string) => void;

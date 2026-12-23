@@ -67,6 +67,11 @@ export const LATEX_DIGIT_REGEXP = /[0-9]/;
 /** Matches the leading blockquote prefix (`> ` or `>`) on a markdown line. */
 export const LATEX_BLOCKQUOTE_PREFIX_REGEXP = /^(>\s*)/;
 
+/** Marks a newline `preprocessLaTeX` added or removed, so the blockquote prefixes find
+ * their source line again. Unicode noncharacters, reserved for internal use. */
+export const LATEX_ADDED_NEWLINE_MARK = '\uFDD0';
+export const LATEX_REMOVED_NEWLINE_MARK = '\uFDD1';
+
 /** Matches the placeholder inserted by the protect/restore pipeline for a
  * protected LaTeX expression. Group 1 is the index into `latexExpressions`. */
 export const LATEX_PLACEHOLDER_REGEXP = /<<LATEX_(\d+)>>/g;

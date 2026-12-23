@@ -70,6 +70,9 @@ interface ResumableStreamState {
 	bytesReceived: number;
 	updatedAt: number;
 
+	// message being continued, null when the stream fills the newest reply
+	messageId?: string | null;
+
 	// model frozen at POST time, lets a reload rebuild the exact conv::model identity the
 	// server keyed the session under. null when the POST carried no explicit model
 	model?: string | null;
@@ -379,9 +382,10 @@ export class ChatService {
 	 * Fetch the full replay of a server-side stream from byte 0. Returns the raw Response so the
 	 * caller can pipe it through the SSE parser like a fresh stream.
 	 */
-	static async fetchStreamReplay(streamId: string): Promise<Response> {
+	static async fetchStreamReplay(streamId: string, signal?: AbortSignal): Promise<Response> {
 		const resp = await fetch(ChatService.buildStreamUrl(streamId, 0), {
-			headers: getAuthHeaders()
+			headers: getAuthHeaders(),
+			signal
 		});
 
 		if (!resp.ok) {
@@ -506,8 +510,6 @@ export class ChatService {
 		let madeProgress = true;
 		// resumes tried since the stream last made progress
 		let resumeAttempts = 0;
-
-		const encoder = new TextEncoder();
 
 		if (conversationId) {
 			ChatService.saveStreamState(conversationId, 0, streamModel);
@@ -648,11 +650,15 @@ export class ChatService {
 					chunk = lines.pop() || '';
 
 					// the persisted offset must point right after the last fully parsed line,
-					// the trailing `chunk` is partial bytes still waiting for a newline
+					// the trailing `chunk` is partial bytes still waiting for a newline. counted on the
+					// wire bytes: the decoder holds back a character cut at the end of `value`
 					if (conversationId) {
-						const tailBytes = encoder.encode(chunk).byteLength;
+						const newlineAt = value ? value.lastIndexOf(0x0a) : -1;
 
-						bytesParsed = segmentStartOffset + segmentBytesRead - tailBytes;
+						if (value && newlineAt !== -1)
+							bytesParsed =
+								segmentStartOffset + segmentBytesRead - (value.byteLength - newlineAt - 1);
+
 						ChatService.saveStreamStateThrottled(conversationId, bytesParsed, streamModel);
 					}
 
@@ -668,8 +674,14 @@ export class ChatService {
 								continue;
 							}
 
+							let hasError = false;
+
 							try {
-								const parsed: ApiChatCompletionStreamChunk = JSON.parse(data);
+								const parsed: ApiChatCompletionStreamChunk & Partial<ApiErrorResponse> =
+									JSON.parse(data);
+
+								hasError = !!parsed.error;
+
 								const choice = parsed.choices?.[0];
 
 								if (choice?.finish_reason) finishReason = choice.finish_reason;
@@ -721,6 +733,15 @@ export class ChatService {
 								processToolCallDelta(toolCalls);
 							} catch (e) {
 								console.error('Error parsing JSON chunk:', e);
+							}
+
+							// the generation failed after the stream had started, nothing is left to resume
+							if (hasError) {
+								if (conversationId) ChatService.clearStreamState(conversationId);
+
+								onError?.(await ChatService.parseErrorResponse(new Response(data)));
+
+								return;
 							}
 						}
 					}
@@ -1063,11 +1084,12 @@ export class ChatService {
 	static saveStreamState(
 		conversationId: string,
 		bytesReceived: number,
-		model?: string | null
+		model?: string | null,
+		messageId?: string | null
 	): void {
 		if (!conversationId) return;
 
-		ChatService.writeStreamState(conversationId, bytesReceived, model);
+		ChatService.writeStreamState(conversationId, bytesReceived, model, messageId);
 		// record the write so a throttled save landing inside the interval
 		// holds its value pending instead of re-writing
 		ChatService.streamStateSaveTrackers.set(conversationId, {
@@ -1344,6 +1366,10 @@ export class ChatService {
 			}
 		}
 
+		const previousMessageId = conversationId
+			? ChatService.getStreamState(conversationId)?.messageId
+			: undefined;
+
 		try {
 			const headers: Record<string, string> = { ...getJsonHeaders() };
 
@@ -1354,7 +1380,12 @@ export class ChatService {
 				headers[HEADERS.X_CONVERSATION_ID_HEADER] = streamIdentity(conversationId, options.model);
 				// persist the pending stream before the fetch: a reload during the model load or
 				// the prompt processing must still find its way back to the session once it exists
-				ChatService.saveStreamState(conversationId, 0, options.model ?? null);
+				ChatService.saveStreamState(
+					conversationId,
+					0,
+					options.model ?? null,
+					options.continueMessageId ?? null
+				);
 			}
 
 			const response = await fetch(serverUrl(API_CHAT.COMPLETIONS), {
@@ -1362,6 +1393,19 @@ export class ChatService {
 				headers,
 				method: 'POST',
 				signal
+			}).catch((error) => {
+				// the server may still run an earlier session for another reply, a replay of that one
+				// must not go into the message this request failed to continue
+				if (
+					stream &&
+					conversationId &&
+					!isAbortError(error) &&
+					previousMessageId !== options.continueMessageId
+				) {
+					ChatService.saveStreamState(conversationId, 0, options.model ?? null, null);
+				}
+
+				throw error;
 			});
 
 			if (!response.ok) {
@@ -1821,15 +1865,18 @@ export class ChatService {
 		});
 	}
 
-	// write the resume state straight to localStorage, bypassing the throttle
+	// write the resume state straight to localStorage, bypassing the throttle. the message id
+	// belongs to the request, a write without one keeps it
 	private static writeStreamState(
 		conversationId: string,
 		bytesReceived: number,
-		model?: string | null
+		model?: string | null,
+		messageId = ChatService.getStreamState(conversationId)?.messageId
 	): void {
 		try {
 			const state: ResumableStreamState = {
 				bytesReceived,
+				messageId: messageId ?? null,
 				model: model ?? null,
 				updatedAt: Date.now()
 			};

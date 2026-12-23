@@ -13,7 +13,12 @@ import {
 	HTTP_STATUS,
 	STREAM_RESUME_RETRY_MS
 } from '#lib/constants/index.ts';
-import { MessageRole, MessageType, StreamConnectionState } from '#lib/enums/index.ts';
+import {
+	ErrorDialogType,
+	MessageRole,
+	MessageType,
+	StreamConnectionState
+} from '#lib/enums/index.ts';
 import { ChatService } from '#lib/services/chat.service.ts';
 import { DatabaseService } from '#lib/services/database.service.ts';
 import type { ChatActivityStore } from '#lib/stores/chat/activity.svelte.ts';
@@ -21,8 +26,13 @@ import type { ChatProcessingStore } from '#lib/stores/chat/processing.svelte.ts'
 // direct imports between stores, not via the barrel, to avoid circular deps
 import { conversationsStore } from '#lib/stores/conversations/index.svelte.ts';
 import { modelsStore } from '#lib/stores/models/index.svelte.ts';
-import type { ApiStreamSession, ChatMessageTimings, DatabaseMessage } from '#lib/types/index.ts';
-import { streamIdentity } from '#lib/utils/index.ts';
+import type {
+	ApiStreamSession,
+	ChatMessageTimings,
+	DatabaseMessage,
+	ErrorDialogState
+} from '#lib/types/index.ts';
+import { isAbortError, streamIdentity } from '#lib/utils/index.ts';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
 /**
@@ -35,7 +45,7 @@ export interface ChatStreamHost {
 	processing: ChatProcessingStore;
 	chatStreamingStates: SvelteMap<
 		string,
-		{ response: string; messageId: string; model?: string | null }
+		{ response: string; messageId: string; model?: string | null; reasoning?: string }
 	>;
 	streamConnectionState: StreamConnectionState;
 	getOrCreateAbortController(convId: string): AbortController;
@@ -44,9 +54,11 @@ export interface ChatStreamHost {
 		convId: string,
 		response: string,
 		messageId: string,
-		model?: string | null
+		model?: string | null,
+		reasoning?: string
 	): void;
 	clearChatStreaming(convId: string, messageId?: string): void;
+	showErrorDialog(state: ErrorDialogState | null): void;
 }
 
 export class ChatStreamManager {
@@ -254,12 +266,17 @@ export class ChatStreamManager {
 		// resolve the server side identity, fall back to streamIdentity when the caller does not
 		// pass a streamId. probeServerStream returns the full id (with ::model suffix when present)
 		const id = streamId || streamIdentity(convId, modelsStore.selectedModelName);
+		// a stop while the replay or the messages are still loading must end the attach. the stop has
+		// reset the conversation by then, and a new request may already use it
+		const { signal } = this.host.getOrCreateAbortController(convId);
 
 		let response: Response;
 
 		try {
-			response = await ChatService.fetchStreamReplay(id);
+			response = await ChatService.fetchStreamReplay(id, signal);
 		} catch (e) {
+			if (signal.aborted) return;
+
 			console.error(`attachServerStream replay failed for conv ${convId}:`, e);
 			unlock();
 
@@ -276,15 +293,26 @@ export class ChatStreamManager {
 		try {
 			messages = await DatabaseService.getConversationMessages(convId);
 		} catch (e) {
+			if (signal.aborted) return;
+
 			console.error('attachServerStream load messages failed:', e);
 			unlock();
 
 			return;
 		}
 
+		if (signal.aborted) return;
+
 		// locate the slot to splice into, create a placeholder assistant message if there is none.
+		// a continued reply is found by its persisted id, it is not always the last one.
 		// we use the conv-scoped findLastAssistantIdx helpers, they only depend on the array
-		let targetIdx = this.findLastAssistantIdx(messages);
+		const continuedId = ChatService.getStreamState(convId)?.messageId;
+
+		let targetIdx = messages.findIndex(
+			(m) => m.id === continuedId && m.role === MessageRole.ASSISTANT
+		);
+
+		if (targetIdx === -1) targetIdx = this.findLastAssistantIdx(messages);
 
 		if (targetIdx === -1) {
 			const lastUserIdx = this.findLastUserIdx(messages);
@@ -321,11 +349,15 @@ export class ChatStreamManager {
 					conversationsStore.addMessageToActive(placeholder);
 				}
 			} catch (e) {
+				if (signal.aborted) return;
+
 				console.error('attachServerStream placeholder creation failed:', e);
 				unlock();
 
 				return;
 			}
+
+			if (signal.aborted) return;
 		}
 
 		if (targetIdx === -1) {
@@ -339,10 +371,10 @@ export class ChatStreamManager {
 		// when the assistant slot already has content, the running session is a continue or
 		// another append flow and its buffer holds only the appended deltas. preserve the prefix
 		// and let the replay add to it. when the slot is empty the session buffer holds the whole
-		// message so we wipe and rebuild from byte 0
+		// message so we wipe and rebuild from byte 0. a continued slot can hold reasoning only
 		const existingContent = targetMessage.content ?? '';
 		const existingReasoning = targetMessage.reasoningContent ?? '';
-		const isAppendMode = existingContent.length > 0;
+		const isAppendMode = targetMessageId === continuedId || existingContent.length > 0;
 		// helper: write to the active store only when the attached conv is currently displayed.
 		// the lookup by message id is robust to reordering of activeMessages, two parallel attaches
 		// can no longer step on each other's indices
@@ -368,7 +400,6 @@ export class ChatStreamManager {
 		const attachedModel: string | null = sepIdx === -1 ? null : id.slice(sepIdx + 2);
 
 		this.host.setChatStreaming(convId, existingContent, targetMessageId, attachedModel);
-		const abortController = this.host.getOrCreateAbortController(convId);
 
 		let streamedContent = '';
 		let streamedReasoningContent = '';
@@ -414,9 +445,42 @@ export class ChatStreamManager {
 					});
 					cleanup();
 				},
-				(err: Error) => {
+				async (err: Error & { contextInfo?: ErrorDialogState['contextInfo'] }) => {
+					if (isAbortError(err)) {
+						cleanup();
+
+						return;
+					}
+
 					console.error('attachServerStream pipe error:', err);
+
+					// the generation failed and cannot be replayed again, keep what it produced. with a
+					// stream state left the next attach replays all of it, saving here would double it
+					if (
+						(streamedContent || streamedReasoningContent) &&
+						!ChatService.getStreamState(convId)
+					) {
+						const updates = {
+							content: existingContent + streamedContent,
+							reasoningContent:
+								(isAppendMode ? existingReasoning : '') + streamedReasoningContent || undefined
+						};
+
+						await DatabaseService.updateMessage(targetMessageId, updates).catch((e) =>
+							console.error('attachServerStream partial save failed:', e)
+						);
+						writeActive(updates);
+					}
+
 					cleanup();
+
+					if (convId === conversationsStore.activeConversation?.id) {
+						this.host.showErrorDialog({
+							contextInfo: err.contextInfo,
+							message: err.message,
+							type: ErrorDialogType.SERVER
+						});
+					}
 				},
 				(chunk: string) => {
 					streamedReasoningContent += chunk;
@@ -425,13 +489,20 @@ export class ChatStreamManager {
 						: streamedReasoningContent;
 
 					writeActive({ reasoningContent: displayed });
+					this.host.setChatStreaming(
+						convId,
+						existingContent + streamedContent,
+						targetMessageId,
+						undefined,
+						displayed
+					);
 				},
 				undefined,
 				undefined,
 				undefined,
 				undefined,
 				convId,
-				abortController.signal,
+				signal,
 				(connState: StreamConnectionState) => {
 					if (convId === conversationsStore.activeConversation?.id) {
 						this.host.streamConnectionState = connState;
