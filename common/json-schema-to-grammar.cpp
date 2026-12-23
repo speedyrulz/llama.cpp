@@ -931,7 +931,7 @@ public:
             if (depth >= COMMON_RECURSIVE_LIMIT) {
                 throw std::invalid_argument("JSON schema is nested more than " + std::to_string(COMMON_RECURSIVE_LIMIT) + " levels deep");
             }
-            if (comp.kind() != common_chat_schema::KIND_ENUM && comp.kind() != common_chat_schema::KIND_REF) {
+            if (comp.kind() != common_chat_schema::KIND_ENUM && comp.kind() != common_chat_schema::KIND_CONST && comp.kind() != common_chat_schema::KIND_REF) {
                 child_mixed = true;
             }
             if (comp.kind() == common_chat_schema::KIND_REF) {
@@ -949,6 +949,9 @@ public:
                 for (const auto & v : as<common_chat_schema_enum>(comp).values) {
                     child_enum.insert(_generate_constant_rule(v));
                 }
+            } else if (comp.kind() == common_chat_schema::KIND_CONST) {
+                // the same as an enum with one value
+                child_enum.insert(_generate_constant_rule(as<common_chat_schema_const>(comp).value));
             } else if (is_required && comp.kind() != common_chat_schema::KIND_ANY) {
                 // Direct non-structural children are used for merging. anyOf alternatives are not merged.
                 // Empty schemas are skipped.
@@ -992,7 +995,7 @@ public:
                 }
             }
         }
-        if (properties.empty() && typed.size() == 1 && (enum_values.empty() || typed[0]->kind() == common_chat_schema::KIND_ANY_OF)) {
+        if (typed.size() == 1 && (typed[0]->kind() == common_chat_schema::KIND_ANY_OF || (properties.empty() && enum_values.empty()))) {
             return visit(*typed[0], name);
         }
         if (!enum_values.empty()) {

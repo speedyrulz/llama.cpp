@@ -1861,6 +1861,48 @@ static void test_json_schema() {
     );
 
     test_schema(
+        "allOf with a type and a const",
+        R"""({"allOf": [{"type": "string"}, {"const": "a"}]})""",
+        // Passing strings
+        {
+            R"""("a")""",
+        },
+        // Failing strings
+        {
+            R"""("b")""",
+            R"""({})""",
+        }
+    );
+
+    test_schema(
+        "allOf with a type and an anyOf of consts",
+        R"""({"allOf": [{"type": "string"}, {"anyOf": [{"const": "a"}, {"const": "b"}]}]})""",
+        // Passing strings
+        {
+            R"""("a")""",
+            R"""("b")""",
+        },
+        // Failing strings
+        {
+            R"""("c")""",
+        }
+    );
+
+    test_schema(
+        "allOf with a single anyOf of a const and an object",
+        R"""({"allOf": [{"anyOf": [{"const": 1}, {"properties": {"x": {"type": "integer"}}}]}]})""",
+        // Passing strings
+        {
+            R"""(1)""",
+            R"""({"x": 1})""",
+        },
+        // Failing strings
+        {
+            R"""(2)""",
+        }
+    );
+
+    test_schema(
         "allOf with a $ref to an enum and a description",
         R"""({"allOf": [{"$ref": "#/$defs/E"}, {"description": "x"}], "$defs": {"E": {"enum": ["a", "b"]}}})""",
         // Passing strings
