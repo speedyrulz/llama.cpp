@@ -505,8 +505,7 @@ void common_models_handler_apply(common_models_handler & handler, common_params 
 
     // optionally, if docker repo is set, resolve it
     if (!params.model.docker_repo.empty()) {
-        params.model.url  = common_docker_resolve_model(params.model.docker_repo);
-        params.model.path = common_get_default_local_path(params.model.url);
+        params.model.path = common_docker_resolve_model(params.model.docker_repo); // already downloaded
     }
 
     // handle plain "url" tasks (non-hf)
