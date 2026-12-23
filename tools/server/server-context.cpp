@@ -4325,7 +4325,8 @@ private:
                 const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
                 const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
 
-                const int n_draft_max = slot.get_n_draft_max();
+                // each slot gets an equal share of the batch, for its sampled token and the draft
+                const int n_draft_max = std::min(slot.get_n_draft_max(), batch.n_tokens_alloc / params_base.n_parallel - 1);
 
                 if (n_draft_max > 0) {
                     GGML_ASSERT(slot.can_speculate());
