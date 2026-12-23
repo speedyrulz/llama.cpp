@@ -537,6 +537,33 @@ static int test_quantized_ops(bool verbose) {
             check("cpy f32 -> q8_0 with reshape", !ok || memcmp(ref.data(), dst->data, ref.size()) != 0);
         }
 
+        // reshape a view with row padding, and one with a stride between the blocks
+        for (ggml_type type : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}) {
+            for (bool strided : {false, true}) {
+                ggml_tensor * src = ggml_new_tensor_2d(ctx, type, 64, 8);
+                ggml_quantize_chunk(type, data.data(), src->data, 0, 8, 64, nullptr);
+
+                const size_t bs = ggml_type_size(type);
+
+                ggml_tensor * view = strided ?
+                    ggml_view_2d(ctx, src, 64, 4, 2*src->nb[1], 0) :
+                    ggml_view_2d(ctx, src, 32, 8,   src->nb[1], 0);
+                if (strided) {
+                    view->nb[0] = 2*bs;
+                }
+
+                ggml_tensor * dst = strided ? ggml_cont_2d(ctx, view, 32, 8) : ggml_cont_2d(ctx, view, 64, 4);
+                compute(ctx, dst, n_threads);
+
+                // both views select every other block
+                bool failed = false;
+                for (int i = 0; i < 8; i++) {
+                    failed = failed || memcmp((char *) dst->data + i*bs, (char *) src->data + 2*i*bs, bs) != 0;
+                }
+                check(strided ? "cont of strided quantized view" : "cont of quantized view", failed);
+            }
+        }
+
         ggml_free(ctx);
     }
 
