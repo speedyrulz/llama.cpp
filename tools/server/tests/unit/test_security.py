@@ -17,13 +17,17 @@ def create_server():
     server.api_key = TEST_API_KEY
 
 
+@pytest.mark.parametrize("api_prefix", [None, "/prefix"])
 @pytest.mark.parametrize("endpoint", ["/health"])
-def test_access_public_endpoint(endpoint: str):
+def test_access_public_endpoint(endpoint: str, api_prefix: str | None):
     global server
+    server.api_prefix = api_prefix
     server.start()
     res = server.make_request("GET", endpoint)
     assert res.status_code == 200
     assert "error" not in res.body
+    # the other endpoints still need the key
+    assert server.make_request("GET", "/props").status_code == 401
 
 
 def test_access_static_assets_without_api_key():

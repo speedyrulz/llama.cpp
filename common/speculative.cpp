@@ -215,6 +215,9 @@ struct common_speculative_impl {
 
     virtual void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) = 0;
 
+    // (optional) the positions of the sequence were shifted by delta
+    virtual void shift(llama_seq_id /*seq_id*/, llama_pos /*delta*/) {}
+
     // (optional) serialize/restore per-seq internal state (e.g. eagle3's deferred boundary).
     virtual bool get_state(llama_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) const { return false; }
     virtual void set_state(llama_seq_id /*seq_id*/, const std::vector<uint8_t> & /*data*/) {}
@@ -937,6 +940,12 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
         std::memcpy(pending_g_last[seq_id].data(),
                     verify_g[seq_id].data() + (size_t) i_g * n_embd_dec,
                     (size_t) n_embd_dec * sizeof(float));
+    }
+
+    void shift(llama_seq_id seq_id, llama_pos delta) override {
+        if (pending_pos_last[seq_id] >= 0) {
+            pending_pos_last[seq_id] += delta;
+        }
     }
 
     // we only need to stash the deferred boundary's g_embd row for recurrent/hybrid targets:
@@ -1899,6 +1908,13 @@ protected:
     }
 
 public:
+    void shift(llama_seq_id seq_id, llama_pos delta) override {
+        if (delta != 0) {
+            // the features are indexed by position: no draft until new ones are stored
+            std::fill_n(lilicorr_pos.begin() + (size_t) seq_id * lilicorr_rows, lilicorr_rows, -1);
+        }
+    }
+
     void draft(common_speculative_draft_params_vec & dparams) override {
         auto & ctx_dft = params.ctx_dft;
 
@@ -1914,6 +1930,13 @@ public:
                 continue;
             }
 
+            // the scorer reads the context features of the token before the block, no draft without them
+            const llama_pos pos  = dp.pos0 - 1;
+            const size_t    slot = (size_t) seq_id * lilicorr_rows + (size_t) pos % lilicorr_rows;
+            if (pos < 0 || lilicorr_pos[slot] != pos) {
+                continue;
+            }
+
             common_sampler_reset(smpls[seq_id].get());
 
             const int32_t n = (int32_t) dp.pos0;
@@ -1923,8 +1946,6 @@ public:
             for (int32_t i = 0; i < block_size; ++i) {
                 const int32_t idx = batch.add(i == 0 ? dp.id_last : mask_token_id, n + i, seq_id, false);
                 // For LiliCorr drafting batch, set state embeddings for use in the associated transformer head.
-                const llama_pos pos = dp.pos0 - 1;
-                const size_t slot = (size_t) seq_id * lilicorr_rows + (size_t) pos % lilicorr_rows;
                 batch.set_embd_state(idx, { lilicorr_embd.data() + slot * (size_t) n_embd_dec, 1, (size_t) n_embd_dec });
             }
         }
@@ -2584,6 +2605,16 @@ struct common_speculative_impl_ngram_map_k : public common_speculative_impl {
         common_ngram_map_begin(config[seq_id], prompt);
     }
 
+    void shift(llama_seq_id seq_id, llama_pos delta) override {
+        if (delta == 0) {
+            return;
+        }
+
+        // the indices of the map point at other tokens now: start again with an empty map
+        const common_ngram_map & map = config[seq_id];
+        config[seq_id] = common_ngram_map(map.size_key, map.size_value, map.key_only, map.min_hits);
+    }
+
     bool process(const common_batch & /*batch*/) override {
         // TODO: implement
         return true;
@@ -2989,6 +3020,15 @@ struct common_speculative_impl_ngram_suffix : public common_speculative_impl {
 
         n_last[seq_id]    = 0;
         last_full[seq_id] = 0;
+    }
+
+    void shift(llama_seq_id seq_id, llama_pos delta) override {
+        if (delta == 0) {
+            return;
+        }
+
+        // the conversation goes on: index it again, but do not add it to the shared history
+        index[seq_id].reset();
     }
 
     bool process(const common_batch & /*batch*/) override {
@@ -3582,7 +3622,8 @@ common_speculative * common_speculative_init(common_params_speculative & params,
 
                 auto config_simple = common_ngram_simple_config {
                     /* .size_ngram = */ ngram_size_key,
-                    /* .size_mgram = */ mgram_size_value
+                    /* .size_mgram = */ mgram_size_value,
+                    /* .min_hits   = */ ngram_map.min_hits
                 };
                 auto state = std::make_unique<common_speculative_impl_ngram_simple>(
                     /* .params = */ config.params,
@@ -3709,6 +3750,16 @@ void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, co
         common_time_meas tm(impl->t_begin_us, !impl->gen_perf);
         impl->begin(seq_id, prompt);
         impl->n_call_begin++;
+    }
+}
+
+void common_speculative_shift(common_speculative * spec, llama_seq_id seq_id, llama_pos delta) {
+    if (spec == nullptr) {
+        return;
+    }
+
+    for (auto & impl : spec->impls) {
+        impl->shift(seq_id, delta);
     }
 }
 

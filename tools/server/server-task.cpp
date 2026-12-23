@@ -339,6 +339,27 @@ json server_task_result_cmpl_final::to_json() {
     }
 }
 
+server_task_result_cmpl_partial server_task_result_cmpl_final::to_last_partial() const {
+    server_task_result_cmpl_partial res{};
+    res.index                 = index;
+    res.is_first              = is_first;
+    res.n_decoded             = n_decoded;
+    res.n_prompt_tokens       = n_prompt_tokens;
+    res.n_prompt_tokens_cache = n_prompt_tokens_cache;
+    res.oaicompat_model       = oaicompat_model;
+    res.oaicompat_cmpl_id     = oaicompat_cmpl_id;
+    res.oai_resp_created      = oai_resp_created;
+    res.oai_resp_id           = oai_resp_id;
+    res.oai_resp_reasoning_id = oai_resp_reasoning_id;
+    res.oai_resp_message_id   = oai_resp_message_id;
+    res.oai_resp_fc_id        = oai_resp_fc_id;
+
+    res.thinking_block_started  = thinking_block_started;
+    res.text_block_started      = text_block_started;
+    res.anthropic_has_reasoning = !oaicompat_msg.reasoning_content.empty();
+    return res;
+}
+
 json server_task_result_cmpl_final::to_json_non_oaicompat() {
     json res = json {
         {"index",               index},
@@ -468,7 +489,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat_stream() {
         finish_reason = oaicompat_msg.tool_calls.empty() ? "stop" : "tool_calls";
     }
 
-    json deltas = json::array();
+    json deltas = to_last_partial().to_json_oaicompat_chat();
     for (const auto & diff : oaicompat_msg_diffs) {
         deltas.push_back({
             {"choices", json::array({
@@ -648,6 +669,12 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
     std::vector<json> server_sent_events;
     std::vector<json> output;
     size_t output_index = 0;
+
+    auto last = to_last_partial();
+    last.oaicompat_msg_diffs = oaicompat_msg_diffs;
+    for (const auto & event : last.to_json_oaicompat_resp()) {
+        server_sent_events.push_back(event);
+    }
 
     if (oaicompat_msg.reasoning_content != "") {
         const size_t item_output_index = output_index++;
@@ -875,7 +902,7 @@ json server_task_result_cmpl_final::to_json_anthropic() {
 }
 
 json server_task_result_cmpl_final::to_json_anthropic_stream() {
-    json events = json::array();
+    json events = to_last_partial().to_json_anthropic();
 
     std::string stop_reason = "max_tokens";
     if (stop == STOP_TYPE_WORD || stop == STOP_TYPE_EOS) {
@@ -889,10 +916,6 @@ json server_task_result_cmpl_final::to_json_anthropic_stream() {
     // content block indices: thinking (0) -> text (0 or 1) -> tool_use (n+)
     size_t thinking_block_index = 0;
     size_t text_block_index     = has_thinking ? 1 : 0;
-
-    bool thinking_block_started = false;
-    bool text_block_started     = false;
-    std::unordered_set<size_t> tool_calls_started;
 
     for (const auto & diff : oaicompat_msg_diffs) {
         // handle thinking/reasoning content
@@ -959,7 +982,7 @@ json server_task_result_cmpl_final::to_json_anthropic_stream() {
         if (diff.tool_call_index != std::string::npos) {
             size_t content_block_index = (has_thinking ? 1 : 0) + (has_text ? 1 : 0) + diff.tool_call_index;
 
-            if (tool_calls_started.find(diff.tool_call_index) == tool_calls_started.end()) {
+            if (!diff.tool_call_delta.name.empty()) {
                 const auto & full_tool_call = oaicompat_msg.tool_calls[diff.tool_call_index];
 
                 events.push_back({
@@ -974,7 +997,6 @@ json server_task_result_cmpl_final::to_json_anthropic_stream() {
                         }}
                     }}
                 });
-                tool_calls_started.insert(diff.tool_call_index);
             }
 
             if (!diff.tool_call_delta.arguments.empty()) {
@@ -1090,8 +1112,13 @@ void server_task_result_cmpl_partial::update(task_result_state & state) {
     // track if the accumulated message has any reasoning content
     anthropic_has_reasoning = !state.chat_msg.reasoning_content.empty();
 
-    if (res_type == TASK_RESPONSE_TYPE_OAI_RESP && !state.oai_resp_created && (is_progress || n_decoded == 1)) {
+    if (res_type == TASK_RESPONSE_TYPE_OAI_RESP) {
         state.oai_resp_created = true;
+    }
+
+    if (!is_progress) {
+        is_first = !state.first_chunk_sent;
+        state.first_chunk_sent = true;
     }
 
     // Pre-compute state updates based on diffs (for next chunk)
@@ -1197,7 +1224,7 @@ json server_task_result_cmpl_partial::to_json_oaicompat() {
 }
 
 json server_task_result_cmpl_partial::to_json_oaicompat_chat() {
-    bool first = n_decoded == 1;
+    bool first = is_first;
     std::time_t t = std::time(0);
     json choices;
 
@@ -1431,7 +1458,7 @@ json server_task_result_cmpl_partial::to_json_oaicompat_asr() {
 
 json server_task_result_cmpl_partial::to_json_anthropic() {
     json events = json::array();
-    bool first = (n_decoded == 1);
+    bool first = is_first;
     // use member variables to track block state across streaming calls
     // (anthropic_thinking_block_started, anthropic_text_block_started)
 

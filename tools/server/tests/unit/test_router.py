@@ -570,6 +570,21 @@ def test_router_memory_margin_evicts_lru():
     assert _get_model_status(MODEL_B) == "unloaded"
 
 
+def test_router_load_on_startup_unlimited():
+    """--models-max 0 means no limit, also for the models to load on startup."""
+    global server
+    server.models_max = 0
+    preset_path = os.path.join(TMP_DIR, "test_load_on_startup.ini")
+    with open(preset_path, "w") as f:
+        f.write("[model-startup]\nhf-repo = ggml-org-dev/tinygemma3-GGUF:Q8_0\nload-on-startup = true\n")
+    server.models_preset = preset_path
+    try:
+        server.start()
+        _wait_for_model_status("model-startup", {"loaded"})
+    finally:
+        os.remove(preset_path)
+
+
 def test_router_no_models_autoload():
     global server
     server.no_models_autoload = True
@@ -1035,6 +1050,28 @@ def test_router_download_conflicts():
     res = server.make_request("POST", "/models", data={"model": MODEL_DOWNLOAD_ID})
     assert res.status_code == 400
     assert "is running, unload it first" in res.body["error"]["message"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses pgrep to find the download child")
+def test_router_download_child_killed():
+    """A download child that dies without reporting frees its entry: the download can be retried and deleted."""
+    global server
+    server.llama_cache = _own_cache("cache_download_child_killed")
+    server.start()
+
+    res = server.make_request("POST", "/models", data={"model": MODEL_DOWNLOAD_ID})
+    assert res.status_code == 200
+    subprocess.run(["pkill", "-KILL", "-P", str(server.process.pid)], check=True)
+    # refused as long as the first download counts as running
+    deadline = time.time() + 20
+    while True:
+        res = server.make_request("POST", "/models", data={"model": MODEL_DOWNLOAD_ID})
+        if res.status_code == 200 or time.time() > deadline:
+            break
+        time.sleep(0.1)
+    assert res.status_code == 200, res.body
+    res = server.make_request("DELETE", f"/models?model={MODEL_DOWNLOAD_ID}", timeout=30)
+    assert res.status_code == 200
 
 
 def test_router_delete_unknown_name():

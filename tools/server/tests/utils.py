@@ -117,6 +117,7 @@ class ServerProcess:
     server_slots: bool | None = False
     pooling: str | None = None
     api_key: str | None = None
+    api_prefix: str | None = None
     models_dir: str | None = None
     models_max: int | None = None
     models_memory_margin: int | None = None
@@ -313,6 +314,8 @@ class ServerProcess:
             server_args.extend(["--spec-type", self.spec_type])
         if self.api_key:
             server_args.extend(["--api-key", self.api_key])
+        if self.api_prefix:
+            server_args.extend(["--api-prefix", self.api_prefix])
         if self.spec_draft_n_max:
             server_args.extend(["--spec-draft-n-max", self.spec_draft_n_max])
         if self.spec_draft_n_min:
@@ -489,7 +492,7 @@ class ServerProcess:
             host = self.server_host.split(",")[0].strip()
             # a wildcard bind cannot be connected to on Windows
             host = {"0.0.0.0": "127.0.0.1", "::": "[::1]"}.get(host, host)
-        return f"http://{host}:{self.server_port}{path}"
+        return f"http://{host}:{self.server_port}{self.api_prefix or ''}{path}"
 
     def make_request(
         self,

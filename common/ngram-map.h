@@ -24,6 +24,7 @@
 struct common_ngram_simple_config {
     uint16_t   size_ngram;      // size of n-grams to lookup in self-mode
     uint16_t   size_mgram;      // size of m-grams to draft in self-mode
+    uint16_t   min_hits;        // minimum number of occurrences of the n-gram in the history to consider a draft
 };
 
 // Searches for a n-gram in the history and checks whether a draft sequence should be generated.
@@ -86,6 +87,8 @@ struct common_ngram_map {
     uint16_t last_draft_value_idx = 0; // index of last value used for draft generation.
 
     size_t   idx_last_check       = 0; // index of last check in context history
+
+    llama_tokens history; // the tokens the indices of the map refer to
 
     // optional map "hash to ngram-index" for faster lookup of n-grams. map is empty if unused.
     //

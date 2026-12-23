@@ -63,13 +63,25 @@ static UINT legacy_oem_code_page() {
 }
 #endif
 
+// like validate_utf8(), but only bytes that can still become a character are left out:
+// in text with another encoding, a complete character can look like the start of an UTF-8 one
+static size_t validate_utf8_output(const std::string & text) {
+    const size_t n_valid = validate_utf8(text);
+    for (size_t i = n_valid + 1; i < text.size(); i++) {
+        if (((unsigned char) text[i] & 0xC0) != 0x80) {
+            return text.size();
+        }
+    }
+    return n_valid;
+}
+
 // a child process writes in the legacy console code page, so accented output would reach
 // the JSON layer as invalid bytes. run() spawns without a console, so the console
 // code page never applies
 static std::string console_output_to_utf8(const std::string & text) {
 #if defined(_WIN32)
     // a chunk can end mid sequence, so the incomplete tail is dropped first
-    if (text.empty() || is_valid_utf8(text.substr(0, validate_utf8(text)))) {
+    if (text.empty() || is_valid_utf8(text.substr(0, validate_utf8_output(text)))) {
         // never decode twice a child that already emits UTF-8
         return text;
     }
@@ -204,6 +216,7 @@ struct subprocess_output {
     size_t max_output;
     const std::function<bool(const std::string &)> & on_chunk;
     std::string text;
+    std::string pending; // incomplete UTF-8 character at the end of the last chunk, not yet handed to on_chunk
     bool truncated = false;
     bool stopped   = false;
 
@@ -220,8 +233,24 @@ struct subprocess_output {
         }
         text.append(buf, len);
         if (on_chunk && !stopped && len > 0) {
-            stopped = !on_chunk(console_output_to_utf8(std::string(buf, len)));
+            pending.append(buf, len);
+            const std::string chunk = pending.substr(0, validate_utf8_output(pending));
+            pending.erase(0, chunk.size());
+            if (truncated) {
+                pending.clear();
+            }
+            if (!chunk.empty()) {
+                stopped = !on_chunk(console_output_to_utf8(chunk));
+            }
         }
+    }
+
+    // call once the output ends
+    void flush() {
+        if (!pending.empty() && !stopped) {
+            stopped = !on_chunk(console_output_to_utf8(pending));
+        }
+        pending.clear();
     }
 };
 
@@ -689,6 +718,7 @@ static tools_io::exec_result run_subprocess(
             out.add(buf, len);
             return !out.stopped;
         }, should_stop);
+    out.flush();
 
     tools_io::exec_result res;
     if (!job.spawned) {
@@ -786,17 +816,16 @@ public:
 
         // git ls-files cannot list directories; use the walker when they are requested
         if (kind == list_kind::files) {
-            auto res = run(
-                {"git", "-C", base, "ls-files", "--cached", "--others", "--exclude-standard"},
-                SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, SERVER_TOOL_LIST_ENTRIES_TIMEOUT);
+            // -z: git quotes and escapes special names otherwise; a warning on stderr would end up in a name
+            auto res = run_subprocess(
+                {"git", "-C", base, "ls-files", "-z", "--cached", "--others", "--exclude-standard"},
+                SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, SERVER_TOOL_LIST_ENTRIES_TIMEOUT, nullptr, /*combine_stderr=*/false, cwd);
 
             if (res.exit_code == 0 && !res.timed_out) {
                 std::istringstream iss(res.output);
                 std::string line;
-                while (std::getline(iss, line)) {
-                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                while (std::getline(iss, line, '\0')) {
                     if (line.empty()) continue;
-                    std::replace(line.begin(), line.end(), '\\', '/');
                     if (max_depth > 0 && entry_depth(line) > max_depth) continue;
                     if (is_regular_file((fs::path(base) / line).generic_string())) {
                         out.entries.push_back({line, false});
@@ -994,11 +1023,14 @@ public:
         // git ls-files cannot list directories; use the walker when they are requested
         if (kind == list_kind::files) {
             auto res = exec(
-                {"sh", "-c", "cd \"$1\" && git ls-files --cached --others --exclude-standard", "_", abs_base},
-                SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, true);
+                {"sh", "-c", "cd \"$1\" && git ls-files -z --cached --others --exclude-standard", "_", abs_base},
+                SERVER_TOOL_GIT_LS_FILES_MAX_OUTPUT, false);
 
             if (res.exit_code == 0 && !res.timed_out) {
-                for (const auto & rel : split_lines(res.output, /*strip_dot_slash=*/false)) {
+                std::istringstream iss(res.output);
+                std::string rel;
+                while (std::getline(iss, rel, '\0')) {
+                    if (rel.empty()) continue;
                     if (max_depth > 0 && entry_depth(rel) > max_depth) continue;
                     out.entries.push_back({rel, false});
                 }
@@ -1740,18 +1772,22 @@ struct tools_task {
 using tools_task_ptr = std::shared_ptr<tools_task>;
 
 // the output of a task from offset, at most max_bytes of its tail, and where the next read starts
+// while the task runs, an incomplete UTF-8 character at the end is left for the next read
 struct tools_task_read {
     std::string text;
     size_t      next    = 0;
     size_t      skipped = 0; // bytes between offset and what text starts with, dropped or cut to max_bytes
 };
 
-static tools_task_read tools_task_read_output(const tools_task & task, size_t offset, size_t max_bytes) {
+static tools_task_read tools_task_read_output(const tools_task & task, size_t offset, size_t max_bytes, bool running) {
     tools_task_read r;
     if (task.output.read_available(offset, r.text) == stream_read_status::OFFSET_LOST) {
         r.skipped = task.output.dropped_prefix() - offset;
         offset    = task.output.dropped_prefix();
         task.output.read_available(offset, r.text);
+    }
+    if (running) {
+        r.text.resize(validate_utf8_output(r.text));
     }
     r.next = offset + r.text.size();
     if (r.text.size() > max_bytes) {
@@ -1885,13 +1921,13 @@ struct tools_tasks {
     }
 
     // the output the model has not read yet, marked as read
-    tools_task_read read_for_model(tools_task & task) {
+    tools_task_read read_for_model(tools_task & task, bool running) {
         size_t from;
         {
             std::lock_guard<std::mutex> lock(mutex);
             from = task.model_offset;
         }
-        tools_task_read r = tools_task_read_output(task, from, SERVER_TOOL_TASK_READ_MAX_BYTES);
+        tools_task_read r = tools_task_read_output(task, from, SERVER_TOOL_TASK_READ_MAX_BYTES, running);
         std::lock_guard<std::mutex> lock(mutex);
         task.model_offset = r.next;
         return r;
@@ -2211,12 +2247,18 @@ struct server_tool_exec_shell_command : server_tool {
             return !tasks->is_attached(task) || client_gone();
         });
 
+        const bool detached = !tasks->is_attached(task);
+        if (detached) {
+            // an incomplete character at the end is left for the next read of the task
+            const size_t n_ready = out.truncated ? out.text.size() : validate_utf8_output(out.text);
+            tasks->mark_read(task, consumed - (out.text.size() - n_ready));
+            out.text.resize(n_ready);
+        }
         std::string text = console_output_to_utf8(out.text);
         if (out.truncated) {
             text += "\n[output truncated]";
         }
-        if (!tasks->is_attached(task)) {
-            tasks->mark_read(task, consumed);
+        if (detached) {
             const std::string tail = string_format("\n[moved to the background as task %d: read its output and stop it with background_task]", task.id);
             if (st) {
                 st->push(tail);
@@ -2234,6 +2276,7 @@ struct server_tool_exec_shell_command : server_tool {
             return json();
         }
 
+        out.flush();
         const json result = tasks->to_json(task);
         tasks->remove(task);
         std::string tail = string_format("\n[exit code: %d]", result.at("exit_code").get<int>());
@@ -2306,7 +2349,9 @@ struct server_tool_background_task : server_tool {
         } else if (action != "output") {
             return {{"error", "unknown action: " + action}};
         }
-        return {{"plain_text_response", tools_task_report(tasks->read_for_model(*task), tasks->to_json(*task))}};
+        // the state comes first: once it is not running, the read gets all the output
+        const json state = tasks->to_json(*task);
+        return {{"plain_text_response", tools_task_report(tasks->read_for_model(*task, state.at("status") == "running"), state)}};
     }
 };
 
@@ -2433,7 +2478,8 @@ struct server_tool_edit_file : server_tool {
             if (original_content.find(edits[i].old_text) != std::string::npos) continue;
             std::string fuzzy_content = normalize_for_fuzzy_match(original_content);
             std::string fuzzy_old     = normalize_for_fuzzy_match(edits[i].old_text);
-            if (fuzzy_content.find(fuzzy_old) == std::string::npos) {
+            // whitespace-only text would match almost anywhere once it is normalized
+            if (is_whitespace(fuzzy_old) || fuzzy_content.find(fuzzy_old) == std::string::npos) {
                 return {{"error", string_format(
                     "could not find edits[%zu].old_text in %s, it must match the file's current content exactly",
                     i, path.c_str())}};
@@ -2448,9 +2494,16 @@ struct server_tool_edit_file : server_tool {
         matched.reserve(edits.size());
         for (size_t i = 0; i < edits.size(); i++) {
             std::string needle = any_fuzzy ? normalize_for_fuzzy_match(edits[i].old_text) : edits[i].old_text;
-            size_t occurrences = count_occurrences(
-                normalize_for_fuzzy_match(original_content),
-                normalize_for_fuzzy_match(edits[i].old_text));
+            std::string fuzzy_old = normalize_for_fuzzy_match(edits[i].old_text);
+            size_t occurrences = count_occurrences(normalize_for_fuzzy_match(original_content), fuzzy_old);
+            if (any_fuzzy && fuzzy_old.empty()) {
+                return {{"error", string_format(
+                    "edits[%zu].old_text is only whitespace, it cannot be combined with an edit that does not match %s exactly",
+                    i, path.c_str())}};
+            }
+            if (!any_fuzzy && is_whitespace(fuzzy_old)) {
+                occurrences = count_occurrences(original_content, edits[i].old_text);
+            }
             if (occurrences > 1) {
                 return {{"error", string_format(
                     "found %zu occurrences of edits[%zu].old_text in %s, it must be unique",
@@ -2544,6 +2597,10 @@ private:
             start = nl + 1;
         }
         return result;
+    }
+
+    static bool is_whitespace(const std::string & s) {
+        return s.find_first_not_of(" \t\r\n") == std::string::npos;
     }
 
     // lines with trailing '\n' kept, so untouched ones can be reconstructed verbatim
@@ -3295,8 +3352,9 @@ void server_tools::setup_tasks_routes() {
         } catch (...) {
             return res_error(400, "from must be an offset");
         }
-        const tools_task_read r = tools_task_read_output(*task, from, SERVER_TOOL_TASK_OUTPUT_MAX_BYTES);
+        // the state comes first: once it is not running, the read gets all the output
         json data = tasks->to_json(*task);
+        const tools_task_read r = tools_task_read_output(*task, from, SERVER_TOOL_TASK_OUTPUT_MAX_BYTES, data.at("status") == "running");
         data["output"]  = console_output_to_utf8(r.text);
         data["next"]    = r.next;
         data["skipped"] = r.skipped;

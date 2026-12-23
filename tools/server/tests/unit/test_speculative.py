@@ -233,6 +233,25 @@ def test_slot_ctx_not_exceeded():
     assert len(res.body["content"]) > 0
 
 
+@pytest.mark.parametrize("n_slots", [1, 2])
+def test_draft_larger_than_batch(n_slots: int):
+    global server
+    server.n_slots = n_slots
+    server.n_batch = 16
+    server.spec_draft_n_max = 32
+    server.start()
+    tasks = [(server.make_request, ("POST", "/completion", {
+        "prompt": "I believe the meaning of life is",
+        "temperature": 0.0,
+        "top_k": 1,
+        "ignore_eos": True,
+        "speculative.p_min": 0.0,
+    }))] * n_slots
+    for res in parallel_function_calls(tasks):
+        assert res.status_code == 200
+        assert res.body["timings"]["draft_n"] > 0
+
+
 def test_with_ctx_shift():
     global server
     server.n_ctx = 256

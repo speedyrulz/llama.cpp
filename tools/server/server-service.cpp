@@ -246,6 +246,7 @@ bool server_service::init(const common_params & params,
     params_service = params;
     params_service.hostnames = { sock };
     params_service.api_keys.clear();
+    params_service.api_prefix.clear();
     params_service.ssl_file_key.clear();
     params_service.ssl_file_cert.clear();
     params_service.n_threads_http = 4;

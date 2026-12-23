@@ -1,11 +1,14 @@
 // tests the drafts of common_ngram_suffix against a brute-force search, at every position of random token streams
 
+#include "ngram-map.h"
 #include "ngram-suffix.h"
+#include "speculative.h"
 
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <random>
@@ -170,7 +173,218 @@ static void test_random(uint32_t seed, int32_t n_min_match, int32_t n_draft) {
     printf("  seed %u, min match %d, n_draft %d: %d drafts, %d from the shared history\n", seed, n_min_match, n_draft, n_hits, n_from_shared);
 }
 
+// ngram-map-k drafts only once a key was seen min_hits times
+static void test_map_k_min_hits() {
+    common_ngram_map map(4, 8, true, 3);
+
+    tokens hist;
+    common_ngram_map_begin(map, hist);
+
+    tokens out;
+    for (int32_t i = 0; i < 6 * 40; ++i) {
+        if (i > 0 && i % 40 == 0) { // the same key once per period, first seen at 40
+            out.clear();
+            common_ngram_map_draft(map, hist, 100, out);
+            assert(out.size() == (i / 40 >= 4 ? 8 : 0));
+        }
+        hist.push_back(100 + i % 40);
+    }
+}
+
+// ngram-simple drafts only when the key is in the history min_hits times
+static void test_simple_min_hits() {
+    for (const int32_t min_hits : { 1, 2, 3 }) {
+        common_params_speculative params;
+        params.types = { COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE };
+        params.ngram_simple.size_n   = 4;
+        params.ngram_simple.size_m   = 8;
+        params.ngram_simple.min_hits = min_hits;
+        common_speculative_ptr spec(common_speculative_init(params, 1));
+
+        tokens hist = { 1 }; // a match at position 0 is not used
+        common_speculative_begin(spec.get(), 0, hist);
+
+        for (int32_t i = 0; i < 6 * 40; ++i) {
+            if (i % 40 == 3) { // the key 100 .. 103 was seen once per earlier period
+                tokens out;
+                auto & dp = common_speculative_get_draft_params(spec.get(), 0);
+                dp.drafting = true;
+                dp.pos0     = hist.size();
+                dp.id_last  = 103;
+                dp.prompt   = &hist;
+                dp.result   = &out;
+                common_speculative_draft(spec.get());
+
+                assert(out.size() == (i / 40 >= min_hits ? 8 : 0));
+                for (size_t j = 0; j < out.size(); ++j) {
+                    assert(out[j] == 104 + (int32_t) j);
+                }
+            }
+            hist.push_back(100 + i % 40);
+        }
+    }
+}
+
+// the tokens kept by a context shift can be drafted from right after each shift
+static void test_map_shift(common_speculative_type type) {
+    const int32_t n_ctx  = 512;
+    const int32_t period = 90; // not a divisor of the discarded length
+
+    common_params_speculative params;
+    params.types = { type };
+    common_speculative_ptr spec(common_speculative_init(params, 1));
+
+    tokens hist;
+    common_speculative_begin(spec.get(), 0, hist);
+
+    int32_t n_shifts = 0;
+    bool    shifted  = false;
+    for (int32_t pos = 0; n_shifts < 5 || shifted; ++pos) {
+        if ((int32_t) hist.size() == n_ctx) {
+            const int32_t n_discard = (n_ctx - 1)/2;
+            hist.erase(hist.begin() + 1, hist.begin() + 1 + n_discard);
+            common_speculative_shift(spec.get(), 0, -n_discard);
+            common_speculative_begin(spec.get(), 0, hist);
+            n_shifts++;
+            shifted = true;
+        }
+
+        tokens out;
+        auto & dp = common_speculative_get_draft_params(spec.get(), 0);
+        dp.drafting = true;
+        dp.pos0     = hist.size();
+        dp.id_last  = 100 + pos % period;
+        dp.prompt   = &hist;
+        dp.result   = &out;
+        common_speculative_draft(spec.get());
+
+        for (size_t i = 0; i < out.size(); ++i) {
+            assert(out[i] == 100 + (pos + 1 + (int32_t) i) % period);
+        }
+        if (shifted) {
+            assert(!out.empty());
+            shifted = false;
+        }
+        if (!out.empty()) {
+            common_speculative_accept(spec.get(), 0, out.size());
+        }
+
+        hist.push_back(100 + pos % period);
+    }
+}
+
+// a new prompt in place of the previous one: from token n_same on, drafts do not use what was there before
+// is_repeated: the previous prompt ends with a copy of the common start
+static void test_map_new_prompt(bool key_only, int32_t n_same, int32_t n_prev, int32_t n_next, bool is_repeated = false) {
+    common_ngram_map map(4, 8, key_only, 1);
+
+    std::mt19937 rng(5);
+    auto add_random = [&](tokens & dst, int32_t n) {
+        while ((int32_t) dst.size() < n) {
+            dst.push_back(rng() % 30000);
+        }
+    };
+    // quotes of 10 tokens each, copied from the prompt; returns how many are drafted right
+    auto quote = [&](tokens hist) {
+        const tokens src = hist;
+        int32_t n_ok = 0;
+        for (int32_t o = 20; o + 40 < (int32_t) src.size(); o += 40) {
+            hist.insert(hist.end(), src.begin() + o, src.begin() + o + 10);
+            tokens out;
+            common_ngram_map_draft(map, hist, src[o + 10], out);
+            if (!out.empty()) {
+                common_ngram_map_accept(map, out.size());
+            }
+            n_ok += out.size() == 8 && std::equal(out.begin(), out.end(), src.begin() + o + 11);
+            hist.push_back(src[o + 10]);
+        }
+        return n_ok;
+    };
+
+    tokens prev;
+    add_random(prev, n_prev);
+    const tokens same(prev.begin(), prev.begin() + n_same);
+    if (is_repeated) {
+        prev.insert(prev.end(), same.begin(), same.end());
+        add_random(prev, prev.size() + 100);
+    }
+    common_ngram_map_begin(map, prev);
+    assert(quote(prev) == ((int32_t) prev.size() - 21)/40);
+
+    tokens next = same;
+    add_random(next, n_next);
+    common_ngram_map_begin(map, next);
+    assert(quote(next) == (n_next - 21)/40);
+}
+
+// the context shifts of a conversation do not push the earlier conversations out of the shared history
+static void test_suffix_shift_shared() {
+    const int32_t n_ctx = 512;
+
+    common_params_speculative params;
+    params.types = { COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX };
+    params.ngram_suffix.n_shared = 4*n_ctx;
+    common_speculative_ptr spec(common_speculative_init(params, 1));
+
+    std::mt19937 rng(4);
+    tokens first;
+    for (int32_t i = 0; i < 200; ++i) {
+        first.push_back(rng() % 30000);
+    }
+    common_speculative_begin(spec.get(), 0, first);
+
+    tokens hist = { 1 };
+    common_speculative_begin(spec.get(), 0, hist);
+
+    auto draft = [&](const tokens & prompt, llama_token id_last) {
+        tokens out;
+        auto & dp = common_speculative_get_draft_params(spec.get(), 0);
+        dp.drafting = true;
+        dp.pos0     = prompt.size();
+        dp.id_last  = id_last;
+        dp.prompt   = &prompt;
+        dp.result   = &out;
+        common_speculative_draft(spec.get());
+        return out;
+    };
+
+    for (int32_t n_shifts = 0; n_shifts < 20; ++n_shifts) {
+        while ((int32_t) hist.size() < n_ctx) {
+            hist.push_back(rng() % 30000);
+        }
+        draft(hist, 0);
+
+        const int32_t n_discard = (n_ctx - 1)/2;
+        hist.erase(hist.begin() + 1, hist.begin() + 1 + n_discard);
+        common_speculative_shift(spec.get(), 0, -n_discard);
+        common_speculative_begin(spec.get(), 0, hist);
+    }
+
+    // quote the first conversation
+    hist.insert(hist.end(), first.begin() + 50, first.begin() + 90);
+    const tokens out = draft(hist, first[90]);
+    assert(!out.empty());
+    assert(std::equal(out.begin(), out.end(), first.begin() + 91));
+}
+
 int main() {
+    test_map_k_min_hits();
+    test_simple_min_hits();
+
+    test_map_shift(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K);
+    test_map_shift(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V);
+
+    for (const bool key_only : { true, false }) {
+        test_map_new_prompt(key_only,   0, 1000, 2000);
+        test_map_new_prompt(key_only,   0, 1000,  500);
+        test_map_new_prompt(key_only, 600, 1000, 2000);
+        test_map_new_prompt(key_only, 600, 1000,  800);
+        test_map_new_prompt(key_only, 600, 1000, 2000, true);
+        test_map_new_prompt(key_only, 600, 1000,  800, true);
+    }
+
+    test_suffix_shift_shared();
+
     test_random(1, 16, 32); // default
     test_random(2,  4,  7); // short matches: many hits and loops
     test_random(3, 20, 16); // min match between two of the fixed lengths
