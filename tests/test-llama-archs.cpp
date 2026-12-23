@@ -1295,7 +1295,7 @@ static double check_draft_rollback(llama_model * model, const std::vector<llama_
     return nmse(ref, logits);
 }
 
-// decodes two of four sequences together, so that their recurrent cells do not start at 0
+// decodes the prompts of four sequences together, then two of the sequences, so that their recurrent cells do not start at 0
 // all sequences must match a decode where each one is alone in its batches
 static bool check_seq_subset(llama_model * model, const std::vector<llama_token> & tokens) {
     const uint32_t n_vocab  = llama_vocab_n_tokens(llama_model_get_vocab(model));
@@ -1333,8 +1333,12 @@ static bool check_seq_subset(llama_model * model, const std::vector<llama_token>
             }
         };
 
-        for (uint32_t s = 0; s < n_seq; s++) {
-            decode({ (llama_seq_id) s }, 0, n_prompt);
+        if (joint) {
+            decode({ 0, 1, 2, 3 }, 0, n_prompt);
+        } else {
+            for (uint32_t s = 0; s < n_seq; s++) {
+                decode({ (llama_seq_id) s }, 0, n_prompt);
+            }
         }
         for (uint32_t pos = n_prompt; pos < n_prompt + n_gen; pos++) {
             if (joint) {
