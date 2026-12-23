@@ -166,20 +166,23 @@ bool llama_batch_allocr::init(
         }
     }
 
-    if (mixed) {
+    // the rows are stored in the order they were set, which can differ from the token order
+    if (has_embd) {
         embd_vec.assign((size_t) n_tok*n_embd, 0.0f);
         for (int32_t i = 0; i < n_tok; ++i) {
-            if (is_embd_vec[i]) {
+            if (batch_inp.tokens[i].has_embd) {
                 const float * src = batch_inp.embd.data() + batch_inp.tokens[i].embd_off;
                 std::copy(src, src + n_embd, embd_vec.data() + (size_t) i*n_embd);
             }
         }
-    } else if (has_embd) {
-        embd_vec = batch_inp.embd;
     }
 
     if (has_state) {
-        state_vec = batch_inp.state;
+        state_vec.resize((size_t) n_tok*n_embd_state);
+        for (int32_t i = 0; i < n_tok; ++i) {
+            const float * src = batch_inp.state.data() + batch_inp.tokens[i].state_off;
+            std::copy(src, src + n_embd_state, state_vec.data() + (size_t) i*n_embd_state);
+        }
     }
 
     if (has_row) {
@@ -1663,8 +1666,17 @@ void llama_batch_compat::init(llama_batch_ext & dst, const llama_batch & batch_i
                 }
             }
         } else {
-            // auto-generate position from the first seq_id
-            t.pos[0] = pos_next[sids[0]]++;
+            // auto-generate position from the first seq_id and advance all sequences of the token
+            // invalid seq_ids are reported later by the allocator
+            const auto is_valid = [&](llama_seq_id s) {
+                return s >= 0 && (size_t) s < pos_next.size();
+            };
+            t.pos[0] = is_valid(sids[0]) ? pos_next[sids[0]] : 0;
+            for (int32_t s = 0; s < n_sid; ++s) {
+                if (is_valid(sids[s])) {
+                    pos_next[sids[s]] = t.pos[0] + 1;
+                }
+            }
         }
 
         // token id and/or embeddings

@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -121,7 +122,7 @@ struct callback_data {
             // check if given row containing all zero elements
             int n_cols = t->ne[0]; // hint: should be equal to n_embd
             for (int col = 0; col < n_cols; ++col) {
-                if (ggml_get_f32_nd(t, col, row, 0, 0) > eps) {
+                if (std::fabs(ggml_get_f32_nd(t, col, row, 0, 0)) > eps) {
                     return false;
                 }
             }
@@ -408,6 +409,16 @@ int main(int argc, char ** argv) {
         return 1;
     }
 
+    if (params.n_pca_batch <= 0) {
+        fprintf(stderr, "PCA batch size must be positive\n");
+        return 1;
+    }
+
+    if (params.cvector_dimre_method == DIMRE_METHOD_PCA && params.n_pca_iterations <= 0) {
+        fprintf(stderr, "PCA iterations must be positive\n");
+        return 1;
+    }
+
     if (params.n_pca_iterations % params.n_pca_batch != 0) {
         fprintf(stderr, "PCA iterations must by multiply of PCA batch size\n");
         return 1;
@@ -431,6 +442,10 @@ int main(int argc, char ** argv) {
 
     auto * model = llama_init->model();
     auto * ctx   = llama_init->context();
+    if (model == nullptr || ctx == nullptr) {
+        fprintf(stderr, "failed to load the model\n");
+        return 1;
+    }
 
     // int n_ctx = llama_n_ctx(ctx);
     int n_layers = llama_model_n_layer(model);
@@ -444,13 +459,19 @@ int main(int argc, char ** argv) {
     train_context ctx_train(n_embd, n_layers);
 
     // load and prepare entries for training
-    prepare_entries(params, ctx_train);
+    if (prepare_entries(params, ctx_train) != 0) {
+        return 1;
+    }
 
     // we have to pretokenize everything because otherwise we don't know how much overhead to allocate ctx_diffs_wrapped
     std::vector<tokenized_prompt> tokenized_prompts;
     size_t n_total_tokens = 0;
     for (size_t i = 0; i < ctx_train.positive_entries.size(); ++i) {
         tokenized_prompt t(ctx, ctx_train.positive_entries[i], ctx_train.negative_entries[i]);
+        if (t.tokens_pos == t.tokens_neg) {
+            fprintf(stderr, "the positive and negative prompts of pair %zu are the same\n", i + 1);
+            return 1;
+        }
         n_total_tokens += 2 * t.max_seq_len;
         tokenized_prompts.push_back(std::move(t));
     }

@@ -45,6 +45,7 @@ struct naive_trie {
     }
     std::pair<const char *, size_t> get_longest_prefix(const char * key, size_t len, size_t offset = 0) const {
         const naive_trie * node = this;
+        size_t end = offset; // end of the longest complete value
         while (offset < len) {
             auto res = node->children.find(key[offset]);
             if (res == node->children.end()) {
@@ -52,8 +53,11 @@ struct naive_trie {
             }
             node = &res->second;
             offset++;
+            if (node->has_value) {
+                end = offset;
+            }
         }
-        return std::make_pair(key, offset);
+        return std::make_pair(key, end);
     }
     const struct naive_trie * traverse(const char c) const {
         auto res = children.find(c);
@@ -3849,10 +3853,14 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
                 _set_tokenid_attr(id, LLAMA_TOKEN_ATTR_RSTRIP, true);
             }
             for (const auto * token : {"</s>"}) {
-                _set_token_attr(token, LLAMA_TOKEN_ATTR_RSTRIP, true);
+                if (token_to_id.count(token) > 0) {
+                    _set_token_attr(token, LLAMA_TOKEN_ATTR_RSTRIP, true);
+                }
             }
             for (const auto * token : {"<unk>", "<s>", "<|endoftext|>"}) {
-                _set_token_attr(token, LLAMA_TOKEN_ATTR_RSTRIP, false);
+                if (token_to_id.count(token) > 0) {
+                    _set_token_attr(token, LLAMA_TOKEN_ATTR_RSTRIP, false);
+                }
             }
         } else if (general_arch == "aion") {
             for (const auto * token : {"<|assistant|>", "<|end|>", "<|user|>", "<|system|>", "<|tool|>", "<|/tool|>", "<|tool_call|>", "<|/tool_call|>", "<|tool_response|>", "<|tag|>"}) {

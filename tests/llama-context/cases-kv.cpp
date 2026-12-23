@@ -380,6 +380,137 @@ struct case_state_partial_size : ctx_test {
     }
 };
 
+// a state saved while a stream copy or a K-shift is pending must equal the one saved after a decode applied it
+struct case_state_pending : ctx_test {
+    const char * name() const override { return "pending"; }
+
+    const char * description() const override {
+        return "saving a state applies the pending stream copies and K-shifts first";
+    }
+
+    case_result run(model_run & mr) const override {
+        const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(mr.model));
+
+        ctx_opts opts;
+        opts.n_ctx      = 256;
+        opts.n_seq_max  = 4;
+        opts.kv_unified = 0; // a copy between streams is deferred
+
+        auto ctx = mr.ctx(opts);
+        if (!ctx) {
+            return case_result::fail();
+        }
+
+        llama_memory_t mem = llama_get_memory(ctx.get());
+        if (mem == nullptr) {
+            TLOG_INF("no memory to test\n");
+            return case_result::pass();
+        }
+
+        CTX_REQUIRE(decode_gen(ctx.get(), n_vocab, 0, 0, 12), "the prompt decode failed");
+
+        for (const bool shift : { false, true }) {
+            if (!shift) {
+                llama_memory_seq_cp(mem, 0, 1, -1, -1);
+            } else if (llama_memory_can_shift(mem)) {
+                llama_memory_seq_add(mem, 1, 0, -1, 5);
+            } else {
+                break;
+            }
+
+            std::vector<uint8_t> pending;
+            std::vector<uint8_t> applied;
+            CTX_REQUIRE(get_seq_state(ctx.get(), 1, LLAMA_STATE_SEQ_FLAGS_NONE, pending) &&
+                        decode_one(ctx.get(), gen_token(n_vocab, 2, shift), shift, 2) &&
+                        get_seq_state(ctx.get(), 1, LLAMA_STATE_SEQ_FLAGS_NONE, applied),
+                    "failed to save the state");
+
+            CTX_REQUIRE(blobs_equal(pending, applied),
+                    std::string("the state was saved without the pending ") + (shift ? "K-shift" : "copy"));
+        }
+
+        return case_result::pass();
+    }
+};
+
+// a copy between streams is deferred, so the sequence operations that follow it must not change what is copied
+struct case_seq_cp_pending : ctx_test {
+    const char * name() const override { return "cp_pending"; }
+
+    const char * description() const override {
+        return "removing or replacing a sequence right after seq_cp does not change the copy";
+    }
+
+    case_result run(model_run & mr) const override {
+        const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(mr.model));
+
+        ctx_opts opts;
+        opts.n_ctx      = 256;
+        opts.n_seq_max  = 4;
+        opts.kv_unified = 0;
+
+        constexpr llama_pos n_prompt = 13;
+
+        for (const std::string op : { "rm_src", "keep_dst", "replace_src", "rm_dst", "cp_removed" }) {
+            auto ctx     = mr.ctx(opts);
+            auto ctx_ref = mr.ctx(opts);
+            if (!ctx || !ctx_ref) {
+                return case_result::fail();
+            }
+
+            llama_memory_t mem = llama_get_memory(ctx.get());
+            if (mem == nullptr) {
+                TLOG_INF("no memory to test\n");
+                return case_result::pass();
+            }
+
+            CTX_REQUIRE(decode_gen(ctx.get(), n_vocab, 0, 0, n_prompt) &&
+                        decode_gen(ctx.get(), n_vocab, 2, 0, n_prompt),
+                    "the prompt decode failed");
+
+            llama_seq_id seq = 1; // the sequence to check
+            llama_pos    p0  = n_prompt;
+
+            llama_memory_seq_cp(mem, 0, 1, -1, -1);
+            if (op == "rm_src") {
+                llama_memory_seq_rm(mem, 0, -1, -1);
+            } else if (op == "keep_dst") {
+                llama_memory_seq_keep(mem, 1);
+                CTX_REQUIRE(llama_memory_seq_pos_max(mem, 0) == -1 && llama_memory_seq_pos_max(mem, 2) == -1,
+                        "seq_keep did not remove the other sequences");
+            } else if (op == "replace_src") {
+                llama_memory_seq_cp(mem, 2, 0, -1, -1);
+            } else {
+                // the sequence is empty and starts with a new prompt
+                llama_memory_seq_rm(mem, 1, -1, -1);
+                if (op == "cp_removed") {
+                    llama_memory_seq_cp(mem, 1, 3, -1, -1);
+                    seq = 3;
+                }
+                p0 = 0;
+            }
+
+            CTX_REQUIRE(p0 == 0 || decode_gen(ctx_ref.get(), n_vocab, 0, 0, p0), "the reference prompt decode failed");
+
+            for (llama_pos pos = p0; pos < p0 + 8; ++pos) {
+                const llama_token tok = gen_token(n_vocab, 0, pos);
+
+                std::vector<float> logits;
+                std::vector<float> logits_ref;
+                CTX_REQUIRE(decode_one(ctx.get(), tok, pos, seq) && decode_one(ctx_ref.get(), tok, pos) &&
+                            get_current_logits(ctx.get(), logits) && get_current_logits(ctx_ref.get(), logits_ref),
+                        op + ": the decode failed at pos " + std::to_string(pos));
+
+                const logits_diff diff = compare_logits(logits.data(), logits_ref.data(), logits.size());
+                CTX_REQUIRE(diff.nmse() <= 1e-6,
+                        op + ": logits mismatch at pos " + std::to_string(pos) + " (nmse " + std::to_string(diff.nmse()) + ")");
+            }
+        }
+
+        return case_result::pass();
+    }
+};
+
 // a failed restore must leave the sequence empty and must not change the logits of other sequences
 struct case_state_restore_failure : ctx_test {
     const char * name() const override { return "rf"; }
@@ -864,6 +995,8 @@ std::vector<ctx_test_ptr> make_kv_cases() {
     cases.push_back(std::make_unique<case_seq_cp_scatter>(true));
     cases.push_back(std::make_unique<case_state_roundtrip>());
     cases.push_back(std::make_unique<case_state_partial_size>());
+    cases.push_back(std::make_unique<case_state_pending>());
+    cases.push_back(std::make_unique<case_seq_cp_pending>());
     cases.push_back(std::make_unique<case_state_restore_failure>());
     cases.push_back(std::make_unique<case_state_rotation>());
     cases.push_back(std::make_unique<case_state_restore_fragmented>());

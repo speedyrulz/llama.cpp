@@ -945,7 +945,7 @@ llama_dsv4_comp_state::llama_dsv4_comp_state(
         auto it = ctx_map.find(buft);
         if (it == ctx_map.end()) {
             ggml_init_params params = {
-                /*.mem_size   =*/ size_t(2u*(1 + n_stream)*hparams.n_layer()*ggml_tensor_overhead()),
+                /*.mem_size   =*/ size_t(2u*(1 + n_stream*(1 + n_rs_seq))*hparams.n_layer()*ggml_tensor_overhead()),
                 /*.mem_buffer =*/ NULL,
                 /*.no_alloc   =*/ true,
             };
@@ -996,7 +996,7 @@ llama_dsv4_comp_state::llama_dsv4_comp_state(
         std::vector<ggml_tensor *> kv_stream;
         std::vector<ggml_tensor *> score_stream;
 
-        for (uint32_t s = 0; s < n_stream; ++s) {
+        for (uint32_t s = 0; s < n_planes; ++s) {
             kv_stream.push_back(ggml_view_2d(ctx, kv, n_embd_state, state_size, kv->nb[1], s*kv->nb[2]));
             score_stream.push_back(ggml_view_2d(ctx, score, n_embd_state, state_size, score->nb[1], s*score->nb[2]));
         }
@@ -1040,7 +1040,7 @@ void llama_dsv4_comp_state::clear(llama_seq_id seq_id, bool data) {
     }
 }
 
-void llama_dsv4_comp_state::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst) {
+void llama_dsv4_comp_state::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, uint32_t rs_idx_src) {
     GGML_ASSERT(seq_id_src >= 0 && (uint32_t) seq_id_src < n_stream);
     GGML_ASSERT(seq_id_dst >= 0 && (uint32_t) seq_id_dst < n_stream);
 
@@ -1048,9 +1048,9 @@ void llama_dsv4_comp_state::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_
         return;
     }
 
-    clear(seq_id_dst, true);
-
-    sc_info.ssrc.push_back((uint32_t) seq_id_src);
+    // the destination can be the source of a pending copy, so do not clear it here
+    // the copy overwrites its first plane, and the rollback planes are not valid until the next ubatch writes them
+    sc_info.ssrc.push_back(rs_idx_src*n_stream + (uint32_t) seq_id_src);
     sc_info.sdst.push_back((uint32_t) seq_id_dst);
 }
 
@@ -1246,7 +1246,8 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
     n_seq_max(n_seq_max),
     n_rs_seq(n_rs_seq),
     rs_idx(n_seq_max, 0),
-    rs_max(n_seq_max, 0) {
+    rs_max(n_seq_max, 0),
+    clear_pending(n_seq_max, false) {
 
     const layer_filter_cb filter_raw = [&](int32_t il) {
         if (filter && !filter(il)) {
@@ -1638,13 +1639,15 @@ void llama_kv_cache_dsv4::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_ds
     kv_hca->seq_cp(seq_id_src, seq_id_dst, -1, -1);
     kv_lid->seq_cp(seq_id_src, seq_id_dst, -1, -1);
 
-    csa_state->seq_cp(seq_id_src, seq_id_dst);
-    hca_state->seq_cp(seq_id_src, seq_id_dst);
-    lid_state->seq_cp(seq_id_src, seq_id_dst);
+    csa_state->seq_cp(seq_id_src, seq_id_dst, rs_idx[seq_id_src]);
+    hca_state->seq_cp(seq_id_src, seq_id_dst, rs_idx[seq_id_src]);
+    lid_state->seq_cp(seq_id_src, seq_id_dst, rs_idx[seq_id_src]);
 
     if (seq_id_src != seq_id_dst) {
         rs_idx[seq_id_dst] = 0;
         rs_max[seq_id_dst] = 0;
+
+        clear_pending[seq_id_dst] = clear_pending[seq_id_src];
     }
 }
 
@@ -1772,22 +1775,31 @@ void llama_kv_cache_dsv4::state_read(llama_io_read_i & io, llama_seq_id seq_id, 
         throw std::runtime_error("DSV4 state flags mismatch");
     }
 
-    kv_raw->state_read(io, seq_id, flags);
+    try {
+        kv_raw->state_read(io, seq_id, flags);
 
-    if (!partial_only) {
+        if (!partial_only) {
+            clear_compressed(seq_id, true);
+
+            dsv4_state_read_k_cache(io, kv_csa.get(), seq_id, flags, comp_il_src);
+            dsv4_state_read_k_cache(io, kv_hca.get(), seq_id, flags, comp_il_src);
+            dsv4_state_read_k_cache(io, kv_lid.get(), seq_id, flags, comp_il_src);
+
+            // the io can defer the tensor reads until it is destroyed, so the mirrors are refilled before the next graph
+            comp_mirrors_stale = true;
+        }
+
+        csa_state->state_read(io, seq_id, flags);
+        hca_state->state_read(io, seq_id, flags);
+        lid_state->state_read(io, seq_id, flags);
+    } catch (...) {
+        // a failed restore leaves the sequence empty in all caches
+        kv_raw->get_base()->state_clear(seq_id);
+        kv_raw->get_swa ()->state_clear(seq_id);
         clear_compressed(seq_id, true);
 
-        dsv4_state_read_k_cache(io, kv_csa.get(), seq_id, flags, comp_il_src);
-        dsv4_state_read_k_cache(io, kv_hca.get(), seq_id, flags, comp_il_src);
-        dsv4_state_read_k_cache(io, kv_lid.get(), seq_id, flags, comp_il_src);
-
-        // the io can defer the tensor reads until it is destroyed, so the mirrors are refilled before the next graph
-        comp_mirrors_stale = true;
+        throw;
     }
-
-    csa_state->state_read(io, seq_id, flags);
-    hca_state->state_read(io, seq_id, flags);
-    lid_state->state_read(io, seq_id, flags);
 
     if (seq_id >= 0) {
         GGML_ASSERT((uint32_t) seq_id < n_seq_max);
@@ -1904,6 +1916,12 @@ void llama_kv_cache_dsv4::clear_compressed(llama_seq_id seq_id, bool data) {
     } else {
         GGML_ASSERT((uint32_t) seq_id < n_seq_max);
 
+        // the pending copies still need the data of the sequence, or would overwrite the cleared one
+        if (data && !csa_state->sc_info.empty()) {
+            clear_pending[seq_id] = true;
+            data = false;
+        }
+
         const auto clear_seq = [seq_id, data](llama_kv_cache * kv) {
             kv->seq_rm(seq_id, -1, -1);
 
@@ -1930,6 +1948,15 @@ void llama_kv_cache_dsv4::clear_compressed(llama_seq_id seq_id, bool data) {
     } else {
         std::fill(rs_idx.begin(), rs_idx.end(), 0);
         std::fill(rs_max.begin(), rs_max.end(), 0);
+    }
+}
+
+void llama_kv_cache_dsv4::apply_pending_clears() {
+    for (uint32_t s = 0; s < n_seq_max; ++s) {
+        if (clear_pending[s]) {
+            clear_pending[s] = false;
+            clear_compressed((llama_seq_id) s, true);
+        }
     }
 }
 
@@ -2322,6 +2349,8 @@ bool llama_kv_cache_dsv4_context::apply() {
         csa_state->apply_copies(sc_info_csa);
         hca_state->apply_copies(sc_info_hca);
         lid_state->apply_copies(sc_info_lid);
+
+        kv->apply_pending_clears();
     }
 
     kv->refill_comp_mirrors();

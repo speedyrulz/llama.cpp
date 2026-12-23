@@ -406,6 +406,26 @@ static void test_content_types(testing & t) {
         t.assert_true(!bb.b.set_token_embd(idx, { r.data(), 1, bb.n_embd }));
     });
 
+    t.test("embd_set_out_of_order", [&](testing & t) {
+        batch_builder bb;
+
+        for (llama_pos i = 0; i < 2; ++i) {
+            const int32_t idx = bb.b.add_token(0);
+            bb.b.set_token_pos(idx, &i);
+        }
+        for (int32_t idx = 1; idx >= 0; --idx) {
+            const auto r = bb.row(idx, bb.n_embd);
+            t.assert_true(bb.b.set_token_embd(idx, { r.data(), 1, bb.n_embd }));
+        }
+
+        llama_batch_allocr ba(1);
+        t.assert_true(ba.init(bb.b, vocab, false));
+
+        const llama_batch & batch = ba.get_batch();
+        t.assert_equal(  0.0f, batch.embd[0]);
+        t.assert_equal(100.0f, batch.embd[bb.n_embd]);
+    });
+
     t.test("encoder_width", [&](testing & t) {
         // e.g. eagle3/dflash: extracted features are wider than the decoder input
         const uint32_t n_embd_enc = 6;
@@ -1110,6 +1130,50 @@ static void test_compat(testing & t) {
         t.assert_equal("seq 1 starts from 0",           0, bb.b.tokens[1].pos[0]);
         t.assert_equal(11, bb.b.tokens[2].pos[0]);
         t.assert_equal( 1, bb.b.tokens[3].pos[0]);
+    });
+
+    t.test("auto_pos_advances_all_seqs_of_a_token", [&](testing & t) {
+        llama_token  token[3]    = { 5, 6, 7 };
+        int32_t      n_seq_id[3] = { 2, 2, 1 };
+        llama_seq_id s01[2] = { 0, 1 };
+        llama_seq_id s1[1]  = { 1 };
+        llama_seq_id * seq_id[4] = { s01, s01, s1, nullptr };
+
+        llama_batch lb = {};
+        lb.n_tokens = 3;
+        lb.token    = token;
+        lb.n_seq_id = n_seq_id;
+        lb.seq_id   = seq_id;
+
+        batch_builder bb(2, nullptr, 4, 1, /*n_vocab*/ 100);
+        llama_batch_compat::init(bb.b, lb);
+
+        for (int i = 0; i < 3; ++i) {
+            t.assert_equal(i, bb.b.tokens[i].pos[0]);
+        }
+
+        llama_batch_allocr ba(1);
+        t.assert_true(ba.init(bb.b, vocab, false));
+    });
+
+    t.test("auto_pos_with_invalid_seq_id", [&](testing & t) {
+        for (llama_seq_id bad : { -1, 1000000 }) {
+            llama_token  token[1]    = { 5 };
+            int32_t      n_seq_id[1] = { 1 };
+            llama_seq_id * seq_id[2] = { &bad, nullptr };
+
+            llama_batch lb = {};
+            lb.n_tokens = 1;
+            lb.token    = token;
+            lb.n_seq_id = n_seq_id;
+            lb.seq_id   = seq_id;
+
+            batch_builder bb(2, nullptr, 4, 1, /*n_vocab*/ 100);
+            llama_batch_compat::init(bb.b, lb);
+
+            llama_batch_allocr ba(1);
+            t.assert_true("rejected by the allocator", !ba.init(bb.b, vocab, false));
+        }
     });
 
     t.test("embd_batch_with_mrope_positions", [&](testing & t) {

@@ -737,7 +737,7 @@ llama_model_qwen3next::graph_mtp::graph_mtp(const llm_graph_params & params)
     cur = build_lora_mm(layer.wo, cur);
     cb(cur, "mtp_attn_out", il);
 
-    if (inp_out_ids) {
+    if (crop_before_nextn(inp_out_ids)) {
         cur   = ggml_get_rows(ctx0, cur,   inp_out_ids);
         inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
     }
@@ -798,6 +798,10 @@ llama_model_qwen3next::graph_mtp::graph_mtp(const llm_graph_params & params)
 
     cb(cur, "h_nextn", -1);
     res->t_h_nextn = cur;
+
+    if (crop_after_nextn(inp_out_ids)) {
+        cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+    }
 
     ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
     GGML_ASSERT(head_w && "QWEN3NEXT MTP: missing LM head (nextn.shared_head_head or model.output)");

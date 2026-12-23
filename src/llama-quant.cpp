@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <numeric>
@@ -810,9 +811,9 @@ static ggml_type llama_tensor_get_type(quantize_state_impl & qs,
         // per_layer_token_embd follows --token-embedding-type by default, but it is a large
         // separate table, so let an explicit --tensor-type name it
         const bool named = std::strcmp(tensor->name, "per_layer_token_embd.weight") == 0 && tensor_type_override_for(qs, tensor->name) != GGML_TYPE_COUNT;
-        if (!named) { return params->token_embedding_type; }
+        if (!named) { return tensor_type_fallback(qs, tensor, params->token_embedding_type); }
     }
-    if (params->output_tensor_type < GGML_TYPE_COUNT && tm.category == TENSOR_CATEGORY_OUTPUT) { return params->output_tensor_type; }
+    if (params->output_tensor_type < GGML_TYPE_COUNT && tm.category == TENSOR_CATEGORY_OUTPUT) { return tensor_type_fallback(qs, tensor, params->output_tensor_type); }
 
     ggml_type new_type = default_type;
 
@@ -3517,6 +3518,9 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         }
     }
 
+    // the output is laid out with the default alignment
+    gguf_remove_key(ctx_out.get(), GGUF_KEY_GENERAL_ALIGNMENT);
+
     // first layer without its own kv cache
     int n_unused_kv_from = -1;
     {
@@ -3572,6 +3576,32 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
     // Assume split index is continuous
     if (params->keep_split) {
         for (const auto * it : tensors) { n_split = std::max((uint16_t)(it->idx + 1), n_split); }
+    }
+
+    auto get_split_path = [](const std::string & prefix, int i_split, int n_split) {
+        std::vector<char> split_path(prefix.size() + sizeof("-00000-of-00000.gguf"), 0);
+        llama_split_path(split_path.data(), split_path.size(), prefix.c_str(), i_split, n_split);
+        return std::string(split_path.data());
+    };
+
+    // the input files are read while the output is written, so no output file can be one of them
+    if (!params->dry_run) {
+        std::vector<std::string> paths_inp = { fname_inp };
+        const int64_t kid = gguf_find_key(ml.metadata, ml.llm_kv(LLM_KV_SPLIT_COUNT).c_str());
+        const int n_split_inp = kid < 0 ? 1 : gguf_get_val_u16(ml.metadata, kid);
+        std::vector<char> prefix(fname_inp.size() + 1, 0);
+        if (n_split_inp > 1 && llama_split_prefix(prefix.data(), prefix.size(), fname_inp.c_str(), 0, n_split_inp)) {
+            for (int i = 1; i < n_split_inp; ++i) { paths_inp.push_back(get_split_path(prefix.data(), i, n_split_inp)); }
+        }
+
+        for (int i = 0; i < n_split; ++i) {
+            const std::string path_out = params->keep_split ? get_split_path(fname_out, i, n_split) : fname_out;
+            for (const auto & path_inp : paths_inp) {
+                if (std::error_code ec; std::filesystem::equivalent(path_inp, path_out, ec)) {
+                    throw std::runtime_error(format("output file '%s' is also an input file", path_out.c_str()));
+                }
+            }
+        }
     }
 
     std::vector<gguf_context_ptr> ctx_outs(n_split);
@@ -3641,6 +3671,8 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
     // Set split info if needed
     if (n_split > 1) {
         for (size_t i = 0; i < ctx_outs.size(); ++i) {
+            // all tensors of this split were pruned
+            if (!ctx_outs[i]) { ctx_outs[i].reset(gguf_init_empty()); }
             gguf_set_val_u16(ctx_outs[i].get(), ml.llm_kv(LLM_KV_SPLIT_NO).c_str(), i);
             gguf_set_val_u16(ctx_outs[i].get(), ml.llm_kv(LLM_KV_SPLIT_COUNT).c_str(), n_split);
             gguf_set_val_i32(ctx_outs[i].get(), ml.llm_kv(LLM_KV_SPLIT_TENSORS_COUNT).c_str(), (int32_t)tensors.size());
@@ -3765,12 +3797,7 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
     auto new_ofstream = [&](int index) {
         cur_split = index;
         GGML_ASSERT(ctx_outs[cur_split] && "Find uninitialized gguf_context");
-        std::string fname = fname_out;
-        if (params->keep_split) {
-            std::vector<char> split_path(fname_out.size() + sizeof("-00000-of-00000.gguf"), 0);
-            llama_split_path(split_path.data(), split_path.size(), fname_out.c_str(), cur_split, n_split);
-            fname = std::string(split_path.data());
-        }
+        const std::string fname = params->keep_split ? get_split_path(fname_out, cur_split, n_split) : fname_out;
 
         fout = std::ofstream(fname, std::ios::binary);
         fout.exceptions(std::ofstream::failbit); // fail fast on write errors
@@ -3789,9 +3816,10 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         const auto & tm = metadata[i];
         ggml_tensor * tensor = weight.tensor;
 
-        if (!params->dry_run && (weight.idx != cur_split && params->keep_split)) {
+        // splits without tensors are written too, with only their metadata
+        while (!params->dry_run && (weight.idx != cur_split && params->keep_split)) {
             close_ofstream();
-            new_ofstream(weight.idx);
+            new_ofstream(cur_split + 1);
         }
 
         const size_t tensor_size = ggml_nbytes(tensor);
