@@ -1423,6 +1423,67 @@ static bool check_nextn(const llm_arch arch, const bool masked, const size_t see
     return nmse(h[1], h[0]) <= 1e-4;
 }
 
+// projects a direction out of every layer and checks that it is gone from all the layer outputs
+static bool check_cvec_project(llama_model * model, const std::vector<llama_token> & tokens) {
+    const int32_t n_layer = llama_model_n_layer(model);
+    const int32_t n_embd  = llama_model_n_embd(model);
+
+    struct cb_data {
+        std::vector<float> dir;
+        std::vector<float> data;
+        std::vector<bool>  ok; // per layer
+    } cbd;
+    cbd.ok.resize(n_layer);
+    for (int32_t i = 0; i < n_embd; i++) {
+        cbd.dir.push_back(sinf(i));
+    }
+
+    llama_context_params ctx_params = llama_context_default_params();
+    ctx_params.n_ctx             = 0;
+    ctx_params.n_threads         = 4;
+    ctx_params.n_threads_batch   = 4;
+    ctx_params.n_ubatch          = 64;
+    ctx_params.cb_eval_user_data = &cbd;
+    ctx_params.cb_eval           = [](ggml_tensor * t, bool ask, void * user_data) {
+        auto & cbd = *(cb_data *) user_data;
+        if (strncmp(t->name, "l_out-", 6) != 0) {
+            return !ask;
+        }
+        if (ask) {
+            return true;
+        }
+        cbd.data.resize(ggml_nelements(t));
+        ggml_backend_tensor_get(t, cbd.data.data(), 0, ggml_nbytes(t));
+        double dot = 0.0;
+        double nd  = 0.0;
+        double nx  = 0.0;
+        for (size_t i = 0; i < cbd.dir.size(); i++) { // first token
+            dot += cbd.dir[i]*cbd.data[i];
+            nd  += cbd.dir[i]*cbd.dir[i];
+            nx  += cbd.data[i]*cbd.data[i];
+        }
+        cbd.ok.at(atoi(t->name + 6)) = std::fabs(dot) <= 1e-3*std::sqrt(nd*nx);
+        return true;
+    };
+
+    llama_context_ptr lctx(llama_init_from_model(model, ctx_params));
+    if (!lctx) {
+        throw std::runtime_error("failed to create llama context");
+    }
+
+    // the data starts at layer 1
+    std::vector<float> data;
+    for (int32_t il = 1; il < n_layer; il++) {
+        data.insert(data.end(), cbd.dir.begin(), cbd.dir.end());
+    }
+    if (llama_set_adapter_cvec_ex(lctx.get(), data.data(), data.size(), n_embd, 1, 1, n_layer, LLAMA_CVEC_MODE_PROJECT, 1.0f) != 0) {
+        throw std::runtime_error("failed to set the control vector");
+    }
+    get_logits(model, lctx.get(), { tokens.begin(), tokens.begin() + 8 });
+
+    return std::all_of(cbd.ok.begin() + 1, cbd.ok.end(), [](bool ok) { return ok; });
+}
+
 static bool moe_mandatory(const llm_arch arch) {
     switch (arch) {
         case LLM_ARCH_FLINT:
@@ -1916,6 +1977,14 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                                 (!check_nextn(arch, true, seed, stdev, dc.devs) || !check_nextn(arch, false, seed, stdev, dc.devs))) {
                             if (test_ok) {
                                 status_nmse = "\033[1;31mFAIL\033[0m (nextn)";
+                            }
+                            test_ok = false;
+                        }
+
+                        // control vectors must apply to the output of every layer, whatever its type
+                        if ((arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE) && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR && !check_cvec_project(model_and_ctx_dev.first.get(), tokens)) {
+                            if (test_ok) {
+                                status_nmse = "\033[1;31mFAIL\033[0m (cvec)";
                             }
                             test_ok = false;
                         }
