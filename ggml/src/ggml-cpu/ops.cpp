@@ -8828,9 +8828,13 @@ static void ggml_compute_forward_argsort_f32(
     ggml_sort_order order = (ggml_sort_order) ggml_get_op_params_i32(dst, 0);
 
     for (int64_t i = ith; i < nr; i += nth) {
-        const float * src_data = (float *)((char *) src0->data + i*nb01);
+        const int64_t i3 = i/(ne02*ne01);
+        const int64_t i2 = (i - i3*ne02*ne01)/ne01;
+        const int64_t i1 = (i - i3*ne02*ne01 - i2*ne01);
 
-        int32_t * dst_data = (int32_t *)((char *) dst->data + i*nb1);
+        const float * src_data = (float *)((char *) src0->data + i1*nb01 + i2*nb02 + i3*nb03);
+
+        int32_t * dst_data = (int32_t *)((char *) dst->data + i1*nb1 + i2*nb2 + i3*nb3);
 
         for (int64_t j = 0; j < ne0; j++) {
             dst_data[j] = j;
@@ -8898,7 +8902,11 @@ static void ggml_compute_forward_top_k_f32(
     int32_t * tmp = (int32_t *) params->wdata + (ne00 + CACHE_LINE_SIZE_F32) * ith;
 
     for (int64_t i = ith; i < nr; i += nth) {
-        const float * src_data = (float *)((char *) src0->data + i*nb01);
+        const int64_t i3 = i/(ne02*ne01);
+        const int64_t i2 = (i - i3*ne02*ne01)/ne01;
+        const int64_t i1 = (i - i3*ne02*ne01 - i2*ne01);
+
+        const float * src_data = (float *)((char *) src0->data + i1*nb01 + i2*nb02 + i3*nb03);
 
         for (int64_t j = 0; j < ne00; j++) {
             tmp[j] = j;
@@ -8906,7 +8914,7 @@ static void ggml_compute_forward_top_k_f32(
 
         std::partial_sort(tmp, tmp + top_k, tmp + ne00, cmp_top_k{src_data});
 
-        int32_t * dst_data = (int32_t *)((char *) dst->data + i*nb1);
+        int32_t * dst_data = (int32_t *)((char *) dst->data + i1*nb1 + i2*nb2 + i3*nb3);
 
         std::copy(tmp, tmp + top_k, dst_data);
 
