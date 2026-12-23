@@ -48,6 +48,12 @@ int main() {
              2,  4,  5, 70, 71,
         };
         GGML_ASSERT(rows == expected);
+
+        // the K-shift is the new position minus the old one, for add and div alike
+        cells.pos_add(4, -2);
+        GGML_ASSERT(cells.pos_get(4) == 10 && cells.get_shift(4) == -2);
+        cells.pos_div(4, 2);
+        GGML_ASSERT(cells.pos_get(4) == 5 && cells.get_shift(4) == -7);
     }
 
     llama_backend_init();
