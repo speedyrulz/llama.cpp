@@ -2217,7 +2217,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         ggml_backend_tensor_get(per_layer_tok_embd_s, &per_layer_tok_embd_scale, 0, sizeof(per_layer_tok_embd_scale));
     }
 
-    load_tensors_hadamard();
+    load_tensors_hadamard(ml);
 
     return true;
 }
@@ -2397,7 +2397,7 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
 
 // make one Hadamard matrix per block size and one sign vector per width (the GGUF does not contain them)
 // each tensor goes on the buffer type of its weights (never a CPU extra type), and each transform goes in hdmd.rot or hdmd.inv
-void llama_model_base::load_tensors_hadamard() {
+void llama_model_base::load_tensors_hadamard(const llama_model_loader & ml) {
     if (hdmd.weight_blocks.empty() && hdmd.inverse_blocks.empty()) {
         return;
     }
@@ -2430,6 +2430,10 @@ void llama_model_base::load_tensors_hadamard() {
                 }
             }
             if (weight == nullptr) {
+                int bid = -1;
+                if (!ml.load_mtp && sscanf(weight_name.c_str(), "blk.%d.", &bid) == 1 && bid >= (int) hparams.n_layer()) {
+                    continue; // MTP layer that is not loaded
+                }
                 throw std::runtime_error(format("prism.hadamard weight not found: %s", weight_name.c_str()));
             }
             if (weight->ne[0] % block_size != 0) {

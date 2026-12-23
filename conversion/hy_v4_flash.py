@@ -387,7 +387,8 @@ class HYV4FlashModel(HYV4Model):
         self.hparams["num_key_value_heads"] = self.hparams["num_attention_heads"]
 
         is_full = self.indexer_is_full()
-        if is_full is not None:
+        # there are no base model tensors when a LoRA adapter is converted
+        if is_full is not None and self.model_tensors:
             want = set(self.INDEXER_MAP)
             n_layer = self.hparams["num_hidden_layers"]
             present: dict[int, set[str]] = {}
@@ -414,7 +415,13 @@ class HYV4FlashModel(HYV4Model):
         # straight to the grandparent: hy_v4's own validation does not apply here
         super(HYV4Model, self).prepare_tensors()
 
-        if self._engram_enabled():
+        if not self.model_tensors:
+            # a LoRA adapter does not have all Engram tensors, but none of its weights may be dropped
+            if any(self._engram_buf.values()):
+                raise ValueError("HY_V4_FLASH: LoRA adapter for only a part of a fused Engram tensor is not supported")
+            if self._engram_tables or self.format_tensor_name(gguf.MODEL_TENSOR.PER_LAYER_TOKEN_EMBD) in self._engram_done:
+                raise ValueError("HY_V4_FLASH: LoRA adapter for the Engram table is not supported")
+        elif self._engram_enabled():
             T = gguf.MODEL_TENSOR
             want = {self.format_tensor_name(T.PER_LAYER_TOKEN_EMBD)}
             for i in self._engram_ids():

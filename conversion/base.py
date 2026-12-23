@@ -1703,7 +1703,8 @@ class ModelBase:
         quant_layers = quantization_config.get("quantized_layers") or {}
         quant_config_file = self.dir_model / "hf_quant_config.json"
 
-        if (not quant_algo or not quant_layers) and quant_config_file.is_file():
+        # there are no base model tensors when a LoRA adapter is converted
+        if self.model_tensors and (not quant_algo or not quant_layers) and quant_config_file.is_file():
             with open(quant_config_file, "r", encoding="utf-8") as f:
                 hf_quant_config = json.load(f)
                 quant_config = hf_quant_config.get("quantization") or {}

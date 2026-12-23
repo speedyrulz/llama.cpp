@@ -161,6 +161,11 @@ def main() -> None:
                 logger.info("You didn't enter YES. Okay then, see ya!")
                 sys.exit(0)
 
+    # the output file is truncated while the tensor data is still read from the input file
+    if os.path.exists(args.output) and os.path.samefile(args.input, args.output):
+        logger.error('The input and output are the same file, please choose another output file')
+        sys.exit(1)
+
     logger.info(f'* Loading: {args.input}')
     reader = gguf.GGUFReader(args.input, 'r')
 

@@ -1490,6 +1490,11 @@ class GGUFEditorWindow(QMainWindow):
             return
 
         try:
+            # the output file is truncated while the tensor data is still read from the open file
+            if os.path.exists(file_path) and os.path.samefile(file_path, self.current_file):
+                QMessageBox.warning(self, "Same File", "Cannot overwrite the open file, please choose another file name")
+                return
+
             self.statusBar().showMessage(f"Saving to {file_path}...")
             QApplication.processEvents()
 
