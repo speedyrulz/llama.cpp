@@ -317,6 +317,9 @@ const legacyMessageMigration: Migration = {
 		for (const conv of conversations) {
 			const allMessages = await db.getConversationMessages(conv.id);
 
+			let currNode = conv.currNode;
+			let hasSplit = false;
+
 			for (const message of allMessages) {
 				if (message.role !== MessageRole.ASSISTANT) {
 					if (message.content?.includes(LEGACY_REASONING_TAGS.START)) {
@@ -372,6 +375,7 @@ const legacyMessageMigration: Migration = {
 				});
 
 				let currentParentId = message.id;
+				let firstCreatedId = '';
 				let toolCallIdCounter = existingToolCalls.length;
 
 				for (let i = 0; i < firstTurn.toolCalls.length; i++) {
@@ -392,6 +396,7 @@ const legacyMessageMigration: Migration = {
 					);
 
 					currentParentId = toolMsg.id;
+					firstCreatedId ||= toolMsg.id;
 				}
 
 				for (let turnIdx = 1; turnIdx < turns.length; turnIdx++) {
@@ -424,6 +429,7 @@ const legacyMessageMigration: Migration = {
 					);
 
 					currentParentId = assistantMsg.id;
+					firstCreatedId ||= assistantMsg.id;
 
 					for (let i = 0; i < turn.toolCalls.length; i++) {
 						const tc = turn.toolCalls[i];
@@ -447,6 +453,9 @@ const legacyMessageMigration: Migration = {
 				}
 
 				if (message.children.length > 0 && currentParentId !== message.id) {
+					const kept: string[] = [];
+					const moved: string[] = [];
+
 					for (const childId of message.children) {
 						const child = allMessages.find((m) => m.id === childId);
 
@@ -454,13 +463,26 @@ const legacyMessageMigration: Migration = {
 
 						if (child.role !== MessageRole.TOOL) {
 							await db.updateMessage(childId, { parent: currentParentId });
+							moved.push(childId);
+						} else {
+							kept.push(childId);
 						}
 					}
-					await db.updateMessage(message.id, { children: [] });
+					await db.updateMessage(message.id, { children: [...kept, firstCreatedId] });
+					await db.updateMessage(currentParentId, { children: moved });
+				}
+
+				if (currentParentId !== message.id) {
+					hasSplit = true;
+
+					if (currNode === message.id) currNode = currentParentId;
 				}
 
 				migratedCount++;
 			}
+
+			// createMessageBranch moved it to the last message it created
+			if (hasSplit) await db.updateConversation(conv.id, { currNode });
 		}
 
 		if (import.meta.env.DEV && import.meta.env.VITE_DEBUG)
