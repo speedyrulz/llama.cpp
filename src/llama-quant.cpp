@@ -811,9 +811,9 @@ static ggml_type llama_tensor_get_type(quantize_state_impl & qs,
         // per_layer_token_embd follows --token-embedding-type by default, but it is a large
         // separate table, so let an explicit --tensor-type name it
         const bool named = std::strcmp(tensor->name, "per_layer_token_embd.weight") == 0 && tensor_type_override_for(qs, tensor->name) != GGML_TYPE_COUNT;
-        if (!named) { return params->token_embedding_type; }
+        if (!named) { return tensor_type_fallback(qs, tensor, params->token_embedding_type); }
     }
-    if (params->output_tensor_type < GGML_TYPE_COUNT && tm.category == TENSOR_CATEGORY_OUTPUT) { return params->output_tensor_type; }
+    if (params->output_tensor_type < GGML_TYPE_COUNT && tm.category == TENSOR_CATEGORY_OUTPUT) { return tensor_type_fallback(qs, tensor, params->output_tensor_type); }
 
     ggml_type new_type = default_type;
 

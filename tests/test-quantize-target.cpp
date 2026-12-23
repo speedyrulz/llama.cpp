@@ -42,12 +42,12 @@ static void set_tensor_data(ggml_tensor * tensor, void * /*userdata*/) {
 }
 
 // test model
-static bool save_model(const std::string & fname, const uint32_t feed_forward_length) {
+static bool save_model(const std::string & fname, const uint32_t feed_forward_length, const uint32_t embedding_length = n_embd) {
     gguf_context_ptr meta(gguf_init_empty());
     gguf_set_val_str(meta.get(), "general.architecture",                   "llama");
     gguf_set_val_u32(meta.get(), "llama.vocab_size",                       n_vocab);
     gguf_set_val_u32(meta.get(), "llama.context_length",                   256);
-    gguf_set_val_u32(meta.get(), "llama.embedding_length",                 n_embd);
+    gguf_set_val_u32(meta.get(), "llama.embedding_length",                 embedding_length);
     gguf_set_val_u32(meta.get(), "llama.feed_forward_length",              feed_forward_length);
     gguf_set_val_u32(meta.get(), "llama.block_count",                      n_layer);
     gguf_set_val_u32(meta.get(), "llama.attention.head_count",             n_head);
@@ -1067,6 +1067,19 @@ static void test_output_is_input(testing & t, const fixture & f) {
     t.assert_equal("another prefix succeeds", 0u, llama_model_quantize(paths[0].c_str(), sibling_path(f, "shards-out").c_str(), &params));
 }
 
+static void test_type_flags_fallback(testing & t, const fixture & f) {
+    // rows of 288 do not fit the 256 blocks of the K types
+    const std::string fname = sibling_path(f, "odd-embd.gguf");
+    t.assert_true("the model is saved", save_model(fname, n_ff, 288));
+    llama_model_quantize_params params = llama_model_quantize_default_params();
+    params.token_embedding_type = GGML_TYPE_Q4_K;
+    params.output_tensor_type   = GGML_TYPE_Q6_K;
+    const quant_run run = quantize(fname, f.fname_out, {}, params);
+    t.assert_equal("quantize succeeds", 0u, run.rc);
+    t.assert_equal("--token-embedding-type falls back", std::string("q5_0"), type_name_of(run, "token_embd.weight"));
+    t.assert_equal("--output-tensor-type falls back", std::string("q8_0"), type_name_of(run, "output.weight"));
+}
+
 static void test_probed_file(testing & t, const fixture & f) {
     const auto errors = probe_errors(f);
     t.assert_equal("a run with dKL probes logs a measured score per scored tensor", scored_names(f).size(), errors.size());
@@ -1512,6 +1525,7 @@ static int run_tests(testing & t, const std::filesystem::path & dir) {
     t.test("type_flags",           [&](testing & t) { test_type_flags(t, f); });
     t.test("needs_scale_pin",      [&](testing & t) { test_needs_scale_pin(t, f); });
     t.test("output_is_input",      [&](testing & t) { test_output_is_input(t, f); });
+    t.test("type_flags_fallback",  [&](testing & t) { test_type_flags_fallback(t, f); });
     t.test("probed_file",          [&](testing & t) { test_probed_file(t, f); });
     t.test("unprobed_rule",        [&](testing & t) { test_unprobed_rule(t, f); });
     t.test("probe_key",            [&](testing & t) { test_probe_key(t, f); });
