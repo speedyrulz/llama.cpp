@@ -280,7 +280,7 @@ struct rpc_msg_comm_init_req {
 };
 
 struct rpc_msg_comm_init_rsp {
-    uint8_t ok;
+    uint8_t ok; // 0: failed, 1: joined, 2: already part of a communicator
 };
 
 struct rpc_msg_comm_allreduce_req {
@@ -2465,7 +2465,7 @@ bool rpc_server::comm_init(const rpc_msg_comm_init_req & request, rpc_msg_comm_i
     const uint32_t dev_id = request.device;
     comm_state & state = comm_states[dev_id];
     if (state.allreduce_fn != nullptr) {
-        response.ok = 1;
+        response.ok = 2;
         return true;
     }
 
@@ -3279,8 +3279,12 @@ static void * ggml_backend_rpc_comm_init(ggml_backend_t * backends, size_t n_bac
         }
     }
     if (!ok) {
-        for (const auto & rank : ranks) {
-            rank.dispatcher->busy_spin_release();
+        for (size_t i = 0; i < n_backends; i++) {
+            // a rank that did join must not keep the broken communicator, but one from an earlier init can be in use
+            if (responses[i].ok == 1) {
+                ranks[i].dispatcher->call<RPC_CMD_COMM_FREE>({ ranks[i].device });
+            }
+            ranks[i].dispatcher->busy_spin_release();
         }
         return nullptr;
     }
