@@ -1112,6 +1112,50 @@ static void test_compat(testing & t) {
         t.assert_equal( 1, bb.b.tokens[3].pos[0]);
     });
 
+    t.test("auto_pos_advances_all_seqs_of_a_token", [&](testing & t) {
+        llama_token  token[3]    = { 5, 6, 7 };
+        int32_t      n_seq_id[3] = { 2, 2, 1 };
+        llama_seq_id s01[2] = { 0, 1 };
+        llama_seq_id s1[1]  = { 1 };
+        llama_seq_id * seq_id[4] = { s01, s01, s1, nullptr };
+
+        llama_batch lb = {};
+        lb.n_tokens = 3;
+        lb.token    = token;
+        lb.n_seq_id = n_seq_id;
+        lb.seq_id   = seq_id;
+
+        batch_builder bb(2, nullptr, 4, 1, /*n_vocab*/ 100);
+        llama_batch_compat::init(bb.b, lb);
+
+        for (int i = 0; i < 3; ++i) {
+            t.assert_equal(i, bb.b.tokens[i].pos[0]);
+        }
+
+        llama_batch_allocr ba(1);
+        t.assert_true(ba.init(bb.b, vocab, false));
+    });
+
+    t.test("auto_pos_with_invalid_seq_id", [&](testing & t) {
+        for (llama_seq_id bad : { -1, 1000000 }) {
+            llama_token  token[1]    = { 5 };
+            int32_t      n_seq_id[1] = { 1 };
+            llama_seq_id * seq_id[2] = { &bad, nullptr };
+
+            llama_batch lb = {};
+            lb.n_tokens = 1;
+            lb.token    = token;
+            lb.n_seq_id = n_seq_id;
+            lb.seq_id   = seq_id;
+
+            batch_builder bb(2, nullptr, 4, 1, /*n_vocab*/ 100);
+            llama_batch_compat::init(bb.b, lb);
+
+            llama_batch_allocr ba(1);
+            t.assert_true("rejected by the allocator", !ba.init(bb.b, vocab, false));
+        }
+    });
+
     t.test("embd_batch_with_mrope_positions", [&](testing & t) {
         const uint32_t n_pos  = 4;
         const uint32_t n_embd = 2;

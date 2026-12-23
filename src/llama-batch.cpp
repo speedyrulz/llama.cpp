@@ -1663,8 +1663,17 @@ void llama_batch_compat::init(llama_batch_ext & dst, const llama_batch & batch_i
                 }
             }
         } else {
-            // auto-generate position from the first seq_id
-            t.pos[0] = pos_next[sids[0]]++;
+            // auto-generate position from the first seq_id and advance all sequences of the token
+            // invalid seq_ids are reported later by the allocator
+            const auto is_valid = [&](llama_seq_id s) {
+                return s >= 0 && (size_t) s < pos_next.size();
+            };
+            t.pos[0] = is_valid(sids[0]) ? pos_next[sids[0]] : 0;
+            for (int32_t s = 0; s < n_sid; ++s) {
+                if (is_valid(sids[s])) {
+                    pos_next[sids[s]] = t.pos[0] + 1;
+                }
+            }
         }
 
         // token id and/or embeddings
