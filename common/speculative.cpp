@@ -1908,6 +1908,13 @@ protected:
     }
 
 public:
+    void shift(llama_seq_id seq_id, llama_pos delta) override {
+        if (delta != 0) {
+            // the features are indexed by position: no draft until new ones are stored
+            std::fill_n(lilicorr_pos.begin() + (size_t) seq_id * lilicorr_rows, lilicorr_rows, -1);
+        }
+    }
+
     void draft(common_speculative_draft_params_vec & dparams) override {
         auto & ctx_dft = params.ctx_dft;
 
@@ -1923,6 +1930,13 @@ public:
                 continue;
             }
 
+            // the scorer reads the context features of the token before the block, no draft without them
+            const llama_pos pos  = dp.pos0 - 1;
+            const size_t    slot = (size_t) seq_id * lilicorr_rows + (size_t) pos % lilicorr_rows;
+            if (pos < 0 || lilicorr_pos[slot] != pos) {
+                continue;
+            }
+
             common_sampler_reset(smpls[seq_id].get());
 
             const int32_t n = (int32_t) dp.pos0;
@@ -1932,8 +1946,6 @@ public:
             for (int32_t i = 0; i < block_size; ++i) {
                 const int32_t idx = batch.add(i == 0 ? dp.id_last : mask_token_id, n + i, seq_id, false);
                 // For LiliCorr drafting batch, set state embeddings for use in the associated transformer head.
-                const llama_pos pos = dp.pos0 - 1;
-                const size_t slot = (size_t) seq_id * lilicorr_rows + (size_t) pos % lilicorr_rows;
                 batch.set_embd_state(idx, { lilicorr_embd.data() + slot * (size_t) n_embd_dec, 1, (size_t) n_embd_dec });
             }
         }
