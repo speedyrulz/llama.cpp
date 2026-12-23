@@ -2012,6 +2012,9 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 				abortController.signal
 			);
 
+			// a stopped request resolves like a finished one
+			abortController.signal.throwIfAborted();
+
 			if (truncated) throw new Error('The output limit cut the compaction summary');
 
 			if (!summary.trim()) {

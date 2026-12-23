@@ -569,4 +569,24 @@ describe('regenerateCompaction', () => {
 		);
 		expect(chatStore.errorDialogState).toMatchObject({ message: 'boom' });
 	});
+
+	it('keeps the old summary when it is stopped', async () => {
+		const update = await regenerate(
+			new ReadableStream({
+				async pull(controller) {
+					controller.enqueue(new TextEncoder().encode(half));
+					await new Promise((resolve) => setTimeout(resolve));
+					await chatStore.stopGenerationForChat(CONV_ID);
+					controller.error(new DOMException('', 'AbortError'));
+				}
+			})
+		);
+
+		expect(update).toHaveBeenCalledOnce();
+		expect(update).toHaveBeenCalledWith(
+			'node',
+			expect.objectContaining({ content: 'old summary' })
+		);
+		expect(chatStore.errorDialogState).toBeNull();
+	});
 });
