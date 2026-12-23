@@ -363,6 +363,14 @@ static void test(void) {
         assert(!lm_params.moe_cache_fit_keep.threads && !lm_params.moe_cache_fit_keep.n_ubatch);
     }
 
+    // --sampler-seq is a user setting like --samplers, the model metadata must not replace it
+    {
+        common_params seq_params;
+        argv = {"binary_name", "-m", "model_file.gguf", "--sampler-seq", "k"};
+        assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), seq_params, LLAMA_EXAMPLE_COMMON));
+        assert(seq_params.sampling.user_sampling_config & common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_SAMPLERS);
+    }
+
     // boolean keys in INI presets
     {
         const auto path = std::filesystem::temp_directory_path() / "test-arg-parser-preset.ini";
