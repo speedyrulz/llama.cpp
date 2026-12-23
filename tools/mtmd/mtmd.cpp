@@ -333,7 +333,13 @@ struct mtmd_image_tokens {
 
     bool can_batch_with(const mtmd_image_tokens & other) {
         // a canvas chunk holds a whole image group, its layout is not given by nx/ny alone
-        return nx == other.nx && ny == other.ny && pos == other.pos && pos != MTMD_POS_TYPE_CANVAS;
+        if (nx != other.nx || ny != other.ny || pos != other.pos || pos == MTMD_POS_TYPE_CANVAS) {
+            return false;
+        }
+        // images of different shape can have the same token count, but one graph uses a single pixel size
+        const auto & a = batch_f32.entries;
+        const auto & b = other.batch_f32.entries;
+        return !a.empty() && !b.empty() && a[0].nx() == b[0].nx() && a[0].ny() == b[0].ny();
     }
 
     mtmd_image_tokens clone() {
@@ -6744,7 +6750,7 @@ bool mtmd_audio_stream_gemma4a::init(const mtmd_audio_stream_params & params) {
 // complete: same count as mtmd_audio_preprocessor_gemma4a, otherwise: only frames with a full window
 int64_t mtmd_audio_stream_gemma4a::n_seg_frames(int64_t n, bool complete) const {
     if (complete) {
-        return std::max<int64_t>(0, (n + pad_left - (win + 1)) / hop + 1);
+        return n == 0 ? 0 : std::max<int64_t>(1, (n + pad_left - (win + 1)) / hop + 1);
     }
     return n + pad_left >= win + 1 ? (n + pad_left - (win + 1)) / hop + 1 : 0;
 }

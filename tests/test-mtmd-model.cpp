@@ -4855,6 +4855,54 @@ static void run_encode(run_ctx & rc, const test_model & tm) {
     }
 }
 
+// a landscape and a portrait image in one batch (if they can be batched) must give the same output as alone
+static void run_batch(run_ctx & rc, const test_model & tm) {
+    const std::string name = "batch";
+    test_model tm_batch;
+    tm_batch.vision      = true;
+    tm_batch.image_sizes = {{1024, 768}, {768, 1024}};
+    auto inputs = make_inputs(tm_batch);
+
+    mtmd::input_chunks chunks(mtmd_input_chunks_init());
+    const std::string text = std::string(mtmd_default_marker()) + "x" + mtmd_default_marker();
+    mtmd_input_text txt = { text.c_str(), text.size(), false, true };
+    const mtmd_bitmap * bmps[] = { inputs[0].bmp.ptr.get(), inputs[1].bmp.ptr.get() };
+    if (mtmd_tokenize(rc.ctx, chunks.ptr.get(), &txt, bmps, 2) != 0) {
+        rc.fail(name, "failed to tokenize");
+        return;
+    }
+
+    mtmd::batch_ptr batch(mtmd_batch_init(rc.ctx));
+    std::vector<const mtmd_input_chunk *> batched;
+    for (size_t i = 0; i < chunks.size(); i++) {
+        if (mtmd_input_chunk_get_type(chunks[i]) == MTMD_INPUT_CHUNK_TYPE_IMAGE && mtmd_batch_add_chunk(batch.get(), chunks[i]) == 0) {
+            batched.push_back(chunks[i]);
+        }
+    }
+    if (batched.size() < 2) {
+        return;
+    }
+    if (mtmd_batch_encode(batch.get()) != 0) {
+        rc.fail(name, "failed to encode");
+        return;
+    }
+    std::vector<std::vector<float>> out;
+    for (const mtmd_input_chunk * chunk : batched) {
+        const float * embd = mtmd_batch_get_output_embd(batch.get(), chunk);
+        out.emplace_back(embd, embd + mtmd_input_chunk_get_n_tokens(chunk) * (size_t) tm.n_embd_out);
+    }
+    for (size_t i = 0; i < batched.size(); i++) {
+        if (mtmd_encode_chunk(rc.ctx, batched[i]) != 0) {
+            rc.fail(name, "failed to encode");
+            return;
+        }
+        const float * embd = mtmd_get_output_embd(rc.ctx);
+        if (!(nmse(std::vector<float>(embd, embd + out[i].size()), out[i]) <= tm.nmse_max)) {
+            rc.fail(name, "batched output differs");
+        }
+    }
+}
+
 // push a few seconds of audio in pieces, then read every row
 static void run_stream(run_ctx & rc, const test_model & tm) {
     const std::string name = "stream";
@@ -4934,6 +4982,9 @@ static bool run_model(const std::string & fname, llama_model * text_model, const
             const size_t n = out.size();
             rc.check("gen", std::move(out), n);
         }
+    }
+    if (tm.vision) {
+        run_batch(rc, tm);
     }
     return rc.ok;
 }

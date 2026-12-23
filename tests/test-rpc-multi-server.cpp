@@ -5,9 +5,11 @@
 #include "ggml.h"
 
 #include <cstring>
+#include <filesystem>
+#include <vector>
 
 int main(int argc, char ** argv) {
-    GGML_ASSERT(argc == 3);
+    GGML_ASSERT(argc == 4);
     ggml_backend_load_all();
 
     const char * endpoint_a = argv[1];
@@ -196,6 +198,36 @@ int main(int argc, char ** argv) {
 
         ggml_backend_buffer_free(buffer_graph);
         ggml_free(ctx_graph);
+    }
+
+    // a truncated file in the cache of server A must not be used
+    {
+        ggml_context * ctx_weights = ggml_init(params);
+        ggml_tensor * weights = ggml_new_tensor_1d(ctx_weights, GGML_TYPE_I32, 3*1024*1024);
+        ggml_backend_buffer_t buffer_weights = ggml_backend_alloc_ctx_tensors(ctx_weights, backend_a);
+        GGML_ASSERT(buffer_weights != nullptr);
+        ggml_backend_buffer_set_usage(buffer_weights, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+
+        const std::vector<int32_t> data(ggml_nelements(weights), 42);
+        std::vector<int32_t> result(data.size());
+        ggml_backend_tensor_set(weights, data.data(), 0, ggml_nbytes(weights));
+        ggml_backend_tensor_get(weights, result.data(), 0, ggml_nbytes(weights));
+        GGML_ASSERT(result == data);
+
+        int n_files = 0;
+        for (const auto & entry : std::filesystem::directory_iterator(argv[3])) {
+            std::filesystem::resize_file(entry.path(), 1024);
+            n_files++;
+        }
+        GGML_ASSERT(n_files == 1);
+
+        ggml_backend_buffer_clear(buffer_weights, 0);
+        ggml_backend_tensor_set(weights, data.data(), 0, ggml_nbytes(weights));
+        ggml_backend_tensor_get(weights, result.data(), 0, ggml_nbytes(weights));
+        GGML_ASSERT(result == data);
+
+        ggml_backend_buffer_free(buffer_weights);
+        ggml_free(ctx_weights);
     }
 
     ggml_free(ctx);

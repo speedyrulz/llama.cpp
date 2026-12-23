@@ -1279,6 +1279,42 @@ static void test_sched_grow_graph_size() {
     GGML_ASSERT(ggml_backend_sched_get_tensor_backend(sched.get(), assigned) == backends[0]);
 }
 
+static ggml_status dummy_backend_graph_compute(ggml_backend_t /*backend*/, ggml_cgraph * /*graph*/) {
+    return GGML_STATUS_SUCCESS;
+}
+
+// an eval callback that returns false cancels all the remaining splits
+static void test_sched_eval_callback_cancel() {
+    dummy_backend backend_0 = dummy_backend_init(SIZE_MAX);
+    dummy_backend backend_1 = dummy_backend_init(SIZE_MAX);
+    ggml_backend_t             backends[2] = { &backend_0.context->backend, &backend_1.context->backend };
+    ggml_backend_buffer_type_t bufts[2]    = { &backend_0.buffer_type,      &backend_1.buffer_type      };
+    backends[0]->iface.graph_compute = dummy_backend_graph_compute;
+    backends[1]->iface.graph_compute = dummy_backend_graph_compute;
+
+    ggml_backend_sched_ptr sched(ggml_backend_sched_new(backends, bufts, 2, 16, false, false));
+
+    auto [ctx, graph, ctx_ptr] = make_context();
+    ggml_tensor * x = ggml_scale(ctx, make_input_1d(ctx, 16), 2.0f);
+    ggml_tensor * y = ggml_scale(ctx, x, 2.0f);
+    ggml_build_forward_expand(graph, y);
+    ggml_backend_sched_set_tensor_backend(sched.get(), x, backends[0]);
+    ggml_backend_sched_set_tensor_backend(sched.get(), y, backends[1]);
+
+    int n_observed = 0;
+    ggml_backend_sched_set_eval_callback(sched.get(), [](ggml_tensor * /*t*/, bool ask, void * user_data) {
+        if (!ask) {
+            (*(int *) user_data)++;
+        }
+        return ask;
+    }, &n_observed);
+
+    GGML_ASSERT(ggml_backend_sched_alloc_graph(sched.get(), graph));
+    GGML_ASSERT(ggml_backend_sched_get_n_splits(sched.get()) == 2);
+    GGML_ASSERT(ggml_backend_sched_graph_compute(sched.get(), graph) == GGML_STATUS_SUCCESS);
+    GGML_ASSERT(n_observed == 1);
+}
+
 static void run(const char * name, void (*f)()) {
     printf("%s ", name);
     fflush(stdout);
@@ -1434,6 +1470,31 @@ static void test_sched_share_buffers_grow_fail() {
     test_alloc_limit = SIZE_MAX;
 }
 
+// a buffer type used twice shares one buffer, which must not be freed again after a failure to grow it
+static void test_shared_buffer_type_grow_fail() {
+    dummy_backend backend = dummy_backend_init(SIZE_MAX);
+    backend.buffer_type.iface.alloc_buffer = dummy_backend_buffer_type_alloc_buffer_limited;
+    ggml_backend_buffer_type_t bufts[2] = { &backend.buffer_type, &backend.buffer_type };
+
+    test_alloc_limit = 128;
+
+    ggml_gallocr_ptr galloc(ggml_gallocr_new_n(bufts, 2));
+    const int ids[1] = { 0 };
+
+    auto [ctx_a, graph_a, ctx_a_ptr] = make_context();
+    make_scale_graph(ctx_a, graph_a, 64);
+    GGML_ASSERT(ggml_gallocr_reserve_n(galloc.get(), graph_a, ids, ids));
+
+    auto [ctx_b, graph_b, ctx_b_ptr] = make_context();
+    make_scale_graph(ctx_b, graph_b, 256);
+    GGML_ASSERT(!ggml_gallocr_reserve_n(galloc.get(), graph_b, ids, ids));
+
+    galloc.reset();
+    GGML_ASSERT(backend.context->allocated_total() == 0);
+
+    test_alloc_limit = SIZE_MAX;
+}
+
 int main() {
     run("test_max_size_too_many_tensors", test_max_size_too_many_tensors);
     run("test_max_size_tensor_too_large", test_max_size_tensor_too_large);
@@ -1452,9 +1513,11 @@ int main() {
     run("test_graph_optimize_alloc_dep", test_graph_optimize_alloc_dep);
     run("test_graph_optimize_scratch", test_graph_optimize_scratch);
     run("test_sched_grow_graph_size", test_sched_grow_graph_size);
+    run("test_sched_eval_callback_cancel", test_sched_eval_callback_cancel);
     run("test_sched_share_buffers", test_sched_share_buffers);
     run("test_sched_share_buffers_reset", test_sched_share_buffers_reset);
     run("test_sched_share_buffers_grow_fail", test_sched_share_buffers_grow_fail);
+    run("test_shared_buffer_type_grow_fail", test_shared_buffer_type_grow_fail);
     run("test_buft_alloc_buffer_n_single_buffer", test_buft_alloc_buffer_n_single_buffer);
     run("test_buft_alloc_buffer_n_multi_buffer", test_buft_alloc_buffer_n_multi_buffer);
     run("test_buft_alloc_buffer_n_zero_size", test_buft_alloc_buffer_n_zero_size);

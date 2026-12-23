@@ -1,6 +1,7 @@
 // Unit tests for quantization specific functions - quantize, dequantize and dot product
 
 #include "ggml.h"
+#include "ggml-backend.h"
 #include "ggml-cpu.h"
 
 #undef NDEBUG
@@ -489,6 +490,196 @@ static int test_ptq1_0_roundtrip(bool verbose) {
     return failed || byte_failures != 0;
 }
 
+// graph ops on the CPU backend that convert or reshape rows of quantized tensors
+static int test_quantized_ops(bool verbose) {
+    int num_failed = 0;
+
+    const auto check = [&](const char * name, bool failed) {
+        num_failed += failed;
+        if (failed || verbose) {
+            printf("%-34s  %s\n", name, RESULT_STR[failed]);
+        }
+    };
+
+    const auto compute = [](ggml_context * ctx, ggml_tensor * out, int n_threads) {
+        ggml_cgraph * gf = ggml_new_graph(ctx);
+        ggml_build_forward_expand(gf, out);
+        const ggml_cplan plan = ggml_graph_plan(gf, n_threads, nullptr);
+        // the part past the planned size must stay untouched
+        std::vector<uint8_t> work(plan.work_size + 16384, 0xa5);
+        ggml_cplan cplan = plan;
+        cplan.work_data = work.data();
+        ggml_graph_compute(gf, &cplan);
+        return std::all_of(work.begin() + plan.work_size, work.end(), [](uint8_t v) { return v == 0xa5; });
+    };
+
+    std::vector<float> data(2048);
+    generate_data(0.0, data.size(), data.data());
+
+    printf("Testing quantized ops:\n");
+    for (int n_threads : {1, 3}) {
+        ggml_init_params params = {
+            /* .mem_size   = */ 4*1024*1024,
+            /* .mem_buffer = */ NULL,
+            /* .no_alloc   = */ false,
+        };
+        ggml_context * ctx = ggml_init(params);
+
+        // copy into a quantized tensor with shorter rows
+        {
+            ggml_tensor * src = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 1);
+            ggml_tensor * dst = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, 64, 32);
+            memcpy(src->data, data.data(), ggml_nbytes(src));
+
+            const bool ok = compute(ctx, ggml_cpy(ctx, src, dst), n_threads);
+
+            std::vector<uint8_t> ref(ggml_nbytes(dst));
+            ggml_get_type_traits_cpu(dst->type)->from_float(data.data(), ref.data(), data.size());
+            check("cpy f32 -> q8_0 with reshape", !ok || memcmp(ref.data(), dst->data, ref.size()) != 0);
+        }
+
+        // reshape a view with row padding, and one with a stride between the blocks
+        for (ggml_type type : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_0}) {
+            for (bool strided : {false, true}) {
+                ggml_tensor * src = ggml_new_tensor_2d(ctx, type, 64, 8);
+                ggml_quantize_chunk(type, data.data(), src->data, 0, 8, 64, nullptr);
+
+                const size_t bs = ggml_type_size(type);
+
+                ggml_tensor * view = strided ?
+                    ggml_view_2d(ctx, src, 64, 4, 2*src->nb[1], 0) :
+                    ggml_view_2d(ctx, src, 32, 8,   src->nb[1], 0);
+                if (strided) {
+                    view->nb[0] = 2*bs;
+                }
+
+                ggml_tensor * dst = strided ? ggml_cont_2d(ctx, view, 32, 8) : ggml_cont_2d(ctx, view, 64, 4);
+                compute(ctx, dst, n_threads);
+
+                // both views select every other block
+                bool failed = false;
+                for (int i = 0; i < 8; i++) {
+                    failed = failed || memcmp((char *) dst->data + i*bs, (char *) src->data + 2*i*bs, bs) != 0;
+                }
+                check(strided ? "cont of strided quantized view" : "cont of quantized view", failed);
+            }
+        }
+
+        ggml_free(ctx);
+    }
+
+    // a type that cannot be quantized row by row can be the input of an add, but not its output
+    {
+        ggml_init_params params = {
+            /* .mem_size   = */ 16*ggml_tensor_overhead(),
+            /* .mem_buffer = */ NULL,
+            /* .no_alloc   = */ true,
+        };
+        ggml_context * ctx = ggml_init(params);
+
+        ggml_backend_dev_t dev = ggml_backend_reg_dev_get(ggml_backend_cpu_reg(), 0);
+
+        ggml_tensor * a = ggml_new_tensor_2d(ctx, GGML_TYPE_IQ2_XXS, 256, 2);
+        ggml_tensor * q = ggml_new_tensor_2d(ctx, GGML_TYPE_Q4_0,    256, 2);
+        ggml_tensor * b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32,     256, 2);
+        check("add iq2_xxs not supported",  ggml_backend_dev_supports_op(dev, ggml_add(ctx, a, b)));
+        check("add iq2_xxs -> f32",        !ggml_backend_dev_supports_op(dev, ggml_add_cast(ctx, a, b, GGML_TYPE_F32)));
+        check("add q4_0",                  !ggml_backend_dev_supports_op(dev, ggml_add(ctx, q, b)));
+
+        // each row of the source must hold whole blocks
+        ggml_tensor * part  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 16, 32);
+        ggml_tensor * whole = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 32, 16);
+        check("cpy of partial blocks not supported", ggml_backend_dev_supports_op(dev, ggml_cpy(ctx, part,  q)));
+        check("cpy of whole blocks",                !ggml_backend_dev_supports_op(dev, ggml_cpy(ctx, whole, q)));
+
+        ggml_free(ctx);
+    }
+
+    return num_failed;
+}
+
+// mul_mat with the weights in the extra buffer types of the CPU backend (AMX, repack, ...)
+// must give the same result as with a plain buffer
+static int test_mul_mat_extra_bufts(bool verbose) {
+    int num_failed = 0;
+
+    ggml_backend_t backend = ggml_backend_cpu_init();
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    ggml_backend_cpu_set_n_threads(backend, 2);
+
+    auto get_extra_bufts = (ggml_backend_dev_get_extra_bufts_t)
+        ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_get_extra_bufts");
+    ggml_backend_buffer_type_t * bufts = get_extra_bufts ? get_extra_bufts(dev) : nullptr;
+
+    const int64_t m = 64;
+
+    for (; bufts && *bufts; bufts++) {
+        for (ggml_type type : {GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_Q4_K}) {
+            for (int64_t k : {32, 64, 256}) { // one block per row is a special case
+                if (k % ggml_blck_size(type) != 0) {
+                    continue;
+                }
+                for (int64_t n : {1, 4, 33}) {
+                    std::vector<float> w(k*m);
+                    std::vector<float> x(k*n);
+                    generate_data(0.0, w.size(), w.data());
+                    generate_data(1.0, x.size(), x.data());
+                    std::vector<uint8_t> q(ggml_row_size(type, k)*m);
+                    ggml_quantize_chunk(type, w.data(), q.data(), 0, m, k, nullptr);
+
+                    std::vector<float> res[2];
+                    for (int i = 0; i < 2; i++) {
+                        ggml_init_params params = { 8*ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
+                        ggml_context * ctx_w = ggml_init(params);
+                        ggml_context * ctx   = ggml_init(params);
+
+                        ggml_tensor * a = ggml_new_tensor_2d(ctx_w, type, k, m);
+                        ggml_backend_buffer_t buf_w = ggml_backend_alloc_ctx_tensors_from_buft(ctx_w, i == 0 ? ggml_backend_cpu_buffer_type() : *bufts);
+                        assert(buf_w);
+
+                        ggml_tensor * b   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
+                        ggml_tensor * out = ggml_mul_mat(ctx, a, b);
+                        if (ggml_backend_dev_supports_op(dev, out)) {
+                            ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
+                            ggml_backend_buffer_clear(buf, 0x7f); // the result must not depend on old data
+                            ggml_backend_tensor_set(a, q.data(), 0, q.size());
+                            ggml_backend_tensor_set(b, x.data(), 0, ggml_nbytes(b));
+
+                            ggml_cgraph * gf = ggml_new_graph(ctx);
+                            ggml_build_forward_expand(gf, out);
+                            assert(ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS);
+
+                            res[i].resize(m*n);
+                            ggml_backend_tensor_get(out, res[i].data(), 0, ggml_nbytes(out));
+                            ggml_backend_buffer_free(buf);
+                        }
+                        ggml_backend_buffer_free(buf_w);
+                        ggml_free(ctx);
+                        ggml_free(ctx_w);
+                    }
+
+                    if (res[1].empty()) {
+                        continue; // not supported by this buffer type
+                    }
+
+                    bool failed = false;
+                    for (size_t i = 0; i < res[0].size(); i++) {
+                        failed = failed || !(fabsf(res[0][i] - res[1][i]) < 0.1f);
+                    }
+                    num_failed += failed;
+                    if (failed || verbose) {
+                        printf("%5s mul_mat in %s, k = %d, n = %d: %s\n", ggml_type_name(type), ggml_backend_buft_name(*bufts), (int) k, (int) n, RESULT_STR[failed]);
+                    }
+                }
+            }
+        }
+    }
+
+    ggml_backend_free(backend);
+
+    return num_failed;
+}
+
 int main(int argc, char * argv[]) {
     bool verbose = false;
 
@@ -513,6 +704,8 @@ int main(int argc, char * argv[]) {
     num_failed += test_vec_dot_q(verbose);
     num_failed += test_quantize_imatrix_degenerate(verbose);
     num_failed += test_ptq1_0_roundtrip(verbose);
+    num_failed += test_quantized_ops(verbose);
+    num_failed += test_mul_mat_extra_bufts(verbose);
 
     if (num_failed || verbose) {
         printf("%d tests failed\n", num_failed);

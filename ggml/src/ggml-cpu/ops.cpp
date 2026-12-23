@@ -293,6 +293,7 @@ static void ggml_compute_forward_dup_to_q(
             nb00 == sizeof(src_t) &&
             ggml_get_type_traits_cpu(dst->type)->from_float) {
         // casting non-quantized types --> intermediate f32 --> quantized
+        GGML_ASSERT(ne00 % ggml_blck_size(dst->type) == 0);
         ggml_from_float_t const quantize_row_q = ggml_get_type_traits_cpu(dst->type)->from_float;
         float * src0_f32 = (float *) params->wdata + (ne00 + CACHE_LINE_SIZE_F32) * ith;
 
@@ -372,7 +373,7 @@ static void ggml_compute_forward_dup_bytes(
     if (ggml_is_contiguous(dst)) {
         size_t id = 0;
         char * dst_ptr = (char *) dst->data;
-        const size_t rs = ne00 * type_size;
+        const size_t rs = ggml_row_size(src0->type, ne00);
 
         if (nb00 == type_size) {
             // src0 is contiguous on first dimension, copy by rows
@@ -389,12 +390,13 @@ static void ggml_compute_forward_dup_bytes(
             }
         } else {
             //printf("%s: this is not optimal - fix me\n", __func__);
+            const int64_t nk00 = ne00 / ggml_blck_size(src0->type);
 
             for (int64_t i03 = 0; i03 < ne03; i03++) {
                 for (int64_t i02 = 0; i02 < ne02; i02++) {
                     id += rs * ir0;
                     for (int64_t i01 = ir0; i01 < ir1; i01++) {
-                        for (int64_t i00 = 0; i00 < ne00; i00++) {
+                        for (int64_t i00 = 0; i00 < nk00; i00++) {
                             const char * src0_ptr = (char *) src0->data + i00*nb00 + i01*nb01 + i02*nb02 + i03*nb03;
                             memcpy(dst_ptr + id, src0_ptr, type_size);
 
@@ -606,6 +608,9 @@ static void ggml_compute_forward_add_q_f32(
     ggml_to_float_t const dequantize_row_q = ggml_get_type_traits(type)->to_float;
     ggml_from_float_t const quantize_row_q = ggml_get_type_traits_cpu(dtype)->from_float;
 
+    // some types cannot be quantized row by row
+    GGML_ASSERT(quantize_row_q != NULL);
+
     // we don't support permuted src0 or src1
     GGML_ASSERT(nb00 == ggml_type_size(type));
     GGML_ASSERT(nb10 == sizeof(float));
@@ -652,11 +657,7 @@ static void ggml_compute_forward_add_q_f32(
         // add src1
         ggml_vec_acc_f32(ne00, wdata, src1_row);
         // quantize row to dst
-        if (quantize_row_q != NULL) {
-            quantize_row_q(wdata, dst_row, ne00);
-        } else {
-            memcpy(dst_row, wdata, ne0*nb0);
-        }
+        quantize_row_q(wdata, dst_row, ne00);
     }
 }
 
@@ -1680,8 +1681,8 @@ static void ggml_compute_forward_count_equal_i32(
 
     for (int64_t ir = ir0; ir < ir1; ++ir) {
         const int64_t i03 =  ir                        / (ne02*ne01);
-        const int64_t i02 = (ir - i03*ne03)            /       ne01;
-        const int64_t i01 =  ir - i03*ne03 - i02*ne02;
+        const int64_t i02 = (ir - i03*ne02*ne01)       /       ne01;
+        const int64_t i01 =  ir - i03*ne02*ne01 - i02*ne01;
 
         const char * data0 = (const char *) src0->data + i03*nb03 + i02*nb02 + i01*nb01;
         const char * data1 = (const char *) src1->data + i03*nb13 + i02*nb12 + i01*nb11;
@@ -8019,7 +8020,11 @@ static void ggml_compute_forward_pool_1d_ksp(
     const int64_t nr = ggml_nrows(src);
 
     for (int64_t ir = 0; ir < nr; ++ir) {
-        const char * srow_bytes =            (const char *) src->data + ir * src->nb[1];
+        const int64_t i3 =  ir / (src->ne[1] * src->ne[2]);
+        const int64_t i2 = (ir / src->ne[1]) % src->ne[2];
+        const int64_t i1 =  ir % src->ne[1];
+
+        const char * srow_bytes =            (const char *) src->data + i1 * src->nb[1] + i2 * src->nb[2] + i3 * src->nb[3];
         float      * drow       = (float *) ((      char *) dst->data + ir * dst->nb[1]);
 
         for (int64_t ow = 0; ow < OW; ++ow) {
@@ -8041,9 +8046,9 @@ static void ggml_compute_forward_pool_1d_ksp(
 
                 float v;
                 if (src->type == GGML_TYPE_F32) {
-                    v = ((const float *) srow_bytes)[j];
+                    v = *(const float *) (srow_bytes + j * src->nb[0]);
                 } else {
-                    v = GGML_CPU_FP16_TO_FP32(((const ggml_fp16_t *) srow_bytes)[j]);
+                    v = GGML_CPU_FP16_TO_FP32(*(const ggml_fp16_t *) (srow_bytes + j * src->nb[0]));
                 }
 
                 switch (op) {
@@ -8104,8 +8109,6 @@ void ggml_compute_forward_pool_2d(
     const int s1 = opts[4];
     const int p0 = opts[5];
     const int p1 = opts[6];
-    const char * cdata = (const char*)src->data;
-    const char * const data_end = cdata + ggml_nbytes(src);
 
     const int64_t px = dst->ne[0];
     const int64_t py = dst->ne[1];
@@ -8117,7 +8120,9 @@ void ggml_compute_forward_pool_2d(
     const int offset0 = -p0;
     const int offset1 = -p1;
 
-    while (cdata < data_end) {
+    for (int64_t ip = 0; ip < src->ne[2] * src->ne[3]; ++ip) {
+        const char * cdata = (const char *) src->data + (ip % src->ne[2]) * src->nb[2] + (ip / src->ne[2]) * src->nb[3];
+
         for (int oy = 0; oy < py; ++oy) {
             float * const drow = dplane + oy * px;
             float * const out  = drow;
@@ -8138,14 +8143,14 @@ void ggml_compute_forward_pool_2d(
                         continue;
                     }
 
-                    const void * srow = (const void *)(cdata + src->nb[1] * (iy + ky));
+                    const char * srow = cdata + src->nb[1] * (iy + ky);
                     for (int kx = 0; kx < k0; ++kx) {
                         int j = ix + kx;
                         if (j < 0 || j >= src->ne[0]) {
                             continue;
                         }
 
-                        const float srow_j = (src->type == GGML_TYPE_F32) ? ((const float*)srow)[j] : GGML_CPU_FP16_TO_FP32(((const ggml_fp16_t*)srow)[j]);
+                        const float srow_j = (src->type == GGML_TYPE_F32) ? *(const float *)(srow + j * src->nb[0]) : GGML_CPU_FP16_TO_FP32(*(const ggml_fp16_t *)(srow + j * src->nb[0]));
                         switch (op) {
                             case GGML_OP_POOL_AVG: res += srow_j;                break;
                             case GGML_OP_POOL_MAX: res =  std::max(srow_j, res); break;
@@ -8163,7 +8168,6 @@ void ggml_compute_forward_pool_2d(
             }
         }
 
-        cdata  += src->nb[2];
         dplane += pa;
     }
 }
@@ -8828,9 +8832,13 @@ static void ggml_compute_forward_argsort_f32(
     ggml_sort_order order = (ggml_sort_order) ggml_get_op_params_i32(dst, 0);
 
     for (int64_t i = ith; i < nr; i += nth) {
-        const float * src_data = (float *)((char *) src0->data + i*nb01);
+        const int64_t i3 = i/(ne02*ne01);
+        const int64_t i2 = (i - i3*ne02*ne01)/ne01;
+        const int64_t i1 = (i - i3*ne02*ne01 - i2*ne01);
 
-        int32_t * dst_data = (int32_t *)((char *) dst->data + i*nb1);
+        const float * src_data = (float *)((char *) src0->data + i1*nb01 + i2*nb02 + i3*nb03);
+
+        int32_t * dst_data = (int32_t *)((char *) dst->data + i1*nb1 + i2*nb2 + i3*nb3);
 
         for (int64_t j = 0; j < ne0; j++) {
             dst_data[j] = j;
@@ -8898,7 +8906,11 @@ static void ggml_compute_forward_top_k_f32(
     int32_t * tmp = (int32_t *) params->wdata + (ne00 + CACHE_LINE_SIZE_F32) * ith;
 
     for (int64_t i = ith; i < nr; i += nth) {
-        const float * src_data = (float *)((char *) src0->data + i*nb01);
+        const int64_t i3 = i/(ne02*ne01);
+        const int64_t i2 = (i - i3*ne02*ne01)/ne01;
+        const int64_t i1 = (i - i3*ne02*ne01 - i2*ne01);
+
+        const float * src_data = (float *)((char *) src0->data + i1*nb01 + i2*nb02 + i3*nb03);
 
         for (int64_t j = 0; j < ne00; j++) {
             tmp[j] = j;
@@ -8906,7 +8918,7 @@ static void ggml_compute_forward_top_k_f32(
 
         std::partial_sort(tmp, tmp + top_k, tmp + ne00, cmp_top_k{src_data});
 
-        int32_t * dst_data = (int32_t *)((char *) dst->data + i*nb1);
+        int32_t * dst_data = (int32_t *)((char *) dst->data + i1*nb1 + i2*nb2 + i3*nb3);
 
         std::copy(tmp, tmp + top_k, dst_data);
 
@@ -12245,6 +12257,8 @@ static void ggml_compute_forward_rwkv_wkv7_f32(
                 }
             }
         #else
+            const int64_t np = head_size - head_size % GGML_F32_STEP;
+
             for (int64_t t = 0; t < T; t++) {
                 int64_t t_offset = t * t_stride;
                 int64_t state_offset = head_size * C * (t / (T / n_seqs));
@@ -12267,7 +12281,7 @@ static void ggml_compute_forward_rwkv_wkv7_f32(
                             GGML_F32_VEC sum[GGML_F32_ARR] = { GGML_F32_VEC_ZERO };
                             GGML_F32_VEC ax[GGML_F32_ARR];
                             GGML_F32_VEC ay[GGML_F32_ARR];
-                            for (int64_t j = 0; j < head_size; j += GGML_F32_STEP) {
+                            for (int64_t j = 0; j < np; j += GGML_F32_STEP) {
                                 for (int64_t kk = 0; kk < GGML_F32_ARR; kk++) {
                                     ax[kk] = GGML_F32_VEC_LOAD(&a[t_h_offset + j + kk * GGML_F32_EPR]);
                                     ay[kk] = GGML_F32_VEC_LOAD(&state_prev[h_2d_i_offset + j + kk * GGML_F32_EPR]);
@@ -12275,13 +12289,17 @@ static void ggml_compute_forward_rwkv_wkv7_f32(
                                 }
                             }
                             GGML_F32_VEC_REDUCE(sa, sum);
+
+                            for (int64_t j = np; j < head_size; j++) {
+                                sa += a[t_h_offset + j] * state_prev[h_2d_i_offset + j];
+                            }
                         }
 
                         GGML_F32_VEC sa_vec = GGML_F32_VEC_SET1(sa);
 
                         int64_t j = 0;
                         GGML_F32_VEC result_vec[GGML_F32_ARR] = { GGML_F32_VEC_ZERO };
-                        for (; j < head_size; j += GGML_F32_STEP) {
+                        for (; j < np; j += GGML_F32_STEP) {
                             for (int64_t kk = 0; kk < GGML_F32_ARR; kk++) {
                                 int64_t t_h_j_offset = t_h_offset + j + kk * GGML_F32_EPR;
                                 int64_t h_2d_i_j_offset = h_2d_i_offset + j + kk * GGML_F32_EPR;
@@ -12304,7 +12322,7 @@ static void ggml_compute_forward_rwkv_wkv7_f32(
                         }
                         GGML_F32_VEC_REDUCE(dst_data[t_h_i_offset], result_vec);
 
-                        // There shouldn't be left-overs though.
+                        // left-overs
                         for (; j < head_size; j++) {
                             int64_t t_h_j_offset = t_h_offset + j;
                             int64_t h_2d_i_j_offset = h_2d_i_offset + j;
