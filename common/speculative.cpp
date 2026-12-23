@@ -942,6 +942,12 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
                     (size_t) n_embd_dec * sizeof(float));
     }
 
+    void shift(llama_seq_id seq_id, llama_pos delta) override {
+        if (pending_pos_last[seq_id] >= 0) {
+            pending_pos_last[seq_id] += delta;
+        }
+    }
+
     // we only need to stash the deferred boundary's g_embd row for recurrent/hybrid targets:
     // their single-position checkpoints drop it on restore
     bool need_boundary_stash() const {
