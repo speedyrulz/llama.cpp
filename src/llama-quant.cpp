@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <numeric>
@@ -3574,6 +3575,32 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         for (const auto * it : tensors) { n_split = std::max((uint16_t)(it->idx + 1), n_split); }
     }
 
+    auto get_split_path = [](const std::string & prefix, int i_split, int n_split) {
+        std::vector<char> split_path(prefix.size() + sizeof("-00000-of-00000.gguf"), 0);
+        llama_split_path(split_path.data(), split_path.size(), prefix.c_str(), i_split, n_split);
+        return std::string(split_path.data());
+    };
+
+    // the input files are read while the output is written, so no output file can be one of them
+    if (!params->dry_run) {
+        std::vector<std::string> paths_inp = { fname_inp };
+        const int64_t kid = gguf_find_key(ml.metadata, ml.llm_kv(LLM_KV_SPLIT_COUNT).c_str());
+        const int n_split_inp = kid < 0 ? 1 : gguf_get_val_u16(ml.metadata, kid);
+        std::vector<char> prefix(fname_inp.size() + 1, 0);
+        if (n_split_inp > 1 && llama_split_prefix(prefix.data(), prefix.size(), fname_inp.c_str(), 0, n_split_inp)) {
+            for (int i = 1; i < n_split_inp; ++i) { paths_inp.push_back(get_split_path(prefix.data(), i, n_split_inp)); }
+        }
+
+        for (int i = 0; i < n_split; ++i) {
+            const std::string path_out = params->keep_split ? get_split_path(fname_out, i, n_split) : fname_out;
+            for (const auto & path_inp : paths_inp) {
+                if (std::error_code ec; std::filesystem::equivalent(path_inp, path_out, ec)) {
+                    throw std::runtime_error(format("output file '%s' is also an input file", path_out.c_str()));
+                }
+            }
+        }
+    }
+
     std::vector<gguf_context_ptr> ctx_outs(n_split);
     ctx_outs[0] = std::move(ctx_out);
 
@@ -3765,12 +3792,7 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
     auto new_ofstream = [&](int index) {
         cur_split = index;
         GGML_ASSERT(ctx_outs[cur_split] && "Find uninitialized gguf_context");
-        std::string fname = fname_out;
-        if (params->keep_split) {
-            std::vector<char> split_path(fname_out.size() + sizeof("-00000-of-00000.gguf"), 0);
-            llama_split_path(split_path.data(), split_path.size(), fname_out.c_str(), cur_split, n_split);
-            fname = std::string(split_path.data());
-        }
+        const std::string fname = params->keep_split ? get_split_path(fname_out, cur_split, n_split) : fname_out;
 
         fout = std::ofstream(fname, std::ios::binary);
         fout.exceptions(std::ofstream::failbit); // fail fast on write errors

@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -315,9 +316,20 @@ struct split_strategy {
     void write() {
         int i_split = 0;
         int n_split = ctx_outs.size();
+        char split_path[PATH_MAX] = {0};
+
+        // the input file is read while the splits are written, so no split can be the input file
+        for (int i = 0; i < n_split; ++i) {
+            llama_split_path(split_path, sizeof(split_path), params.output.c_str(), i, n_split);
+            std::error_code ec;
+            if (std::filesystem::equivalent(params.input, split_path, ec)) {
+                fprintf(stderr, "error: output file %s is also the input file\n", split_path);
+                exit(EXIT_FAILURE);
+            }
+        }
+
         for (auto & ctx_out : ctx_outs) {
             // construct file path
-            char split_path[PATH_MAX] = {0};
             llama_split_path(split_path, sizeof(split_path), params.output.c_str(), i_split, n_split);
 
             // open the output file
