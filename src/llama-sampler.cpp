@@ -1849,7 +1849,7 @@ static void llama_sampler_min_p_backend_apply(
     ggml_set_name(max_logit, "max_logit");
 
     // Calculate the threshold value.
-    struct ggml_tensor * threshold = ggml_scale_bias(ctx, max_logit, 1.0f, logf(sctx->p));
+    struct ggml_tensor * threshold = ggml_scale_bias(ctx, max_logit, 1.0f, logf(std::min(sctx->p, 1.0f)));
     ggml_set_name(threshold, "min_p_threshold");
 
     // Subtract the threshold from logits.
@@ -1857,7 +1857,8 @@ static void llama_sampler_min_p_backend_apply(
 
     // Create a mask where logits below the threshold are 0 (discard),
     // and others are 1 (keep).
-    struct ggml_tensor * mask = ggml_step(ctx, sub);
+    // ggml_step is strict, so invert it to also keep logits equal to the threshold (p = 1.0)
+    struct ggml_tensor * mask = ggml_scale_bias(ctx, ggml_step(ctx, ggml_neg(ctx, sub)), -1.0f, 1.0f);
     ggml_set_name(mask, "min_p_mask");
 
     // Apply -INFINITY bias for masked-out tokens
