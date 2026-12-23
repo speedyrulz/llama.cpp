@@ -608,6 +608,9 @@ static void ggml_compute_forward_add_q_f32(
     ggml_to_float_t const dequantize_row_q = ggml_get_type_traits(type)->to_float;
     ggml_from_float_t const quantize_row_q = ggml_get_type_traits_cpu(dtype)->from_float;
 
+    // some types cannot be quantized row by row
+    GGML_ASSERT(quantize_row_q != NULL);
+
     // we don't support permuted src0 or src1
     GGML_ASSERT(nb00 == ggml_type_size(type));
     GGML_ASSERT(nb10 == sizeof(float));
@@ -654,11 +657,7 @@ static void ggml_compute_forward_add_q_f32(
         // add src1
         ggml_vec_acc_f32(ne00, wdata, src1_row);
         // quantize row to dst
-        if (quantize_row_q != NULL) {
-            quantize_row_q(wdata, dst_row, ne00);
-        } else {
-            memcpy(dst_row, wdata, ne0*nb0);
-        }
+        quantize_row_q(wdata, dst_row, ne00);
     }
 }
 

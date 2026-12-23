@@ -1,6 +1,7 @@
 // Unit tests for quantization specific functions - quantize, dequantize and dot product
 
 #include "ggml.h"
+#include "ggml-backend.h"
 #include "ggml-cpu.h"
 
 #undef NDEBUG
@@ -563,6 +564,27 @@ static int test_quantized_ops(bool verbose) {
                 check(strided ? "cont of strided quantized view" : "cont of quantized view", failed);
             }
         }
+
+        ggml_free(ctx);
+    }
+
+    // a type that cannot be quantized row by row can be the input of an add, but not its output
+    {
+        ggml_init_params params = {
+            /* .mem_size   = */ 16*ggml_tensor_overhead(),
+            /* .mem_buffer = */ NULL,
+            /* .no_alloc   = */ true,
+        };
+        ggml_context * ctx = ggml_init(params);
+
+        ggml_backend_dev_t dev = ggml_backend_reg_dev_get(ggml_backend_cpu_reg(), 0);
+
+        ggml_tensor * a = ggml_new_tensor_2d(ctx, GGML_TYPE_IQ2_XXS, 256, 2);
+        ggml_tensor * q = ggml_new_tensor_2d(ctx, GGML_TYPE_Q4_0,    256, 2);
+        ggml_tensor * b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32,     256, 2);
+        check("add iq2_xxs not supported",  ggml_backend_dev_supports_op(dev, ggml_add(ctx, a, b)));
+        check("add iq2_xxs -> f32",        !ggml_backend_dev_supports_op(dev, ggml_add_cast(ctx, a, b, GGML_TYPE_F32)));
+        check("add q4_0",                  !ggml_backend_dev_supports_op(dev, ggml_add(ctx, q, b)));
 
         ggml_free(ctx);
     }
