@@ -449,6 +449,10 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
             return id == NULL || ggml_cpu_internal_op_supported(id);
         }
         case GGML_OP_CPY:
+            if (src0->ne[0] % ggml_blck_size(op->type) != 0) {
+                return false; // src0 is quantized row by row
+            }
+            [[fallthrough]];
         case GGML_OP_SET_ROWS:
             return
                 op->type != GGML_TYPE_IQ3_XXS &&

@@ -586,6 +586,12 @@ static int test_quantized_ops(bool verbose) {
         check("add iq2_xxs -> f32",        !ggml_backend_dev_supports_op(dev, ggml_add_cast(ctx, a, b, GGML_TYPE_F32)));
         check("add q4_0",                  !ggml_backend_dev_supports_op(dev, ggml_add(ctx, q, b)));
 
+        // each row of the source must hold whole blocks
+        ggml_tensor * part  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 16, 32);
+        ggml_tensor * whole = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 32, 16);
+        check("cpy of partial blocks not supported", ggml_backend_dev_supports_op(dev, ggml_cpy(ctx, part,  q)));
+        check("cpy of whole blocks",                !ggml_backend_dev_supports_op(dev, ggml_cpy(ctx, whole, q)));
+
         ggml_free(ctx);
     }
 
