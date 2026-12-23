@@ -163,6 +163,9 @@ public:
     // copy the sources into their mirrors after a state read
     void refill_comp_mirrors();
 
+    // clear the compressed data of the sequences that were removed while stream copies were pending
+    void apply_pending_clears();
+
 private:
     llama_hparams hparams_raw;
     llama_hparams hparams_csa;
@@ -177,6 +180,9 @@ private:
     // [n_seq_max] largest rollback whose snapshot the last ubatch of the seq wrote: snapshot d is
     // exact for d <= n tokens of the seq in that ubatch (d == n is the state before the ubatch)
     std::vector<uint32_t> rs_max;
+
+    // [n_seq_max] clear the compressed data of the seq after the pending stream copies
+    std::vector<bool> clear_pending;
 
     // [n_layer] storage layer -> layer whose rows it holds (itself, or the source of a mirror)
     std::vector<int32_t> comp_il_src;

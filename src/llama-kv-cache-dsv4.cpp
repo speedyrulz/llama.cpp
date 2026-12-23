@@ -1048,8 +1048,8 @@ void llama_dsv4_comp_state::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_
         return;
     }
 
-    clear(seq_id_dst, true);
-
+    // the destination can be the source of a pending copy, so do not clear it here
+    // the copy overwrites its first plane, and the rollback planes are not valid until the next ubatch writes them
     sc_info.ssrc.push_back(rs_idx_src*n_stream + (uint32_t) seq_id_src);
     sc_info.sdst.push_back((uint32_t) seq_id_dst);
 }
@@ -1246,7 +1246,8 @@ llama_kv_cache_dsv4::llama_kv_cache_dsv4(
     n_seq_max(n_seq_max),
     n_rs_seq(n_rs_seq),
     rs_idx(n_seq_max, 0),
-    rs_max(n_seq_max, 0) {
+    rs_max(n_seq_max, 0),
+    clear_pending(n_seq_max, false) {
 
     const layer_filter_cb filter_raw = [&](int32_t il) {
         if (filter && !filter(il)) {
@@ -1645,6 +1646,8 @@ void llama_kv_cache_dsv4::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_ds
     if (seq_id_src != seq_id_dst) {
         rs_idx[seq_id_dst] = 0;
         rs_max[seq_id_dst] = 0;
+
+        clear_pending[seq_id_dst] = clear_pending[seq_id_src];
     }
 }
 
@@ -1913,6 +1916,12 @@ void llama_kv_cache_dsv4::clear_compressed(llama_seq_id seq_id, bool data) {
     } else {
         GGML_ASSERT((uint32_t) seq_id < n_seq_max);
 
+        // the pending copies still need the data of the sequence, or would overwrite the cleared one
+        if (data && !csa_state->sc_info.empty()) {
+            clear_pending[seq_id] = true;
+            data = false;
+        }
+
         const auto clear_seq = [seq_id, data](llama_kv_cache * kv) {
             kv->seq_rm(seq_id, -1, -1);
 
@@ -1939,6 +1948,15 @@ void llama_kv_cache_dsv4::clear_compressed(llama_seq_id seq_id, bool data) {
     } else {
         std::fill(rs_idx.begin(), rs_idx.end(), 0);
         std::fill(rs_max.begin(), rs_max.end(), 0);
+    }
+}
+
+void llama_kv_cache_dsv4::apply_pending_clears() {
+    for (uint32_t s = 0; s < n_seq_max; ++s) {
+        if (clear_pending[s]) {
+            clear_pending[s] = false;
+            clear_compressed((llama_seq_id) s, true);
+        }
     }
 }
 
@@ -2331,6 +2349,8 @@ bool llama_kv_cache_dsv4_context::apply() {
         csa_state->apply_copies(sc_info_csa);
         hca_state->apply_copies(sc_info_hca);
         lid_state->apply_copies(sc_info_lid);
+
+        kv->apply_pending_clears();
     }
 
     kv->refill_comp_mirrors();
