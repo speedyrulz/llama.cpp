@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 // JSON schema, covering the subset that json_schema_to_grammar() can convert.
@@ -126,6 +127,7 @@ struct common_chat_schema_all_of : common_chat_schema {
     static constexpr node_kind KIND = KIND_ALL_OF;
 
     std::vector<common_chat_schema_ptr> children;
+    std::unordered_set<std::string>     required;  // property names from the "required" lists of the allOf and its children
 
     node_kind kind() const override { return KIND; }
 };

@@ -921,7 +921,7 @@ public:
     }
 
     std::string _visit_all_of(const common_chat_schema_all_of & schema, const std::string & name, const std::string & rule_name) {
-        std::unordered_set<std::string> required;
+        std::unordered_set<std::string> required = schema.required;
         std::vector<std::pair<std::string, const common_chat_schema *>> properties;
         std::map<std::string, size_t> enum_values;
         std::vector<const common_chat_schema *> leaves;
@@ -941,7 +941,7 @@ public:
             } else if (comp.kind() == common_chat_schema::KIND_OBJECT) {
                 for (const auto & prop : as<common_chat_schema_object>(comp).properties) {
                     properties.emplace_back(prop.name, prop.schema.get());
-                    if (is_required) {
+                    if (is_required && prop.required) {
                         required.insert(prop.name);
                     }
                 }

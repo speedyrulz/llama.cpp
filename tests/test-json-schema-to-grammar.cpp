@@ -1252,10 +1252,12 @@ static void test_all(const std::string & title, std::function<void(const TestCas
             ],
             "definitions": {
                 "foo": {
-                    "properties": {"a": {"type": "number"}}
+                    "properties": {"a": {"type": "number"}},
+                    "required": ["a"]
                 },
                 "bar": {
-                    "properties": {"b": {"type": "number"}}
+                    "properties": {"b": {"type": "number"}},
+                    "required": ["b"]
                 },
                 "bam": {
                     "properties": {"c": {"type": "number"}}

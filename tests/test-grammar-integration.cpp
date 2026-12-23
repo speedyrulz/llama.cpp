@@ -1903,6 +1903,31 @@ static void test_json_schema() {
     );
 
     test_schema(
+        "allOf with optional and required properties",
+        R"""({
+            "allOf": [
+                {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}}, "required": ["x"]},
+                {"$ref": "#/$defs/Z"},
+                {"required": ["z"]}
+            ],
+            "$defs": {"Z": {"type": "object", "properties": {"z": {"type": "integer"}, "w": {"type": "integer"}, "v": {"type": "integer"}}, "required": ["w"]}}
+        })""",
+        // Passing strings
+        {
+            R"""({"x": 1, "z": 2, "w": 3})""",
+            R"""({"x": 1, "z": 2, "w": 3, "y": 4})""",
+            R"""({"x": 1, "z": 2, "w": 3, "y": 4, "v": 5})""",
+        },
+        // Failing strings
+        {
+            R"""({})""",
+            R"""({"x": 1, "z": 2})""",
+            R"""({"x": 1, "w": 3})""",
+            R"""({"z": 2, "w": 3})""",
+        }
+    );
+
+    test_schema(
         "allOf with a $ref to an enum and a description",
         R"""({"allOf": [{"$ref": "#/$defs/E"}, {"description": "x"}], "$defs": {"E": {"enum": ["a", "b"]}}})""",
         // Passing strings
