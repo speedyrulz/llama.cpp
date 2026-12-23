@@ -38,6 +38,15 @@ wait_for_port "$port_b"
 
 "$client" "$endpoint_a" "$endpoint_b" "$test_dir/rpc"
 
+# a client that disconnects without reading its responses must not kill the server
+{
+    printf '\x0e\x18'; head -c 31 /dev/zero # HELLO
+    for _ in {1..2000}; do printf '\x01\x04\0\0\0\0\0\0\0\0\0\0\0'; done # GET_ALIGNMENT
+} >"$test_dir/requests"
+cat "$test_dir/requests" >"/dev/tcp/127.0.0.1/$port_b"
+sleep 1
+(exec 3<>"/dev/tcp/127.0.0.1/$port_b")
+
 if grep -q "has a data pointer but no buffer" "$test_dir/server-b.log"; then
     cat "$test_dir/server-b.log"
     exit 1
