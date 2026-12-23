@@ -4138,6 +4138,13 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_CROSS_ENTROPY_LOSS_BACK:
         case GGML_OP_OPT_STEP_ADAMW:
         case GGML_OP_OPT_STEP_SGD:
+            // the wkv6, wkv7 and gla kernels are instantiated for head sizes 64 and 128 only
+            if (op->op == GGML_OP_RWKV_WKV6 || op->op == GGML_OP_GATED_LINEAR_ATTN || op->op == GGML_OP_RWKV_WKV7) {
+                const int64_t head_size = op->src[op->op == GGML_OP_RWKV_WKV7 ? 2 : 0]->ne[0];
+                if (head_size != 64 && head_size != 128) {
+                    return false;
+                }
+            }
             // the kernels read every input as F32
             for (int i = 0; i < GGML_MAX_SRC && op->src[i]; ++i) {
                 if (op->src[i]->type != GGML_TYPE_F32) {
