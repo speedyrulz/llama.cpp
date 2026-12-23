@@ -3693,13 +3693,17 @@ struct test_mul_mat_fusion : public test_case {
     const bool skip; // set some ids to a negative value (only for use_id)
     const ggml_type type_b; // type of the input
     const ggml_type type_dst; // type of the mat-mul results
+    const float alpha; // only for SWIGLU_OAI
+    const float limit; // only for SWIGLU_OAI
 
     test_mul_mat_fusion(ggml_type type, ggml_glu_op op, int64_t m, int64_t n, int64_t k,
                         bool use_id = false, int n_mats = 1, int n_used = 1, bool b = false, bool with_bias = false, bool with_gate = true,
                         bool with_lane_scale = false, std::array<int64_t, 2> batch_dims = {4, 2}, bool skip = false,
-                        ggml_type type_b = GGML_TYPE_F32, ggml_type type_dst = GGML_TYPE_F32)
+                        ggml_type type_b = GGML_TYPE_F32, ggml_type type_dst = GGML_TYPE_F32,
+                        float alpha = 1.702f, float limit = 7.0f)
     : type(type), glu_op(op), m(m), n(n), k(k), use_id(use_id), n_mats(n_mats), n_used(n_used), b(b), with_bias(with_bias),
-        with_gate(with_gate), with_lane_scale(with_lane_scale), batch_dims(batch_dims), skip(skip), type_b(type_b), type_dst(type_dst) {
+        with_gate(with_gate), with_lane_scale(with_lane_scale), batch_dims(batch_dims), skip(skip), type_b(type_b), type_dst(type_dst),
+        alpha(alpha), limit(limit) {
         if (use_id) {
             GGML_ASSERT(n_used <= n_mats);
         }
@@ -3712,6 +3716,9 @@ struct test_mul_mat_fusion : public test_case {
         }
         if (type_dst != GGML_TYPE_F32) {
             s += "," + VAR_TO_STR(type_dst);
+        }
+        if (alpha != 1.702f || limit != 7.0f) {
+            s += "," + VARS_TO_STR2(alpha, limit);
         }
         return s;
     }
@@ -3728,8 +3735,6 @@ struct test_mul_mat_fusion : public test_case {
         ggml_tensor * out = nullptr;
         if (with_gate) {
             if (glu_op == GGML_GLU_OP_SWIGLU_OAI) {
-                constexpr float alpha = 1.702f;
-                constexpr float limit = 7.0f;
                 out = ggml_swiglu_oai(ctx, ffn_gate, ffn_up, alpha, limit);
             } else if (glu_op == GGML_GLU_OP_SWIGLU_CLAMP) {
                 constexpr float limit = 10.0f;
@@ -4600,6 +4605,16 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // the fused kernels only implement the default alpha and limit of SWIGLU_OAI
+    for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_Q4_0}) {
+        for (bool use_id : {false, true}) {
+            for (bool with_bias : {false, true}) {
+                test_cases.emplace_back(new test_mul_mat_fusion(type, GGML_GLU_OP_SWIGLU_OAI, 1, 32, 256,
+                    use_id, 16, 8, false, with_bias, true, false, {1, 1}, false, GGML_TYPE_F32, GGML_TYPE_F32, 1.0f, 0.5f));
             }
         }
     }
