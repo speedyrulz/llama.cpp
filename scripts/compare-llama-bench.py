@@ -218,6 +218,7 @@ class LlamaBenchData:
     build_len_max: int
     build_len: int = 8
     builds: list[str] = []
+    warned_shallow: bool = False
     tool: str = "llama-bench"  # Tool type: "llama-bench" or "test-backend-ops"
 
     def __init__(self, tool: str = "llama-bench"):
@@ -244,20 +245,32 @@ class LlamaBenchData:
             return self.check_keys - keys
         return None
 
+    def _get_parents(self, commit: git.Commit) -> Sequence[git.Commit]:
+        """Private helper method to get the parents of a commit, none if it is cut off by a shallow clone."""
+        try:
+            return commit.parents
+        except ValueError:
+            if not self.warned_shallow:
+                self.warned_shallow = True
+                logger.warning(f"Shallow clone: the history is cut off at {commit.hexsha[:self.build_len]}, older master commits are not recognized. "
+                               "It's possible that the wrong commits will be compared. Try setting them with -b and -c.")
+            return []
+
     def find_parent_in_data(self, commit: git.Commit) -> Optional[str]:
         """Helper method to find the most recent parent measured in number of commits for which there is data."""
-        heap: list[tuple[int, git.Commit]] = [(0, commit)]
+        # the hexsha breaks ties, commits cannot be compared
+        heap: list[tuple[int, str, git.Commit]] = [(0, commit.hexsha, commit)]
         seen_hexsha8 = set()
         while heap:
-            depth, current_commit = heapq.heappop(heap)
-            current_hexsha8 = commit.hexsha[:self.build_len]
+            depth, _, current_commit = heapq.heappop(heap)
+            current_hexsha8 = current_commit.hexsha[:self.build_len]
             if current_hexsha8 in self.builds:
                 return current_hexsha8
-            for parent in commit.parents:
+            for parent in self._get_parents(current_commit):
                 parent_hexsha8 = parent.hexsha[:self.build_len]
                 if parent_hexsha8 not in seen_hexsha8:
                     seen_hexsha8.add(parent_hexsha8)
-                    heapq.heappush(heap, (depth + 1, parent))
+                    heapq.heappush(heap, (depth + 1, parent.hexsha, parent))
         return None
 
     def get_all_parent_hexsha8s(self, commit: git.Commit) -> Sequence[str]:
@@ -268,7 +281,7 @@ class LlamaBenchData:
         while unvisited:
             current_commit = unvisited.pop(0)
             visited.append(current_commit.hexsha[:self.build_len])
-            for parent in current_commit.parents:
+            for parent in self._get_parents(current_commit):
                 if parent.hexsha[:self.build_len] not in visited:
                     unvisited.append(parent)
 
