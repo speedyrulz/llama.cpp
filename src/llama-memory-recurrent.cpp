@@ -1558,6 +1558,10 @@ int32_t llama_memory_recurrent_context::s_copy(int i) const {
                 mem->rs_idx[seq_id] = 0;
             }
         }
+        // the snapshots of a cell between those of the ubatch do not match its new state
+        if (idx > 0 && !is_full && (uint32_t) i >= get_ubatch().n_seqs) {
+            mem->cells[cell_idx].rs_max = 0;
+        }
     }
     return (int32_t)(idx * mem->size) + src0;
 }
