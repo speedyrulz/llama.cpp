@@ -8200,6 +8200,7 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
             }
         case GGML_OP_POOL_2D:
         case GGML_OP_POOL_1D:
+            return ggml_is_contiguous(op->src[0]);
         case GGML_OP_ACC:
             return true;
         case GGML_OP_PAD:
