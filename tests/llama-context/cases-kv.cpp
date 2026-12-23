@@ -380,6 +380,59 @@ struct case_state_partial_size : ctx_test {
     }
 };
 
+// a state saved while a stream copy or a K-shift is pending must equal the one saved after a decode applied it
+struct case_state_pending : ctx_test {
+    const char * name() const override { return "pending"; }
+
+    const char * description() const override {
+        return "saving a state applies the pending stream copies and K-shifts first";
+    }
+
+    case_result run(model_run & mr) const override {
+        const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(mr.model));
+
+        ctx_opts opts;
+        opts.n_ctx      = 256;
+        opts.n_seq_max  = 4;
+        opts.kv_unified = 0; // a copy between streams is deferred
+
+        auto ctx = mr.ctx(opts);
+        if (!ctx) {
+            return case_result::fail();
+        }
+
+        llama_memory_t mem = llama_get_memory(ctx.get());
+        if (mem == nullptr) {
+            TLOG_INF("no memory to test\n");
+            return case_result::pass();
+        }
+
+        CTX_REQUIRE(decode_gen(ctx.get(), n_vocab, 0, 0, 12), "the prompt decode failed");
+
+        for (const bool shift : { false, true }) {
+            if (!shift) {
+                llama_memory_seq_cp(mem, 0, 1, -1, -1);
+            } else if (llama_memory_can_shift(mem)) {
+                llama_memory_seq_add(mem, 1, 0, -1, 5);
+            } else {
+                break;
+            }
+
+            std::vector<uint8_t> pending;
+            std::vector<uint8_t> applied;
+            CTX_REQUIRE(get_seq_state(ctx.get(), 1, LLAMA_STATE_SEQ_FLAGS_NONE, pending) &&
+                        decode_one(ctx.get(), gen_token(n_vocab, 2, shift), shift, 2) &&
+                        get_seq_state(ctx.get(), 1, LLAMA_STATE_SEQ_FLAGS_NONE, applied),
+                    "failed to save the state");
+
+            CTX_REQUIRE(blobs_equal(pending, applied),
+                    std::string("the state was saved without the pending ") + (shift ? "K-shift" : "copy"));
+        }
+
+        return case_result::pass();
+    }
+};
+
 // a failed restore must leave the sequence empty and must not change the logits of other sequences
 struct case_state_restore_failure : ctx_test {
     const char * name() const override { return "rf"; }
@@ -864,6 +917,7 @@ std::vector<ctx_test_ptr> make_kv_cases() {
     cases.push_back(std::make_unique<case_seq_cp_scatter>(true));
     cases.push_back(std::make_unique<case_state_roundtrip>());
     cases.push_back(std::make_unique<case_state_partial_size>());
+    cases.push_back(std::make_unique<case_state_pending>());
     cases.push_back(std::make_unique<case_state_restore_failure>());
     cases.push_back(std::make_unique<case_state_rotation>());
     cases.push_back(std::make_unique<case_state_restore_fragmented>());
