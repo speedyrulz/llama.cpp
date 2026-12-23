@@ -1089,13 +1089,15 @@ socket_ptr socket_t::accept(int timeout_ms) {
     if (!is_valid_fd(client_socket_fd)) {
         return nullptr;
     }
+    // owns the descriptor, so it is closed on failure
+    socket_ptr result(new socket_t(std::make_unique<impl>(client_socket_fd, true)));
     if (!set_no_delay(client_socket_fd)) {
         LOG_ERROR("Failed to set TCP_NODELAY\n");
         return nullptr;
     }
     set_no_sigpipe(client_socket_fd);
     LOG_DBG("[%s] accepted client connection\n", __func__);
-    return socket_ptr(new socket_t(std::make_unique<impl>(client_socket_fd, true)));
+    return result;
 }
 
 socket_ptr socket_t::create_server(const char * host, int port) {
@@ -1103,6 +1105,8 @@ socket_ptr socket_t::create_server(const char * host, int port) {
     if (!is_valid_fd(sockfd)) {
         return nullptr;
     }
+    // owns the descriptor, so it is closed on failure
+    socket_ptr result(new socket_t(std::make_unique<impl>(sockfd)));
     if (!set_reuse_addr(sockfd)) {
         LOG_ERROR("Failed to set SO_REUSEADDR\n");
         return nullptr;
@@ -1123,7 +1127,7 @@ socket_ptr socket_t::create_server(const char * host, int port) {
         return nullptr;
     }
     LOG_DBG("[%s] listening on %s:%d\n", __func__, host, port);
-    return socket_ptr(new socket_t(std::make_unique<impl>(sockfd)));
+    return result;
 }
 
 socket_ptr socket_t::connect(const char * host, int port, int timeout_ms) {
@@ -1131,6 +1135,8 @@ socket_ptr socket_t::connect(const char * host, int port, int timeout_ms) {
     if (!is_valid_fd(sockfd)) {
         return nullptr;
     }
+    // owns the descriptor, so a failed attempt is closed and cannot complete later
+    socket_ptr result(new socket_t(std::make_unique<impl>(sockfd)));
     if (!set_no_delay(sockfd)) {
         LOG_ERROR("Failed to set TCP_NODELAY\n");
         return nullptr;
@@ -1145,8 +1151,6 @@ socket_ptr socket_t::connect(const char * host, int port, int timeout_ms) {
         return nullptr;
     }
     memcpy(&addr.sin_addr.s_addr, server->h_addr, server->h_length);
-    // owns the descriptor, so a failed attempt is closed and cannot complete later
-    socket_ptr result(new socket_t(std::make_unique<impl>(sockfd)));
     if (!connect_with_timeout(sockfd, (struct sockaddr *)&addr, sizeof(addr), timeout_ms)) {
         return nullptr;
     }
