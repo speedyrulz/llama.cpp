@@ -3671,6 +3671,8 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
     // Set split info if needed
     if (n_split > 1) {
         for (size_t i = 0; i < ctx_outs.size(); ++i) {
+            // all tensors of this split were pruned
+            if (!ctx_outs[i]) { ctx_outs[i].reset(gguf_init_empty()); }
             gguf_set_val_u16(ctx_outs[i].get(), ml.llm_kv(LLM_KV_SPLIT_NO).c_str(), i);
             gguf_set_val_u16(ctx_outs[i].get(), ml.llm_kv(LLM_KV_SPLIT_COUNT).c_str(), n_split);
             gguf_set_val_i32(ctx_outs[i].get(), ml.llm_kv(LLM_KV_SPLIT_TENSORS_COUNT).c_str(), (int32_t)tensors.size());
@@ -3814,9 +3816,10 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         const auto & tm = metadata[i];
         ggml_tensor * tensor = weight.tensor;
 
-        if (!params->dry_run && (weight.idx != cur_split && params->keep_split)) {
+        // splits without tensors are written too, with only their metadata
+        while (!params->dry_run && (weight.idx != cur_split && params->keep_split)) {
             close_ofstream();
-            new_ofstream(weight.idx);
+            new_ofstream(cur_split + 1);
         }
 
         const size_t tensor_size = ggml_nbytes(tensor);

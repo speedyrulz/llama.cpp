@@ -1096,6 +1096,25 @@ static void test_alignment_key(testing & t, const fixture & f) {
     t.assert_true("the output has no alignment key", ctx && gguf_find_key(ctx.get(), GGUF_KEY_GENERAL_ALIGNMENT) < 0);
 }
 
+static void test_pruned_shard(testing & t, const fixture & f) {
+    const auto paths = write_shards(f.fname_model, sibling_path(f, "prune"));
+    const int32_t prune[] = { 1, -1 };
+    llama_model_quantize_params params = llama_model_quantize_default_params();
+    params.prune_layers = prune;
+    const quant_run single = quantize(paths[0], f.fname_out, {}, params);
+    params.keep_split = true;
+    const std::string prefix = sibling_path(f, "prune-out");
+    t.assert_equal("quantize succeeds", 0u, single.rc);
+    t.assert_equal("quantize succeeds when a shard loses all its tensors", 0u, llama_model_quantize(paths[0].c_str(), prefix.c_str(), &params));
+
+    // merge the shards to check that they load
+    params = llama_model_quantize_default_params();
+    params.only_copy = true;
+    const quant_run merged = quantize(prefix + "-00001-of-00003.gguf", f.fname_out, {}, params);
+    t.assert_equal("the shards load", 0u, merged.rc);
+    t.assert_true("the shards hold the same tensors as a single file", merged.types == single.types);
+}
+
 static void test_probed_file(testing & t, const fixture & f) {
     const auto errors = probe_errors(f);
     t.assert_equal("a run with dKL probes logs a measured score per scored tensor", scored_names(f).size(), errors.size());
@@ -1543,6 +1562,7 @@ static int run_tests(testing & t, const std::filesystem::path & dir) {
     t.test("output_is_input",      [&](testing & t) { test_output_is_input(t, f); });
     t.test("type_flags_fallback",  [&](testing & t) { test_type_flags_fallback(t, f); });
     t.test("alignment_key",        [&](testing & t) { test_alignment_key(t, f); });
+    t.test("pruned_shard",         [&](testing & t) { test_pruned_shard(t, f); });
     t.test("probed_file",          [&](testing & t) { test_probed_file(t, f); });
     t.test("unprobed_rule",        [&](testing & t) { test_unprobed_rule(t, f); });
     t.test("probe_key",            [&](testing & t) { test_probe_key(t, f); });
