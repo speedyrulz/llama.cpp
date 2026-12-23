@@ -419,6 +419,11 @@ if __name__ == '__main__':
                 self.dir_model_card = dir_lora_model
                 self.lora_alpha = float(lora_alpha)
 
+            def prepare_tensors(self):
+                # the weights of the base model are not converted
+                self.hparams.pop("quantization_config", None)
+                super().prepare_tensors()
+
             def set_vocab(self):
                 pass
 

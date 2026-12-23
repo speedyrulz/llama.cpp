@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import traceback
 import unittest
@@ -1058,6 +1060,44 @@ class TestQwen4ExpPleScale(unittest.TestCase):
                 np.testing.assert_array_equal(data, values * 0.25)
                 with self.assertRaisesRegex(ValueError, "source weight scale is missing"):
                     self.convert(scaled=False, **kwargs)
+
+
+class TestLoraConversion(unittest.TestCase):
+    NAME = "model.layers.0.mlp.down_proj"
+
+    def convert(self, base_config=None, **adapter_config):
+        generator = torch.Generator().manual_seed(0)
+        self.lora_a = torch.randn(4, 8, generator=generator)
+        self.lora_b = torch.randn(4, 4, generator=generator)
+        with tempfile.TemporaryDirectory() as directory:
+            base, lora = Path(directory) / "base", Path(directory) / "lora"
+            base.mkdir()
+            lora.mkdir()
+            (base / "config.json").write_text(json.dumps({
+                "architectures": ["LlamaForCausalLM"],
+                "model_type": "llama",
+                "num_hidden_layers": 1,
+                "hidden_size": 4,
+                "intermediate_size": 8,
+                "num_attention_heads": 1,
+                "vocab_size": 8,
+                **(base_config or {}),
+            }))
+            (lora / "adapter_config.json").write_text(json.dumps({"r": 4, "lora_alpha": 8, **adapter_config}))
+            save_file({f"base_model.model.{self.NAME}.lora_A.weight": self.lora_a, f"base_model.model.{self.NAME}.lora_B.weight": self.lora_b}, str(lora / "adapter_model.safetensors"))
+            script = Path(__file__).parent.parent / "convert_lora_to_gguf.py"
+            process = subprocess.run([sys.executable, str(script), "--base", str(base), "--outfile", str(lora / "out.gguf"), str(lora)], capture_output=True, text=True)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            reader = gguf.GGUFReader(lora / "out.gguf")
+            alpha = reader.fields["adapter.lora.alpha"].contents()
+            result = {t.name: np.array(t.data) for t in reader.tensors}
+            del reader
+        self.assertEqual(set(result), {"blk.0.ffn_down.weight.lora_a", "blk.0.ffn_down.weight.lora_b"})
+        # the runtime scales the product by alpha / rank
+        return result["blk.0.ffn_down.weight.lora_b"] @ result["blk.0.ffn_down.weight.lora_a"] * alpha / 4
+
+    def test_quantized_base_config(self):
+        self.convert({"quantization_config": {"quant_method": "bitsandbytes", "load_in_4bit": True}})
 
 
 if __name__ == "__main__":
