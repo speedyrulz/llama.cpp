@@ -2507,6 +2507,55 @@ static int test_llama4_rope_pattern(const size_t seed, const float stdev, const 
     return n_failed == 0 ? 0 : 1;
 }
 
+// Hadamard-folded weights of an MTP layer that is not loaded must not fail the load, any other missing weight must
+static int test_hadamard_mtp(const size_t seed, const float stdev) {
+    const auto loads = [&](const char * weight_name) {
+        gguf_context_ptr gguf_ctx = get_gguf_ctx(LLM_ARCH_QWEN35, false);
+        kv_writer ms(LLM_ARCH_QWEN35, gguf_ctx.get());
+        ms.add_kv(LLM_KV_BLOCK_COUNT,          uint32_t(3));
+        ms.add_kv(LLM_KV_NEXTN_PREDICT_LAYERS, uint32_t(1));
+
+        gguf_context_ptr gguf_ctx_file(gguf_init_empty());
+        gguf_set_kv(gguf_ctx_file.get(), gguf_ctx.get());
+
+        // a model without a file cannot skip the MTP layer, so write all the tensors to a file first
+        ggml_backend_dev_t devs[] = { nullptr };
+        llama_model_params model_params = llama_model_default_params();
+        model_params.devices         = devs;
+        model_params.use_extra_bufts = false;
+        model_params.load_mtp        = true;
+        std::pair<tensor_data_params, std::vector<ggml_tensor *>> data = { { seed, stdev, false }, {} };
+        llama_model_ptr model(llama_model_init_from_user(gguf_ctx.get(), [](ggml_tensor * tensor, void * userdata) {
+            auto & data = *(std::pair<tensor_data_params, std::vector<ggml_tensor *>> *) userdata;
+            set_tensor_data(tensor, &data.first);
+            data.second.push_back(tensor);
+        }, &data, model_params));
+        GGML_ASSERT(model);
+        for (const ggml_tensor * tensor : data.second) {
+            gguf_add_tensor(gguf_ctx_file.get(), tensor);
+        }
+
+        kv_writer ms_file(LLM_ARCH_QWEN35, gguf_ctx_file.get());
+        ms_file.add_kv(LLM_KV_PRISM_HADAMARD_VERSION,      uint32_t(1));
+        ms_file.add_kv(LLM_KV_PRISM_HADAMARD_BLOCK_SIZE,   uint32_t(32));
+        ms_file.add_kv(LLM_KV_PRISM_HADAMARD_TRANSFORM,    "normalized-sylvester-walsh-hadamard");
+        ms_file.add_kv(LLM_KV_PRISM_HADAMARD_AXIS,         "input-last-dimension");
+        ms_file.add_kv(LLM_KV_PRISM_HADAMARD_SIGN_MODE,    "identity");
+        ms_file.add_kv(LLM_KV_PRISM_HADAMARD_WEIGHT_NAMES, std::vector<std::string>{ "blk.0.ffn_down.weight", weight_name });
+        const std::string path = get_tmp_gguf_path();
+        GGML_ASSERT(gguf_write_to_file(gguf_ctx_file.get(), path.c_str(), false));
+
+        model_params.load_mtp = false;
+        model.reset(llama_model_load_from_file(path.c_str(), model_params));
+        std::filesystem::remove(path);
+        return model != nullptr;
+    };
+
+    const bool ok = loads("blk.2.ffn_down.weight") && !loads("blk.1.ffn_down_exps.weight");
+    LOG("Summary: Hadamard-folded MTP layer test %s\n", ok ? "passed" : "failed");
+    return ok ? 0 : 1;
+}
+
 static bool add_rpc_devices(const std::string & endpoints) {
     ggml_backend_reg_t rpc_reg = ggml_backend_reg_by_name("RPC");
     if (rpc_reg == nullptr) {
@@ -2653,6 +2702,9 @@ int main(int argc, char ** argv) {
             return test_kv_shift(arch_filter, seed, stdev, verbosity);
         }
         const int ret = test_backends(arch_filter, seed, stdev, verbosity, target_backend);
+        if (ret == 0 && arch_matches(arch_filter, LLM_ARCH_QWEN35) && target_backend == nullptr && test_hadamard_mtp(seed, stdev) != 0) {
+            return 1;
+        }
         if (ret == 0 && arch_matches(arch_filter, LLM_ARCH_LLAMA4) && target_backend == nullptr) {
             return test_llama4_rope_pattern(seed, stdev, verbosity);
         }
