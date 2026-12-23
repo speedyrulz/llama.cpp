@@ -12245,6 +12245,8 @@ static void ggml_compute_forward_rwkv_wkv7_f32(
                 }
             }
         #else
+            const int64_t np = head_size - head_size % GGML_F32_STEP;
+
             for (int64_t t = 0; t < T; t++) {
                 int64_t t_offset = t * t_stride;
                 int64_t state_offset = head_size * C * (t / (T / n_seqs));
@@ -12267,7 +12269,7 @@ static void ggml_compute_forward_rwkv_wkv7_f32(
                             GGML_F32_VEC sum[GGML_F32_ARR] = { GGML_F32_VEC_ZERO };
                             GGML_F32_VEC ax[GGML_F32_ARR];
                             GGML_F32_VEC ay[GGML_F32_ARR];
-                            for (int64_t j = 0; j < head_size; j += GGML_F32_STEP) {
+                            for (int64_t j = 0; j < np; j += GGML_F32_STEP) {
                                 for (int64_t kk = 0; kk < GGML_F32_ARR; kk++) {
                                     ax[kk] = GGML_F32_VEC_LOAD(&a[t_h_offset + j + kk * GGML_F32_EPR]);
                                     ay[kk] = GGML_F32_VEC_LOAD(&state_prev[h_2d_i_offset + j + kk * GGML_F32_EPR]);
@@ -12275,13 +12277,17 @@ static void ggml_compute_forward_rwkv_wkv7_f32(
                                 }
                             }
                             GGML_F32_VEC_REDUCE(sa, sum);
+
+                            for (int64_t j = np; j < head_size; j++) {
+                                sa += a[t_h_offset + j] * state_prev[h_2d_i_offset + j];
+                            }
                         }
 
                         GGML_F32_VEC sa_vec = GGML_F32_VEC_SET1(sa);
 
                         int64_t j = 0;
                         GGML_F32_VEC result_vec[GGML_F32_ARR] = { GGML_F32_VEC_ZERO };
-                        for (; j < head_size; j += GGML_F32_STEP) {
+                        for (; j < np; j += GGML_F32_STEP) {
                             for (int64_t kk = 0; kk < GGML_F32_ARR; kk++) {
                                 int64_t t_h_j_offset = t_h_offset + j + kk * GGML_F32_EPR;
                                 int64_t h_2d_i_j_offset = h_2d_i_offset + j + kk * GGML_F32_EPR;
@@ -12304,7 +12310,7 @@ static void ggml_compute_forward_rwkv_wkv7_f32(
                         }
                         GGML_F32_VEC_REDUCE(dst_data[t_h_i_offset], result_vec);
 
-                        // There shouldn't be left-overs though.
+                        // left-overs
                         for (; j < head_size; j++) {
                             int64_t t_h_j_offset = t_h_offset + j;
                             int64_t h_2d_i_j_offset = h_2d_i_offset + j;
