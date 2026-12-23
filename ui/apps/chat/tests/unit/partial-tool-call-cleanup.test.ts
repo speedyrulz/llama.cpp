@@ -145,6 +145,34 @@ describe('stop saves the streamed message', () => {
 		expect(shown.content).toBe('one');
 	});
 
+	it('writes the streamed reasoning while another version of the reply is displayed', async () => {
+		const shown = makeAssistant({ content: 'one', id: 'a' });
+		const streamed = makeAssistant({ id: 'b' });
+
+		vi.spyOn(conversationsStore, 'activeConversation', 'get').mockReturnValue({
+			id: 'conv-1'
+		} as DatabaseConversation);
+		vi.spyOn(conversationsStore, 'activeMessages', 'get').mockReturnValue([shown]);
+		vi.spyOn(agentMode, 'enabled', 'get').mockReturnValue(true);
+		vi.spyOn(agenticStore, 'runAgenticFlow').mockImplementation(async ({ callbacks }) => {
+			callbacks.onReasoningChunk?.('think');
+			callbacks.onReasoningChunk?.('ing');
+
+			return { handled: true };
+		});
+		await chatStore.streamChatCompletion([], streamed);
+
+		const update = vi.spyOn(DatabaseService, 'updateMessage').mockResolvedValue();
+
+		vi.spyOn(DatabaseService, 'getConversationMessages').mockResolvedValue([shown, streamed]);
+		vi.spyOn(ChatService, 'cancelServerStream').mockResolvedValue();
+		vi.spyOn(ChatService, 'clearStreamState').mockReturnValue();
+		await chatStore.stopGenerationForChat('conv-1');
+
+		expect(update).toHaveBeenCalledOnce();
+		expect(update).toHaveBeenCalledWith('b', { reasoningContent: 'thinking', toolCalls: '' });
+	});
+
 	it('keeps the tool calls of a turn whose tools already answered', async () => {
 		const turn = makeAssistant({ content: 'calling', id: 'a1', toolCalls: '[{"id":"c1"}]' });
 		const result = makeAssistant({ id: 't1', parent: 'a1', role: MessageRole.TOOL });

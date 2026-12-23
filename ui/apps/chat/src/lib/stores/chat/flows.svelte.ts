@@ -57,7 +57,8 @@ export interface ChatFlowsHost {
 		convId: string,
 		response: string,
 		messageId: string,
-		model?: string | null
+		model?: string | null,
+		reasoning?: string
 	): void;
 	showErrorDialog(state: ErrorDialogState | null): void;
 	stopGeneration(): Promise<void>;
@@ -233,7 +234,13 @@ export class ChatMessageFlows {
 						appendedReasoning += chunk;
 						hasReceivedContent = true;
 						// mark streaming state so a stop mid-thinking can persist the partial reasoning
-						this.host.setChatStreaming(msg.convId, originalContent + appendedContent, msg.id);
+						this.host.setChatStreaming(
+							msg.convId,
+							originalContent + appendedContent,
+							msg.id,
+							undefined,
+							originalReasoning + appendedReasoning
+						);
 						conversationsStore.updateMessageAtIndex(conversationsStore.findMessageIndex(msg.id), {
 							reasoningContent: originalReasoning + appendedReasoning
 						});

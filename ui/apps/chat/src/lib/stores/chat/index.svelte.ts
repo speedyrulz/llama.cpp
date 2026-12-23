@@ -79,7 +79,7 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 	chatReasoningStates = new SvelteMap<string, boolean>();
 	chatStreamingStates = new SvelteMap<
 		string,
-		{ response: string; messageId: string; model?: string | null }
+		{ response: string; messageId: string; model?: string | null; reasoning?: string }
 	>();
 	errorDialogState = $state<ErrorDialogState | null>(null);
 	// true while any conversation has a local pipe, not only the active one
@@ -945,11 +945,15 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 		convId: string,
 		response: string,
 		messageId: string,
-		model?: string | null
+		model?: string | null,
+		reasoning?: string
 	): void {
+		const current = this.chatStreamingStates.get(convId);
+
 		this.chatStreamingStates.set(convId, {
 			messageId,
-			model: model ?? this.chatStreamingStates.get(convId)?.model,
+			model: model ?? current?.model,
+			reasoning: reasoning ?? (current?.messageId === messageId ? current.reasoning : undefined),
 			response
 		});
 	}
@@ -1267,7 +1271,13 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 			onReasoningChunk: (chunk: string) => {
 				streamedReasoningContent += chunk;
 				// mark streaming state so a stop mid-thinking can persist the partial reasoning
-				this.setChatStreaming(convId, streamedContent, currentMessageId, effectiveModel);
+				this.setChatStreaming(
+					convId,
+					streamedContent,
+					currentMessageId,
+					effectiveModel,
+					streamedReasoningContent
+				);
 				const idx = conversationsStore.findMessageIndex(currentMessageId);
 
 				conversationsStore.updateMessageAtIndex(idx, {
@@ -1692,7 +1702,7 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 
 	private getChatStreamingState(
 		convId: string
-	): { response: string; messageId: string } | undefined {
+	): { response: string; messageId: string; reasoning?: string } | undefined {
 		return this.chatStreamingStates.get(convId);
 	}
 
@@ -1804,7 +1814,8 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 		if (messages.some((m) => m.role === MessageRole.TOOL && m.parent === lastMessage.id)) return;
 
 		const partialContent = streamingState.response;
-		const partialReasoning = lastMessage.reasoningContent || '';
+		// a message that is not displayed does not hold the streamed reasoning yet
+		const partialReasoning = streamingState.reasoning || lastMessage.reasoningContent || '';
 		// snapshot the streamed tool calls before clearing so we still know whether
 		// anything was captured when deciding to skip the DB write below
 		const hadPartialToolCalls = !!lastMessage.toolCalls?.trim();
@@ -1846,6 +1857,9 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 
 			await DatabaseService.updateMessage(lastMessage.id, updateData);
 			lastMessage.content = partialContent;
+
+			if (updateData.reasoningContent) lastMessage.reasoningContent = updateData.reasoningContent;
+
 			// mirror the drop into the in-memory message so the next request sent via
 			// sendMessage (queued pending, Send immediately, or manual follow-up) reads
 			// the cleared value, not whatever the streaming widget had been showing

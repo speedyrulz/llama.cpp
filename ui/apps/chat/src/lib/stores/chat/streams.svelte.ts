@@ -45,7 +45,7 @@ export interface ChatStreamHost {
 	processing: ChatProcessingStore;
 	chatStreamingStates: SvelteMap<
 		string,
-		{ response: string; messageId: string; model?: string | null }
+		{ response: string; messageId: string; model?: string | null; reasoning?: string }
 	>;
 	streamConnectionState: StreamConnectionState;
 	getOrCreateAbortController(convId: string): AbortController;
@@ -54,7 +54,8 @@ export interface ChatStreamHost {
 		convId: string,
 		response: string,
 		messageId: string,
-		model?: string | null
+		model?: string | null,
+		reasoning?: string
 	): void;
 	clearChatStreaming(convId: string, messageId?: string): void;
 	showErrorDialog(state: ErrorDialogState | null): void;
@@ -476,6 +477,13 @@ export class ChatStreamManager {
 						: streamedReasoningContent;
 
 					writeActive({ reasoningContent: displayed });
+					this.host.setChatStreaming(
+						convId,
+						existingContent + streamedContent,
+						targetMessageId,
+						undefined,
+						displayed
+					);
 				},
 				undefined,
 				undefined,
