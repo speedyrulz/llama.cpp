@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -190,6 +191,14 @@ static void build_min_max_int(int64_t min_value, int64_t max_value, std::strings
             auto len = min_s.length();
             auto c = min_s[0];
 
+            if (len > 2) {
+                // same number of digits, or any longer number
+                uniform_range(min_s, string_repeat("9", len));
+                out << " | [1-9] ";
+                more_digits(len, std::max((int) len, less_decimals));
+                return;
+            }
+
             if (c > '1') {
                 digit_range(top_level ? '1' : '0', c - 1);
                 out << " ";
@@ -220,7 +229,7 @@ static void build_min_max_int(int64_t min_value, int64_t max_value, std::strings
             build_min_max_int(0, max_value, out, decimals_left, /* top_level= */ true);
         } else {
             out << "\"-\" (";
-            build_min_max_int(-max_value, std::numeric_limits<int64_t>::max(), out, decimals_left, /* top_level= */ false);
+            build_min_max_int(-max_value, std::numeric_limits<int64_t>::max(), out, decimals_left, /* top_level= */ true);
             out << ")";
         }
         return;
@@ -360,7 +369,8 @@ private:
     friend std::string build_grammar(const std::function<void(const common_grammar_builder &)> & cb, const common_grammar_options & options);
     bool _dotall;
     std::map<std::string, std::string> _rules;
-    std::unordered_set<std::string> _refs_being_resolved;
+    std::unordered_map<const common_chat_schema *, std::string> _ref_names;
+    std::vector<std::string> _refs_being_resolved; // rule names of the targets being visited, innermost last
     std::vector<std::string> _errors;
     std::vector<std::string> _warnings;
     int _depth = 0;
@@ -382,15 +392,19 @@ private:
 
     std::string _add_rule(const std::string & name, const std::string & rule) {
         std::string esc_name = gbnf_format_rule_name(name);
-        if (_rules.find(esc_name) == _rules.end() || _rules[esc_name] == rule) {
-            _rules[esc_name] = rule;
-            return esc_name;
+        auto is_free = [&](const std::string & key) {
+            // the name of a target being visited is kept for the rule of that target
+            const auto it_ref = std::find(_refs_being_resolved.begin(), _refs_being_resolved.end(), key);
+            if (it_ref != _refs_being_resolved.end() && it_ref + 1 != _refs_being_resolved.end()) {
+                return false;
+            }
+            const auto it = _rules.find(key);
+            return it == _rules.end() || it->second == rule;
+        };
+        std::string key = esc_name;
+        for (int i = 0; !is_free(key); i++) {
+            key = esc_name + std::to_string(i);
         }
-        int i = 0;
-        while (_rules.find(esc_name + std::to_string(i)) != _rules.end() && _rules[esc_name + std::to_string(i)] != rule) {
-            i++;
-        }
-        std::string key = esc_name + std::to_string(i);
         _rules[key] = rule;
         return key;
     }
@@ -612,6 +626,19 @@ private:
                         return NON_LITERAL_SET.find(c) != NON_LITERAL_SET.end();
                     };
                     while (i < length) {
+                        // length of the escape or UTF-8 sequence at i
+                        size_t n_char = 1;
+                        if (sub_pattern[i] == '\\') {
+                            n_char = std::max<size_t>(gbnf_escape_length(sub_pattern, i), 2);
+                        } else if ((sub_pattern[i] & 0xC0) == 0xC0) {
+                            while (i + n_char < length && (sub_pattern[i + n_char] & 0xC0) == 0x80) {
+                                n_char++;
+                            }
+                        }
+                        const char after = i + n_char < length ? sub_pattern[i + n_char] : 0;
+                        if (!literal.empty() && (after == '*' || after == '+' || after == '?' || after == '{')) {
+                            break; // the quantifier applies to this char only, it becomes its own item
+                        }
                         if (sub_pattern[i] == '\\') {
                             if (i == length - 1) {
                                 throw invalid_pattern("trailing backslash");
@@ -633,9 +660,9 @@ private:
                             literal += "\\\"";
                             i++;
                         } else if (!is_non_literal(sub_pattern[i]) &&
-                                (i == length - 1 || literal.empty() || sub_pattern[i + 1] == '.' || !is_non_literal(sub_pattern[i + 1]))) {
-                            literal += sub_pattern[i];
-                            i++;
+                                (after == 0 || literal.empty() || after == '.' || !is_non_literal(after))) {
+                            literal += sub_pattern.substr(i, n_char);
+                            i += n_char;
                         } else {
                             break;
                         }
@@ -661,9 +688,10 @@ private:
         Returns a rule that matches a JSON string that is none of the provided strings
 
         not_strings({"a"})
-            -> ["] ( [a] char+ | [^"a] char* )? ["]
+            -> ["] ( [a] char+ | ([^"\\\x7F\x00-\x1Fa] | escape) char* )? ["]
         not_strings({"and", "also"})
-            -> ["] ( [a] ([l] ([s] ([o] char+ | [^"o] char*) | [^"s] char*) | [n] ([d] char+ | [^"d] char*) | [^"ln] char*) | [^"a] char* )? ["]
+            -> ["] ( [a] ([l] ([s] ([o] char+ | NOT(o) char*)? | NOT(s) char*)? | [n] ([d] char+ | NOT(d) char*)? | NOT(ln) char*)? | NOT(a) char* )? ["]
+        with escape = [\\] (["\\bfnrt] | "u" [0-9a-fA-F]{4}) and NOT(x) = ([^"\\\x7F\x00-\x1Fx] | escape)
     */
     std::string _not_strings(const std::vector<std::string> & strings) {
         common_trie trie(strings);
@@ -678,26 +706,46 @@ private:
             }
             const auto & node = trie.nodes[idx];
             std::string rejects;
+            std::string escapes = "\"\\\\bfnrt"; // the short escapes that do not start a name here
             auto first = true;
             for (const auto & [sym, child] : node.children) {
-                std::string c = common_unicode_cpt_to_utf8(sym.value);
-                rejects += c;
+                const std::string utf8 = common_unicode_cpt_to_utf8(sym.value);
+                std::string json_char = json(utf8).dump();
+                json_char = json_char.substr(1, json_char.size() - 2);
+                const bool is_escaped = json_char != utf8;
+                std::string c = replacePattern(utf8, GRAMMAR_RANGE_LITERAL_ESCAPE_RE, [](const std::smatch & match) {
+                    return GRAMMAR_LITERAL_ESCAPES.at(match.str()[0]);
+                });
+                if (c == "^") {
+                    c = "\\x5E"; // [^] would be a negated class
+                }
+                if (is_escaped) {
+                    // the \u escapes stay allowed, as for the other chars
+                    const std::string esc = json_char == "\\\\" ? json_char : json_char.substr(1, 1);
+                    if (esc != "u") {
+                        escapes.erase(escapes.find(esc), esc.size());
+                    }
+                } else {
+                    rejects += c;
+                }
                 if (first) {
                     first = false;
                 } else {
                     out << " | ";
                 }
-                out << "[" << c << "]";
+                out << (is_escaped ? format_literal(json_char) : "[" + c + "]");
                 if (!trie.nodes[child].children.empty()) {
                     out << " (";
                     visit(child, depth + 1);
-                    out << ")";
+                    // a prefix of a name is a valid key unless it is a name too
+                    out << (trie.nodes[child].pattern < 0 ? ")?" : ")");
                 } else {
                     out << " " << char_rule << "+";
                 }
             }
             if (!node.children.empty()) {
-                out << " | [^\"" << rejects << "] " << char_rule << "*";
+                // same as the char rule, minus the rejected chars
+                out << " | ([^\"\\\\\\x7F\\x00-\\x1F" << rejects << "] | [\\\\] (" << (escapes.empty() ? "" : "[" + escapes + "] | ") << "\"u\" [0-9a-fA-F]{4})) " << char_rule << "*";
             }
         };
         visit(0, 0);
@@ -714,16 +762,29 @@ private:
         auto it = schema.ref.find('#');
         std::string ref_fragment = it != std::string::npos ? schema.ref.substr(it + 1) : schema.ref;
         std::string ref_name = "ref" + gbnf_format_rule_name(ref_fragment);
-        if (_rules.find(ref_name) == _rules.end() && _refs_being_resolved.find(schema.ref) == _refs_being_resolved.end()) {
-            if (!schema.target) {
-                _errors.push_back("Unresolved $ref " + schema.ref);
-                return "";
-            }
-            _refs_being_resolved.insert(schema.ref);
-            ref_name = visit(*schema.target, ref_name);
-            _refs_being_resolved.erase(schema.ref);
+        if (!schema.target) {
+            _errors.push_back("Unresolved $ref " + schema.ref);
+            return "";
         }
-        return ref_name;
+        auto it_name = _ref_names.find(schema.target);
+        if (it_name != _ref_names.end()) {
+            return it_name->second;
+        }
+        // different targets can have the same name: tools with their own $defs, names that differ in replaced chars only
+        auto is_taken = [&](const std::string & name) {
+            return _rules.find(name) != _rules.end() ||
+                std::any_of(_ref_names.begin(), _ref_names.end(), [&](const auto & kv) { return kv.second == name; });
+        };
+        std::string unique_name = ref_name;
+        for (int i = 0; is_taken(unique_name); i++) {
+            unique_name = ref_name + std::to_string(i);
+        }
+        _ref_names[schema.target] = unique_name; // set before the visit, the target can refer to itself
+        _refs_being_resolved.push_back(unique_name);
+        unique_name = visit(*schema.target, unique_name);
+        _refs_being_resolved.pop_back();
+        _ref_names[schema.target] = unique_name;
+        return unique_name;
     }
 
     std::string _build_object_rule(
@@ -860,13 +921,18 @@ public:
     }
 
     std::string _visit_all_of(const common_chat_schema_all_of & schema, const std::string & name, const std::string & rule_name) {
-        std::unordered_set<std::string> required;
+        std::unordered_set<std::string> required = schema.required;
         std::vector<std::pair<std::string, const common_chat_schema *>> properties;
         std::map<std::string, size_t> enum_values;
         std::vector<const common_chat_schema *> leaves;
+        std::set<std::string> child_enum; // enum values of the current child
+        bool child_mixed = false; // the current child has something else than enums
         std::function<void(const common_chat_schema &, bool, int)> add_component = [&](const common_chat_schema & comp, bool is_required, int depth) {
             if (depth >= COMMON_RECURSIVE_LIMIT) {
                 throw std::invalid_argument("JSON schema is nested more than " + std::to_string(COMMON_RECURSIVE_LIMIT) + " levels deep");
+            }
+            if (comp.kind() != common_chat_schema::KIND_ENUM && comp.kind() != common_chat_schema::KIND_CONST && comp.kind() != common_chat_schema::KIND_REF) {
+                child_mixed = true;
             }
             if (comp.kind() == common_chat_schema::KIND_REF) {
                 if (const auto * target = as<common_chat_schema_ref>(comp).target) {
@@ -875,21 +941,32 @@ public:
             } else if (comp.kind() == common_chat_schema::KIND_OBJECT) {
                 for (const auto & prop : as<common_chat_schema_object>(comp).properties) {
                     properties.emplace_back(prop.name, prop.schema.get());
-                    if (is_required) {
+                    if (is_required && prop.required) {
                         required.insert(prop.name);
                     }
                 }
             } else if (comp.kind() == common_chat_schema::KIND_ENUM) {
                 for (const auto & v : as<common_chat_schema_enum>(comp).values) {
-                    enum_values[_generate_constant_rule(v)] += 1;
+                    child_enum.insert(_generate_constant_rule(v));
                 }
+            } else if (comp.kind() == common_chat_schema::KIND_CONST) {
+                // the same as an enum with one value
+                child_enum.insert(_generate_constant_rule(as<common_chat_schema_const>(comp).value));
             } else if (is_required && comp.kind() != common_chat_schema::KIND_ANY) {
                 // Direct non-structural children are used for merging. anyOf alternatives are not merged.
                 // Empty schemas are skipped.
                 leaves.push_back(&comp);
             }
         };
+        size_t n_enum = 0; // children with enum values
+        std::vector<std::set<std::string>> mixed_enums; // enum values of anyOf children that have other alternatives too
+        std::vector<const common_chat_schema *> typed; // children that are not empty schemas
         for (const auto & child : schema.children) {
+            child_enum.clear();
+            child_mixed = false;
+            if (child->kind() != common_chat_schema::KIND_ANY) {
+                typed.push_back(child.get());
+            }
             if (child->kind() == common_chat_schema::KIND_ANY_OF) {
                 for (const auto & alt : as<common_chat_schema_any_of>(*child).children) {
                     add_component(*alt, false, 0);
@@ -897,11 +974,34 @@ public:
             } else {
                 add_component(*child, true, 0);
             }
+            if (child_enum.empty()) {
+                continue;
+            }
+            if (child_mixed) {
+                mixed_enums.push_back(child_enum);
+                continue;
+            }
+            n_enum++;
+            for (const auto & v : child_enum) {
+                enum_values[v]++;
+            }
+        }
+        // the values of a mixed anyOf are not the only valid ones, prefer a type or an enum next to it
+        if (!properties.empty() || (leaves.empty() && enum_values.empty())) {
+            n_enum += mixed_enums.size();
+            for (const auto & values : mixed_enums) {
+                for (const auto & v : values) {
+                    enum_values[v]++;
+                }
+            }
+        }
+        if (typed.size() == 1 && (typed[0]->kind() == common_chat_schema::KIND_ANY_OF || (properties.empty() && enum_values.empty()))) {
+            return visit(*typed[0], name);
         }
         if (!enum_values.empty()) {
             std::vector<std::string> enum_intersection;
             for (const auto & p : enum_values) {
-                if (p.second == schema.children.size()) {
+                if (p.second == (properties.empty() ? n_enum : schema.children.size())) {
                     enum_intersection.push_back(p.first);
                 }
             }
@@ -940,6 +1040,28 @@ public:
                 }
                 return visit(*leaves[0], name);
             }
+            bool all_plain_strings = true;
+            common_chat_schema_string merged;
+            for (const auto * leaf : leaves) {
+                if (leaf->kind() != common_chat_schema::KIND_STRING) {
+                    all_plain_strings = false;
+                    break;
+                }
+                const auto & s = as<common_chat_schema_string>(*leaf);
+                if (!s.pattern.empty() || s.format != common_chat_schema::FORMAT_NONE) {
+                    all_plain_strings = false;
+                    break;
+                }
+                merged.min_length = std::max(merged.min_length, s.min_length);
+                if (s.max_length >= 0) {
+                    merged.max_length = merged.max_length < 0 ? s.max_length : std::min(merged.max_length, s.max_length);
+                }
+            }
+            if (all_plain_strings) {
+                return visit(merged, name);
+            }
+            _warnings.push_back("allOf with different kinds of schemas is not merged, using only the first one");
+            return visit(*leaves[0], name);
         }
         return _add_rule(rule_name, _build_object_rule(properties, required, name, nullptr));
     }

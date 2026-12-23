@@ -1,5 +1,23 @@
 #include "parsers.h"
 
+#include "log.h"
+
+// Tells if an argument may be a string. Only the kind of the value matters here, no grammar is built from the
+// schema, so a schema that the parser does not support must not fail the request: a plain 'type' decides then.
+static bool may_be_string(const json & schema, const json & prop) {
+    try {
+        // resolve the property alone, in a document that keeps the targets of its $refs
+        json root = schema;
+        root["$ref"]     = "#/argument";
+        root["argument"] = prop;
+        const auto doc = common_chat_schema_from_json(root);
+        return doc.root->value_types().has(common_chat_schema::TYPE_STRING);
+    } catch (const std::exception & e) {
+        LOG_DBG("%s: %s\n", __func__, e.what());
+    }
+    return !prop.is_object() || !prop.contains("type") || !prop.at("type").is_string() || prop.at("type") == "string";
+}
+
 // Kimi K3 - XTML tagged format, built by open_tag/close_tag macros:
 //   open_tag(t, attrs) = <|open|>t k="v"...<|sep|>   close_tag(t) = <|close|>t<|sep|>
 //   assistant := [think] [response] [tools] close_tag(message) <|end_of_msg|>
@@ -95,7 +113,7 @@ common_chat_params common_chat_params_init_kimi_k3(const common_chat_template & 
         }
 
         auto tool_choices = p.choice();
-        foreach_function(inputs.tools, [&](size_t tool_index, const json & tool) {
+        foreach_function(inputs.tools, inputs.tool_choice, [&](size_t tool_index, const json & tool) {
             const auto & function = tool.at("function");
             std::string  name     = function.at("name");
             const json   schema   = common_chat_tool_parameters(function);
@@ -110,14 +128,8 @@ common_chat_params common_chat_params_init_kimi_k3(const common_chat_template & 
                 for (const auto & prop : schema.at("properties").items()) {
                     const std::string & key = prop.key();
 
-                    std::string type = "string";
-                    if (prop.value().is_object() && prop.value().contains("type") &&
-                        prop.value().at("type").is_string()) {
-                        type = prop.value().at("type").get<std::string>();
-                    }
-
-                    auto value = type == "string" ? p.tool_arg_string_value(p.until(ARG_END)) :
-                                                    p.tool_arg_value(p.until(ARG_END));
+                    auto value = may_be_string(schema, prop.value()) ? p.tool_arg_string_value(p.until(ARG_END)) :
+                                                                       p.tool_arg_value(p.until(ARG_END));
 
                     // skip the trailing type="..." attribute: anything up to <|sep|>
                     arg_choices |= p.rule("kimi-k3-arg-" + std::to_string(tool_index) + "-" + std::to_string(param_index++),

@@ -32,6 +32,10 @@ common_trie::match_result common_trie::check_at(std::string_view sv, const std::
 
     while (pos < sv.size()) {
         auto step = next(sv, token_map, pos);
+        if (step.status == utf8_parse_result::INVALID) {
+            // Malformed bytes cannot continue a word, only an incomplete sequence can
+            return match_result{match_result::NO_MATCH};
+        }
         if (step.status != utf8_parse_result::SUCCESS) {
             break;
         }

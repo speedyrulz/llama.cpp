@@ -116,7 +116,9 @@ common_chat_params common_chat_params_init_cohere2moe(const common_chat_template
                                                 /* function_is_key  = */ false,
                                                 /* call_id_key      = */ "",
                                                 /* gen_call_id_key  = */ "tool_call_id",
-                                                /* parameters_order = */ { "tool_call_id", "tool_name", "parameters" });
+                                                /* parameters_order = */ { "tool_call_id", "tool_name", "parameters" },
+                                                /* openai_wrapper   = */ false,
+                                                inputs.tool_choice);
 
         // Content and tool calls are mutually exclusive in this format.
         common_peg_parser body = require_tools ? tool_calls : p.choice({ tool_calls, text_content });

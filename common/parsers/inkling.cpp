@@ -152,7 +152,7 @@ common_chat_params common_chat_params_init_inkling(const common_chat_template & 
 
         if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {
             auto tool_choice = p.choice();
-            foreach_function(inputs.tools, [&](size_t tool_index, const json & tool) {
+            foreach_function(inputs.tools, inputs.tool_choice, [&](size_t tool_index, const json & tool) {
                 const auto & function = tool.at("function");
                 std::string  name     = function.at("name");
                 std::string  quoted   = json(name).dump();
@@ -166,8 +166,17 @@ common_chat_params common_chat_params_init_inkling(const common_chat_template & 
             return blocks + header + calls;
         }
 
+        auto json_name = p.string_content('"');
+        if (!inputs.tool_choice.allowed.empty()) {
+            json_name = p.choice();
+            for (const auto & allowed : inputs.tool_choice.allowed) {
+                const std::string quoted = json(allowed).dump();
+                json_name |= p.literal(quoted.substr(1, quoted.size() - 2));
+            }
+        }
+
         auto name  = p.until(tool_json);
-        auto body  = tool_body(p.string_content('"'));
+        auto body  = tool_body(json_name);
         auto next  = p.rule("tool-call", header + p.tool(name + tool_json + body));
         auto more  = inputs.parallel_tool_calls ? p.zero_or_more(next) : p.eps();
         auto calls = header + name + p.trigger_rule("tool-calls", tool_json, body + more);

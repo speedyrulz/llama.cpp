@@ -19,11 +19,27 @@ void enable_debug(bool enable) {
     g_jinja_debug = enable;
 }
 
+// render a body whose text is captured, ex. by a filter or a set block
 static value_string exec_statements(const statements & stmts, context & ctx) {
     auto result = mk_val<value_array>();
-    for (const auto & stmt : stmts) {
-        JJ_DEBUG("Executing statement of type %s", stmt->type().c_str());
-        result->push_back(stmt->execute(ctx));
+    bool is_break    = false;
+    bool is_continue = false;
+    try {
+        for (const auto & stmt : stmts) {
+            JJ_DEBUG("Executing statement of type %s", stmt->type().c_str());
+            result->push_back(stmt->execute(ctx));
+        }
+    } catch (const continue_statement::signal &) {
+        is_continue = true;
+    } catch (const break_statement::signal &) {
+        is_break = true;
+    }
+    // the captured text is lost with the block, it must not reach the loop. throw outside of the catch blocks like statement::execute
+    if (is_continue) {
+        throw continue_statement::signal();
+    }
+    if (is_break) {
+        throw break_statement::signal();
     }
     // convert to string parts
     value_string str = mk_val<value_string>();
@@ -516,20 +532,41 @@ value if_statement::execute_impl(context & ctx) const {
     value test_val = test->execute(ctx);
 
     auto out = mk_val<value_array>();
-    if (test_val->as_bool()) {
-        for (auto & stmt : body) {
-            JJ_DEBUG("IF --> Executing THEN body, current block: %s", stmt->type().c_str());
-            out->push_back(stmt->execute(ctx));
+    bool is_break    = false;
+    bool is_continue = false;
+    try {
+        if (test_val->as_bool()) {
+            for (auto & stmt : body) {
+                JJ_DEBUG("IF --> Executing THEN body, current block: %s", stmt->type().c_str());
+                out->push_back(stmt->execute(ctx));
+            }
+        } else {
+            for (auto & stmt : alternate) {
+                JJ_DEBUG("IF --> Executing ELSE body, current block: %s", stmt->type().c_str());
+                out->push_back(stmt->execute(ctx));
+            }
         }
-    } else {
-        for (auto & stmt : alternate) {
-            JJ_DEBUG("IF --> Executing ELSE body, current block: %s", stmt->type().c_str());
-            out->push_back(stmt->execute(ctx));
+    } catch (const continue_statement::signal & s) {
+        is_continue = true;
+        if (s.output) {
+            out->push_back(s.output);
+        }
+    } catch (const break_statement::signal & s) {
+        is_break = true;
+        if (s.output) {
+            out->push_back(s.output);
         }
     }
     // convert to string parts
     value_string str = mk_val<value_string>();
     gather_string_parts_recursive(out, str);
+    // the loop still has to render the text before the signal, throw outside of the catch blocks like statement::execute
+    if (is_continue) {
+        throw continue_statement::signal(str);
+    }
+    if (is_break) {
+        throw break_statement::signal(str);
+    }
     return str;
 }
 
@@ -686,9 +723,15 @@ value for_statement::execute_impl(context & ctx) const {
                 value val = stmt->execute(loop_scope);
                 result->push_back(val);
             }
-        } catch (const continue_statement::signal &) {
+        } catch (const continue_statement::signal & s) {
+            if (s.output) {
+                result->push_back(s.output);
+            }
             continue;
-        } catch (const break_statement::signal &) {
+        } catch (const break_statement::signal & s) {
+            if (s.output) {
+                result->push_back(s.output);
+            }
             break;
         }
         noIteration = false;
@@ -767,42 +810,35 @@ static inline void bind_parameters(const std::string & name, const statements & 
 
     JJ_DEBUG("Invoking '%s' with %zu input arguments (expected %zu)", name.c_str(), input_count, expected_count);
     for (size_t i = 0; i < expected_count; ++i) {
-        if (i < input_count) {
-            if (is_stmt<identifier>(this_args[i])) {
-                // normal parameter
-                std::string param_name = cast_stmt<identifier>(this_args[i])->val;
-                value param_value = args.get_kwarg_or_pos(param_name, i);
-                JJ_DEBUG("  Binding parameter '%s' to argument of type %s", param_name.c_str(), param_value->type().c_str());
-                ctx.set_val(param_name, param_value);
-            } else if (is_stmt<keyword_argument_expression>(this_args[i])) {
-                // default argument used as normal parameter
-                auto kwarg = cast_stmt<keyword_argument_expression>(this_args[i]);
-                if (!is_stmt<identifier>(kwarg->key)) {
-                    throw std::runtime_error("Keyword argument key must be an identifier in '" + name + "'");
-                }
-                std::string param_name = cast_stmt<identifier>(kwarg->key)->val;
-                value param_value = args.get_kwarg_or_pos(param_name, i);
-                JJ_DEBUG("  Binding parameter '%s' to argument of type %s", param_name.c_str(), param_value->type().c_str());
-                ctx.set_val(param_name, param_value);
-            } else {
-                throw std::runtime_error("Invalid parameter type in '" + name + "'");
+        const statement_ptr * param       = &this_args[i];
+        const statement_ptr * default_arg = nullptr;
+        if (is_stmt<keyword_argument_expression>(this_args[i])) {
+            auto kwarg = cast_stmt<keyword_argument_expression>(this_args[i]);
+            if (!is_stmt<identifier>(kwarg->key)) {
+                throw std::runtime_error("Keyword argument key must be an identifier in '" + name + "'");
             }
+            param       = &kwarg->key;
+            default_arg = &kwarg->val;
+        } else if (!is_stmt<identifier>(this_args[i])) {
+            throw std::runtime_error("Invalid parameter type in '" + name + "'");
+        }
+        const std::string param_name = cast_stmt<identifier>(*param)->val;
+
+        // an argument that is passed as undefined does not select the default
+        bool provided = i < input_count && !is_val<value_kwarg>(args.get_pos(i));
+        for (const auto & arg : args.get_args()) {
+            provided = provided || (is_val<value_kwarg>(arg) && cast_val<value_kwarg>(arg)->key == param_name);
+        }
+
+        if (!provided && default_arg) {
+            JJ_DEBUG("  Binding parameter '%s' to default argument of type %s", param_name.c_str(), (*default_arg)->type().c_str());
+            ctx.set_val(param_name, (*default_arg)->execute(ctx)); // may refer to an earlier parameter
+        } else if (provided || i < input_count) {
+            value param_value = args.get_kwarg_or_pos(param_name, i);
+            JJ_DEBUG("  Binding parameter '%s' to argument of type %s", param_name.c_str(), param_value->type().c_str());
+            ctx.set_val(param_name, param_value);
         } else {
-            auto & default_arg = this_args[i];
-            if (is_stmt<keyword_argument_expression>(default_arg)) {
-                auto kwarg = cast_stmt<keyword_argument_expression>(default_arg);
-                if (!is_stmt<identifier>(kwarg->key)) {
-                    throw std::runtime_error("Keyword argument key must be an identifier in '" + name + "'");
-                }
-                std::string param_name = cast_stmt<identifier>(kwarg->key)->val;
-                JJ_DEBUG("  Binding parameter '%s' to default argument of type %s", param_name.c_str(), kwarg->val->type().c_str());
-                ctx.set_val(param_name, kwarg->val->execute(args.ctx));
-            } else {
-                throw std::runtime_error("Not enough arguments provided to '" + name + "'");
-            }
-            //std::string param_name = cast_stmt<identifier>(default_args[i])->val;
-            //JJ_DEBUG("  Binding parameter '%s' to default", param_name.c_str());
-            //ctx.var[param_name] = default_args[i]->execute(ctx);
+            throw std::runtime_error("Not enough arguments provided to '" + name + "'");
         }
     }
 }

@@ -3354,6 +3354,17 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .expect(message_assist_call_idx)
             .run();
 
+        // Single tool call without the optional id.
+        tst.test(
+               "<|END_THINKING|>"
+               "<|START_ACTION|>[\n"
+               "    {\"tool_name\": \"special_function\", \"parameters\": {\"arg1\": 1}}\n"
+               "]<|END_ACTION|>")
+            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
+            .tools({ special_function_tool })
+            .expect(message_assist_call)
+            .run();
+
         // Tool call with an array argument (todo_list).
         tst.test(
                "<|END_THINKING|>"
@@ -3803,6 +3814,14 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
 
         tst.test("</think>Hello, world!").reasoning_format(COMMON_REASONING_FORMAT_AUTO).expect(simple_assist_msg("Hello, world!")).run();
+
+        // The JSON answer comes after the think block, also when it is not extracted
+        tst.test("Let me think about this...\n</think>\n\n{\"amount\": 123.45, \"date\": \"2025-12-03\"}")
+            .enable_thinking(true)
+            .reasoning_format(COMMON_REASONING_FORMAT_NONE)
+            .json_schema(invoice_schema)
+            .expect_content(R"({"amount": 123.45, "date": "2025-12-03"})")
+            .run();
 
         // Continuation tests
         tst.test("world!\nWhat's up?")
@@ -5947,6 +5966,19 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
     }
 
+    // DeepSeek V3.2 and V4 consume the think block before a JSON answer, also when it is not extracted
+    for (const char * tmpl : { "models/templates/deepseek-ai-DeepSeek-V3.2.jinja", "models/templates/deepseek-ai-DeepSeek-V4.jinja" }) {
+        for (bool thinking : { true, false }) {
+            peg_tester(tmpl, detailed_debug)
+                .test(std::string(thinking ? "I'm\nthinking</think>" : "") + "```json\n{\"amount\": 123.45, \"date\": \"2025-12-03\"}\n```")
+                .enable_thinking(thinking)
+                .reasoning_format(COMMON_REASONING_FORMAT_NONE)
+                .json_schema(invoice_schema)
+                .expect_content(R"({"amount": 123.45, "date": "2025-12-03"})")
+                .run();
+        }
+    }
+
     // Kimi-K3 tests - custom parser
     // Unique feature: XTML tags built from <|open|>/<|close|>/<|sep|>, and a
     // generation prompt that leaves the think section already open.
@@ -6035,6 +6067,60 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
                 { "special_function_with_opt", R"({"arg1":1,"arg2":2})", "" },
             })
             .run();
+
+        // The type may come from anyOf, a type list or a $ref. A value that may be a string stays one.
+        tst.test("<|open|>response<|sep|><|close|>response<|sep|>"
+                 "<|open|>tools<|sep|>"
+                 "<|open|>call tool=\"typed\" index=\"1\"<|sep|>"
+                 "<|open|>argument key=\"n\" type=\"number\"<|sep|>5<|close|>argument<|sep|>"
+                 "<|open|>argument key=\"l\" type=\"array\"<|sep|>[1]<|close|>argument<|sep|>"
+                 "<|open|>argument key=\"o\" type=\"object\"<|sep|>{\"q\":1}<|close|>argument<|sep|>"
+                 "<|open|>argument key=\"s\" type=\"string\"<|sep|>x<|close|>argument<|sep|>"
+                 "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
+            .tools({ { "typed", "", R"({
+                "type": "object",
+                "properties": {
+                    "n": { "anyOf": [ { "type": "integer" }, { "type": "null" } ] },
+                    "l": { "type": [ "array", "null" ] },
+                    "o": { "$ref": "#/$defs/X" },
+                    "s": { "type": [ "string", "null" ] }
+                },
+                "$defs": { "X": { "type": "object" } }
+            })" } })
+            .expect_tool_calls({
+                { "typed", R"({"n":5,"l":[1],"o":{"q":1},"s":"x"})", "" },
+            })
+            .run();
+
+        // A schema that the schema parser does not support still works, in an unused tool too
+        for (const std::string root_type : { R"("object")", R"(["object", "null"])" }) {
+            tst.test("<|open|>response<|sep|><|close|>response<|sep|>"
+                     "<|open|>tools<|sep|>"
+                     "<|open|>call tool=\"sloppy\" index=\"1\"<|sep|>"
+                     "<|open|>argument key=\"n\" type=\"number\"<|sep|>5<|close|>argument<|sep|>"
+                     "<|open|>argument key=\"a\" type=\"number\"<|sep|>1<|close|>argument<|sep|>"
+                     "<|open|>argument key=\"l\" type=\"array\"<|sep|>[1]<|close|>argument<|sep|>"
+                     "<|open|>argument key=\"r\" type=\"string\"<|sep|>2<|close|>argument<|sep|>"
+                     "<|open|>argument key=\"o\" type=\"object\"<|sep|>{\"q\":1}<|close|>argument<|sep|>"
+                     "<|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>")
+                .tools({
+                    { "sloppy", "", R"({ "type": )" + root_type + R"(,
+                        "properties": {
+                            "n": { "type": [ "integer", "null" ] },
+                            "a": { "type": "any" },
+                            "l": { "type": "array", "items": { "$ref": "other.json#/X" } },
+                            "r": { "$ref": "other.json#/X" },
+                            "o": { "$ref": "#/$defs/X" }
+                        },
+                        "$defs": { "X": { "type": "object" } }
+                    })" },
+                    { "unused", "", R"({ "type": "object", "properties": { "x": { "enum": [] }, "y": false }, "additionalProperties": { "type": "any" } })" },
+                })
+                .expect_tool_calls({
+                    { "sloppy", R"({"n":5,"a":1,"l":[1],"r":"2","o":{"q":1}})", "" },
+                })
+                .run();
+        }
 
         // String-typed argument keeps its literal text (no JSON coercion).
         tst.test("<|open|>response<|sep|><|close|>response<|sep|>"
@@ -6914,6 +7000,13 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     {
         auto tst = peg_tester("models/templates/MiniMax-M3.jinja", detailed_debug);
 
+        tst.test("I'm\nthinking</mm:think>```json\n{\"amount\": 123.45, \"date\": \"2025-12-03\"}\n```")
+            .chat_template_kwargs({ { "thinking_mode", R"("enabled")" } })
+            .reasoning_format(COMMON_REASONING_FORMAT_NONE)
+            .json_schema(invoice_schema)
+            .expect_content(R"({"amount": 123.45, "date": "2025-12-03"})")
+            .run();
+
         // Content only (bare </mm:think> prefix)
         tst.test("</mm:think>Hello, world!\nWhat's up?")
             .enable_thinking(true)
@@ -7374,6 +7467,25 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     {
         auto tst = peg_tester("models/templates/meetkai-functionary-medium-v3.2.jinja", detailed_debug);
         tst.test("all\nHello, world!\nWhat's up?").expect(message_assist).expect_reconstruction().run();
+
+        // Content before a call, parallel calls, and a ">>>" that is only text
+        for (bool parallel : { false, true }) {
+            tst.test("all\nHello, world!\nWhat's up?>>>special_function\n{\"arg1\": 1}")
+                .parallel_tool_calls(parallel)
+                .tools({ special_function_tool })
+                .expect(message_assist_call_content)
+                .run();
+            tst.test("all\nIn a doctest write >>> x = 1")
+                .parallel_tool_calls(parallel)
+                .tools({ special_function_tool })
+                .expect_content("In a doctest write >>> x = 1")
+                .run();
+        }
+        tst.test("special_function\n{\"arg1\": 1}>>>python\n{\"code\": \"x\"}")
+            .parallel_tool_calls(true)
+            .tools({ special_function_tool, python_tool })
+            .expect_tool_calls({ { "special_function", R"({"arg1": 1})", {} }, { "python", R"({"code": "x"})", {} } })
+            .run();
         tst.test("special_function\n{\"arg1\": 1}")
             .tools({ special_function_tool })
             .expect(message_assist_call)
@@ -7787,6 +7899,20 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .expect(message_assist_call)
             .expect_grammar()
             .run();
+
+        // a brace in plain text does not open a call
+        for (const char * text : { "int main() { return 0; }", "Use {1, 2} or {\"a\": {}} in Python.", "{\"type\": \"object\"}" }) {
+            tst.test(text).tools({ special_function_tool }).expect_content(text).run();
+        }
+        for (const std::string text : { "Use {1}: ", "Schema {\"type\": \"object\"} fits: ", "Not {\"type\":\"function\"} but " }) {
+            for (const std::string type : { "", "\"type\": \"function\", " }) {
+                tst.test(text + "{" + type + "\"name\": \"special_function\", \"parameters\": {\"arg1\": 1}}")
+                    .tools({ special_function_tool })
+                    .expect_content(text)
+                    .expect_tool_calls({ { "special_function", R"({"arg1": 1})", {} } })
+                    .run();
+            }
+        }
 
         // Continuation tests
         tst.test("world!\nWhat's up?")
@@ -8595,6 +8721,15 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     {
         auto tst = peg_tester("models/templates/openbmb-MiniCPM5-1B.jinja", detailed_debug);
 
+        for (bool thinking : { true, false }) {
+            tst.test(std::string(thinking ? "I'm\nthinking\n</think>\n\n" : "") + R"({"amount": 123.45, "date": "2025-12-03"})")
+                .enable_thinking(thinking)
+                .reasoning_format(COMMON_REASONING_FORMAT_NONE)
+                .json_schema(invoice_schema)
+                .expect_content(R"({"amount": 123.45, "date": "2025-12-03"})")
+                .run();
+        }
+
         tst.test("Hello, world!\nWhat's up?")
             .enable_thinking(false)
             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
@@ -9251,6 +9386,35 @@ static void test_developer_role_to_system_workaround() {
     }
 }
 
+// A tool_choice that names tools must keep the others out of the grammar, whichever parser the template uses
+static void test_tool_choice_allowed() {
+    LOG_DBG("%s\n", __func__);
+
+    for (const std::string name : {
+             "Cohere2MoE", "GigaChat3-10B-A1.8B", "GigaChat3.1-10B-A1.8B", "IFM-K2-Horizon", "KRAFTON-Raon-1-mini-preview", "Kimi-K2-Thinking", "Kimi-K3",
+             "LFM2-8B-A1B", "LFM2.5-8B-A1B", "MiniMax-M3", "NousResearch-Hermes-3-Llama-3.1-8B-tool_use",
+             "OVHaiLLM-Olala-v1.0-mini", "Qwen3-Coder", "deepseek-ai-DeepSeek-V3.2", "google-gemma-4-31B-it",
+             "inclusionai-ling-3.0-flash", "llm-jp-llm-jp-4.1-8b-thinking", "meetkai-functionary-medium-v3.2",
+             "meta-llama-Llama-3.1-8B-Instruct", "mistralai-Ministral-3-14B-Reasoning-2512", "muse-glimmer", "muse-spark",
+             "openai-gpt-oss-120b", "openbmb-MiniCPM5-1B", "swiss-ai-Apertus-v1.5", "thinkingmachines-Inkling",
+         }) {
+        auto tmpls = read_templates("models/templates/" + name + ".jinja");
+        for (auto mode : { COMMON_CHAT_TOOL_CHOICE_AUTO, COMMON_CHAT_TOOL_CHOICE_REQUIRED }) {
+            common_chat_templates_inputs inputs;
+            inputs.messages            = { message_user };
+            inputs.tools               = { special_function_tool, empty_args_tool };
+            inputs.tool_choice         = mode;
+            inputs.tool_choice.allowed = { "special_function" };
+
+            auto params = common_chat_templates_apply(tmpls.get(), inputs);
+            LOG_DBG("%s\n", name.c_str());
+            assert_contains(params.grammar, "special_function");
+            assert_not_contains(params.grammar, "empty_args");
+            assert_not_contains(params.grammar, "tool-undeclared");
+        }
+    }
+}
+
 // TranslateGemma raises on plain string user content, the specialized handler must rewrite it
 static void test_translate_gemma() {
     LOG_DBG("%s\n", __func__);
@@ -9278,6 +9442,23 @@ static void test_translate_gemma() {
     inputs.messages = { message_user_parts };
     params = common_chat_templates_apply(tmpls.get(), inputs);
     assert_contains(params.prompt.str(), "into French:\n\n\nHey\nthere<end_of_turn>\n");
+
+    // the template has no system role, the system prompt is merged into the user message as string or as parts
+    common_chat_msg system_msg;
+    system_msg.role    = "system";
+    system_msg.content = "Be brief";
+    common_chat_msg system_msg_parts;
+    system_msg_parts.role          = "system";
+    system_msg_parts.content_parts = { { "text", "Be brief" } };
+    for (const auto & sys : { system_msg, system_msg_parts }) {
+        inputs.messages = { sys, message_user };
+        params = common_chat_templates_apply(tmpls.get(), inputs);
+        assert_contains(params.prompt.str(), "into French:\n\n\nBe brief\nHey there!<end_of_turn>\n");
+
+        inputs.messages = { sys, message_user_parts };
+        params = common_chat_templates_apply(tmpls.get(), inputs);
+        assert_contains(params.prompt.str(), "into French:\n\n\nBe brief\nHey\nthere<end_of_turn>\n");
+    }
 
     // assistant prefill is appended after the generation prompt
     inputs.messages               = { message_user, message_assist_prefill_content };
@@ -10152,6 +10333,7 @@ int main(int argc, char ** argv) {
         test_convert_transcriptions_to_chatcmpl();
         test_developer_role_to_system_workaround();
         test_translate_gemma();
+        test_tool_choice_allowed();
         test_deepseek_v4_thinking_retention();
         test_deepseek_v4_tool_result_ordering();
         test_deepseek_v4_1_message_fields();

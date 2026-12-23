@@ -563,7 +563,8 @@ common_peg_parser common_chat_peg_builder::python_style_tool_calls(
     const ordered_json & tools,
     bool                 parallel_tool_calls,
     bool                 allow_json_literals,
-    bool                 allow_undeclared) {
+    bool                 allow_undeclared,
+    const common_chat_tool_choice & tool_choice) {
     if (!tools.is_array() || tools.empty()) {
         return eps();
     }
@@ -577,6 +578,9 @@ common_peg_parser common_chat_peg_builder::python_style_tool_calls(
         }
         const auto &   function = tool_def.at("function");
         std::string    name     = function.at("name");
+        if (!tool_choice.allows(name)) {
+            continue;
+        }
         ordered_json   params   = common_chat_tool_parameters(function);
 
         auto args = eps();
@@ -848,10 +852,10 @@ common_peg_parser common_chat_peg_builder::build_json_tools_flat_keys(
         parser_pairs.emplace_back(tool_name_, effective_name_key);
         parser_pairs.emplace_back(tool_args_, effective_args_key);
         if (!call_id_key.empty()) {
-            parser_pairs.emplace_back(optional(id_parser), call_id_key);
+            parser_pairs.emplace_back(id_parser, call_id_key);
         }
         if (!gen_call_id_key.empty()) {
-            parser_pairs.emplace_back(optional(gen_id_parser), gen_call_id_key);
+            parser_pairs.emplace_back(gen_id_parser, gen_call_id_key);
         }
 
         std::sort(parser_pairs.begin(), parser_pairs.end(),
@@ -870,11 +874,17 @@ common_peg_parser common_chat_peg_builder::build_json_tools_flat_keys(
                                   literal("\"function\"") + space() + literal(",") + space());
         }
         auto ordered_body = tool_open(literal("{")) + space() + type_field;
-        for (size_t i = 0; i < parser_pairs.size(); i++) {
-            ordered_body = ordered_body + parser_pairs[i].first;
-            if (i < parser_pairs.size() - 1) {
-                ordered_body = ordered_body + space() + literal(",") + space();
+        // the ID fields are optional together with their separator
+        bool have_required = false;
+        for (const auto & [field, key] : parser_pairs) {
+            const bool required = key == effective_name_key || key == effective_args_key;
+            if (have_required) {
+                auto part = space() + literal(",") + space() + field;
+                ordered_body = ordered_body + (required ? part : optional(part));
+            } else {
+                ordered_body = ordered_body + (required ? field : optional(field + space() + literal(",") + space()));
             }
+            have_required = have_required || required;
         }
         ordered_body = ordered_body + space() + tool_close(literal("}"));
 
