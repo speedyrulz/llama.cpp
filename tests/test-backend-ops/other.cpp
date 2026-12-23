@@ -2501,6 +2501,54 @@ struct test_argsort : public test_case {
     }
 };
 
+// GGML_OP_ARGSORT of a view whose rows are not packed
+struct test_argsort_view : public test_argsort {
+    using test_argsort::test_argsort;
+
+    std::string vars() override {
+        return test_argsort::vars() + ",view=1";
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor_4d(ctx, type, ne[0] + 3, ne[1], ne[2], ne[3]);
+        ggml_set_name(a, "a");
+
+        ggml_tensor * v = ggml_view_4d(ctx, a, ne[0], ne[1], ne[2], ne[3], a->nb[1], a->nb[2], a->nb[3], 0);
+        ggml_set_name(v, "v");
+
+        ggml_tensor * out = ggml_argsort(ctx, v, order);
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+};
+
+// GGML_OP_TOP_K of a view whose rows are not packed
+struct test_top_k_view : public test_top_k {
+    test_top_k_view(std::array<int64_t, 4> ne, int k) : test_top_k(GGML_TYPE_F32, ne, k, false) {}
+
+    std::string vars() override {
+        return test_top_k::vars() + ",view=1";
+    }
+
+    // compare only the output: err() reads the input as packed rows
+    bool run_whole_graph() override { return true; }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor_4d(ctx, type, ne[0] + 3, ne[1], ne[2], ne[3]);
+        ggml_set_name(a, "a");
+
+        ggml_tensor * v = ggml_view_4d(ctx, a, ne[0], ne[1], ne[2], ne[3], a->nb[1], a->nb[2], a->nb[3], 0);
+        ggml_set_name(v, "v");
+        input = v;
+
+        ggml_tensor * out = ggml_top_k(ctx, v, k);
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+};
+
 // GGML_OP_SUM
 struct test_sum : public test_case {
     const ggml_type type;
@@ -4770,6 +4818,7 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
         test_cases.emplace_back(new test_argsort(GGML_TYPE_F32, {2049, 2, 1, 3}, order));
         test_cases.emplace_back(new test_argsort(GGML_TYPE_F32, {2, 8, 8192, 1}, order)); // bailingmoe2 (group selection)
         test_cases.emplace_back(new test_argsort(GGML_TYPE_F32, {2048, 512, 1, 1}, order)); // test CUDA dispatching to radix sort for nrows > = 1 in graph mode
+        test_cases.emplace_back(new test_argsort_view(GGML_TYPE_F32, {16, 10, 3, 2}, order));
     }
 
     for (int n = 1; n < 5; ++n) {
@@ -4777,6 +4826,8 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
             test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {n, 2, 1, 3}, k, true));
         }
     }
+    test_cases.emplace_back(new test_top_k_view({16, 10, 3, 2}, 4));
+    test_cases.emplace_back(new test_top_k_view({1000, 10, 3, 2}, 4));
     // a selection of the indexer of sparse attention, with more ties at the threshold than slots
     test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {1088, 2048, 1, 1}, 512, true));
 
