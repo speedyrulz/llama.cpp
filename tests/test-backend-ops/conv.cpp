@@ -1,6 +1,7 @@
 #include "common.h"
 
 #include <algorithm>
+#include <cmath>
 
 
 // GGML_OP_POOL2D
@@ -70,6 +71,63 @@ struct test_pool1d : public test_case {
         ggml_set_name(out, "out");
 
         return out;
+    }
+};
+
+// GGML_OP_POOL1D/GGML_OP_POOL2D on a non-contiguous view, compared with pooling a contiguous copy of it
+struct test_pool_view : public test_case {
+    const int n_dims;
+    const std::array<int64_t, 4> ne_parent;
+    const std::array<int64_t, 4> ne;
+    const bool transpose;
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "POOL_VIEW";
+    }
+
+    std::string vars() override {
+        return VARS_TO_STR4(n_dims, ne_parent, ne, transpose);
+    }
+
+    test_pool_view(int n_dims, std::array<int64_t, 4> ne_parent, std::array<int64_t, 4> ne, bool transpose = false)
+        : n_dims(n_dims), ne_parent(ne_parent), ne(ne), transpose(transpose) {}
+
+    bool run_whole_graph() override { return true; }
+    test_group group(ggml_tensor *) override { return TEST_GROUP_CONV; }
+
+    ggml_tensor * build_pool(ggml_context * ctx, ggml_tensor * a) {
+        return n_dims == 1 ? ggml_pool_1d(ctx, a, GGML_OP_POOL_MAX, 2, 2, 0) : ggml_pool_2d(ctx, a, GGML_OP_POOL_MAX, 2, 2, 2, 2, 0, 0);
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne_parent.data());
+        ggml_set_name(a, "a");
+
+        ggml_tensor * v = ggml_view_4d(ctx, a, ne[0], ne[1], ne[2], ne[3], a->nb[1], a->nb[2], a->nb[3], 0);
+        ggml_set_name(v, "view_of_a");
+
+        if (transpose) {
+            v = ggml_transpose(ctx, v);
+        }
+
+        ggml_tensor * out = ggml_sub(ctx, build_pool(ctx, v), build_pool(ctx, ggml_cont(ctx, v)));
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+
+    double max_err() override {
+        return 0.0;
+    }
+
+    // the result is zero, so check both backends against it
+    double err(const float * a, const float * b, size_t n) override {
+        double sum = 0.0;
+        for (size_t i = 0; i < n; i++) {
+            sum += std::fabs(a[i]) + std::fabs(b[i]);
+        }
+        return sum;
     }
 };
 
@@ -561,6 +619,13 @@ void add_eval_cases_conv(std::vector<std::unique_ptr<test_case>> & test_cases) {
                 test_cases.emplace_back(new test_pool1d(pool_type, type_input, { iw, 1024, 1, 1 }, (int) iw, (int) iw, 0));
             }
         }
+    }
+
+    for (int n_dims : {1, 2}) {
+        test_cases.emplace_back(new test_pool_view(n_dims, {16, 8, 4, 2}, {8, 8, 4, 2}));
+        test_cases.emplace_back(new test_pool_view(n_dims, {8, 8, 4, 2}, {8, 4, 4, 2}));
+        test_cases.emplace_back(new test_pool_view(n_dims, {8, 8, 4, 2}, {8, 8, 2, 2}));
+        test_cases.emplace_back(new test_pool_view(n_dims, {8, 6, 4, 2}, {8, 6, 4, 2}, true));
     }
 
 #if 0
