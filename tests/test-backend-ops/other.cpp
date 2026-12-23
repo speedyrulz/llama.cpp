@@ -839,6 +839,59 @@ struct test_count_equal : public test_case {
     }
 };
 
+// GGML_OP_COUNT_EQUAL on more than 2 dimensions, only one row matches
+struct test_count_equal_row : public test_case {
+    const std::array<int64_t, 4> ne;
+    const int64_t row;
+
+    std::string vars() override {
+        return VARS_TO_STR2(ne, row);
+    }
+
+    test_count_equal_row(std::array<int64_t, 4> ne, int64_t row) : ne(ne), row(row) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor(ctx, GGML_TYPE_I32, 4, ne.data());
+        ggml_set_name(a, "a");
+
+        ggml_tensor * b = ggml_new_tensor(ctx, GGML_TYPE_I32, 4, ne.data());
+        ggml_set_name(b, "b");
+
+        ggml_tensor * out = ggml_count_equal(ctx, a, b);
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+
+    double max_err() override {
+        return 0.0;
+    }
+
+    // the count is known, so check both backends against it
+    double err(const float * a, const float * b, size_t n) override {
+        if (n != 1) {
+            return test_case::err(a, b, n); // sentinel
+        }
+        return std::fabs(a[0] - ne[0]) + std::fabs(b[0] - ne[0]);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type != GGML_TYPE_I32) {
+                init_tensor_uniform(t);
+                continue;
+            }
+            std::vector<int32_t> data(ggml_nelements(t), 1);
+            if (strcmp(t->name, "b") == 0) {
+                for (int64_t i = 0; i < ggml_nelements(t); i++) {
+                    data[i] = i / ne[0] == row;
+                }
+            }
+            ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
+        }
+    }
+};
+
 // GGML_OP_REPEAT
 struct test_repeat : public test_case {
     const ggml_type type;
@@ -4186,6 +4239,9 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     for (bool same_src : {false, true}) {
         test_cases.emplace_back(new test_count_equal(GGML_TYPE_F32, {4,  500, 1, 1}, same_src));
         test_cases.emplace_back(new test_count_equal(GGML_TYPE_F32, {4, 5000, 1, 1}, same_src));
+    }
+    for (int64_t row : {0, 4, 23}) {
+        test_cases.emplace_back(new test_count_equal_row({4, 3, 4, 2}, row));
     }
 
     test_cases.emplace_back(new test_argmax(GGML_TYPE_F32, {32,    1, 1, 1}));

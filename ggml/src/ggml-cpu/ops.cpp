@@ -1680,8 +1680,8 @@ static void ggml_compute_forward_count_equal_i32(
 
     for (int64_t ir = ir0; ir < ir1; ++ir) {
         const int64_t i03 =  ir                        / (ne02*ne01);
-        const int64_t i02 = (ir - i03*ne03)            /       ne01;
-        const int64_t i01 =  ir - i03*ne03 - i02*ne02;
+        const int64_t i02 = (ir - i03*ne02*ne01)       /       ne01;
+        const int64_t i01 =  ir - i03*ne02*ne01 - i02*ne01;
 
         const char * data0 = (const char *) src0->data + i03*nb03 + i02*nb02 + i01*nb01;
         const char * data1 = (const char *) src1->data + i03*nb13 + i02*nb12 + i01*nb11;
