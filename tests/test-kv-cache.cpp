@@ -415,6 +415,24 @@ int main() {
         GGML_ASSERT(kv.seq_pos_min(0) == 5);
     }
 
+    // seq_keep() removes the other sequences from all streams
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
+        init_model(*model, 1);
+
+        for (const bool unified : { true, false }) {
+            llama_kv_cache kv(*model, false, model->hparams, GGML_TYPE_F16, GGML_TYPE_F16,
+                    false, false, unified, 32, 3, 0, LLAMA_SWA_TYPE_NONE, nullptr, nullptr, nullptr, nullptr);
+
+            add_tokens(kv, 0, 0, 4);
+            add_tokens(kv, 1, 0, 3);
+            add_tokens(kv, 2, 0, 2);
+            kv.seq_keep(1);
+            GGML_ASSERT(kv.seq_pos_max(0) == -1 && kv.seq_pos_max(2) == -1);
+            GGML_ASSERT(kv.seq_pos_min(1) ==  0 && kv.seq_pos_max(1) ==  2);
+        }
+    }
+
     // restoring the state of an empty sequence empties the destination, and only that one
     {
         std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));

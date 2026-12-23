@@ -434,7 +434,7 @@ struct case_rollback_seq_ops : ctx_test {
             opts.n_ctx      = 256;
             opts.n_seq_max  = 2;
             opts.n_rs_seq   = 8;
-            opts.kv_unified = op == "seq_keep"; // the KV cache keeps the cells of the other streams on seq_keep
+            opts.kv_unified = 0;
 
             llama_context_ptr ctx     = mr.ctx(opts);
             llama_context_ptr ctx_ref = mr.ctx(opts);
