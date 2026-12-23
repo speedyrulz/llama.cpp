@@ -297,6 +297,37 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         }
     }
 
+    // the function name is not nested in the Responses API
+    if (response_body.contains("tool_choice") && response_body.at("tool_choice").is_object()) {
+        auto nest_function = [](const json & tool) -> json {
+            if (json_value(tool, "type", std::string()) != "function" || tool.contains("function") || !tool.contains("name")) {
+                return tool;
+            }
+            return {
+                {"type", "function"},
+                {"function", {{"name", tool.at("name")}}},
+            };
+        };
+
+        json tool_choice = nest_function(response_body.at("tool_choice"));
+        if (json_value(tool_choice, "type", std::string()) == "allowed_tools") {
+            if (!tool_choice.contains("allowed_tools")) {
+                tool_choice.erase("type");
+                tool_choice = {
+                    {"type", "allowed_tools"},
+                    {"allowed_tools", json(tool_choice)},
+                };
+            }
+            json & allowed = tool_choice.at("allowed_tools");
+            if (allowed.contains("tools") && allowed.at("tools").is_array()) {
+                for (auto & tool : allowed.at("tools")) {
+                    tool = nest_function(tool);
+                }
+            }
+        }
+        chatcmpl_body["tool_choice"] = tool_choice;
+    }
+
     if (response_body.contains("max_output_tokens")) {
         chatcmpl_body.erase("max_output_tokens");
         chatcmpl_body["max_tokens"] = response_body["max_output_tokens"];
@@ -633,6 +664,8 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
                 };
             } else if (type == "any") {
                 oai_body["tool_choice"] = "required";
+            } else if (type == "none") {
+                oai_body["tool_choice"] = "none";
             }
         }
     }

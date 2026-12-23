@@ -137,6 +137,21 @@ def test_live_asr_chunked_audio(preset: str, path: str):
     assert results[0] == results[1]
 
 
+def test_live_asr_with_speculation():
+    # the audio rows are never drafted, so the text is the same
+    results = []
+    for spec_type in [None, "ngram-simple"]:
+        server.spec_type = spec_type
+        server.start()
+        with ws_connect("/v1/realtime?intent=transcription") as ws:
+            recv(ws)
+            send_audio(ws, make_pcm16())
+            send(ws, "input_audio_buffer.commit", final=True)
+            results.append([text for _, text in get_transcripts(recv_all(ws))])
+    assert len(results[0]) == 1
+    assert results[0] == results[1]
+
+
 @pytest.mark.parametrize("preset,path", LIVE_ASR)
 def test_live_asr_input_rate(preset: str, path: str):
     start_live_asr(preset)

@@ -2,6 +2,7 @@
 #include "log.h"
 #include "ngram-map.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
@@ -76,6 +77,7 @@ llama_tokens common_ngram_simple_draft(
 
     size_t match_pos = 0; // we ignore position 0, position 0 == no match
                           // search backwards, but skip the current match (we are currently there)
+    uint16_t n_hits = 0;
     for (size_t j = cur_len - n_draft_min - 1; j > 0; --j) {
         bool match = true;
         for (size_t k = 0; k < pattern.size(); ++k) {
@@ -85,11 +87,15 @@ llama_tokens common_ngram_simple_draft(
             }
         }
         if (match) {
-            match_pos = j;
-            break;
+            if (match_pos == 0) {
+                match_pos = j; // draft from the most recent match
+            }
+            if (++n_hits >= config.min_hits) {
+                break;
+            }
         }
     }
-    if (match_pos == 0) {
+    if (match_pos == 0 || n_hits < config.min_hits) {
         return draft_tokens;
     }
 
@@ -125,18 +131,17 @@ void common_ngram_map_begin(
     LOG_DBG("%s: begin, idx_last_draft=%zu, new begin=%zu, #keys=%zu\n", __func__,
             map.idx_last_check, size_begin, map.keys.size());
 
-    size_t idx_begin_cleanup = map.size_last_begin;
-    if (idx_begin_cleanup > size_begin) {
-        if (size_begin > (size_t) map.size_key + map.size_value) {
-            idx_begin_cleanup = size_begin - map.size_key - map.size_value;
-        } else {
-            idx_begin_cleanup = 0;
-        }
-        LOG_INF("%s: shrink cleanup begin: %zu -> %zu\n", __func__, map.size_last_begin, idx_begin_cleanup);
+    // the keys and values stay valid up to the first token that differs from the previous history
+    const size_t n_same = std::mismatch(map.history.begin(), map.history.end(), tokens.begin(), tokens.end()).first - map.history.begin();
+    const bool   is_changed = n_same < map.history.size();
+
+    size_t idx_begin_cleanup = 0;
+    if (n_same > (size_t) map.size_key + map.size_value) {
+        idx_begin_cleanup = n_same - map.size_key - map.size_value;
     }
 
     size_t count_map_entries_upd = 0;
-    if (!map.key_map.empty() && size_begin < map.idx_last_check) {
+    if (!map.key_map.empty() && is_changed) {
         if (map.show_key_map_stats) {
             // Print statistics of hash map map_key.
             size_t count_nonzero = 0;
@@ -157,18 +162,20 @@ void common_ngram_map_begin(
                     __func__, count_nonzero, min_idx, max_idx, map.key_map_last_idx);
         }
 
-        // Update the map from hash to key index (clear outdated entries).
+        // Clear the map from hash to key index, the next draft indexes the history again.
+        // An entry holds only the most recent n-gram of its hash: dropping only the outdated
+        // entries would lose the n-grams of the common start that were replaced by later ones.
         for (size_t i = 0; i < map.key_map.size(); ++i) {
             uint32_t key_idx = map.key_map[i];
-            if (key_idx != 0 && key_idx >= idx_begin_cleanup) {
+            if (key_idx != 0) {
                 map.key_map[i] = 0;
                 count_map_entries_upd++;
             }
         }
-        map.key_map_last_idx = (idx_begin_cleanup > 0) ? (uint32_t) (idx_begin_cleanup - 1) : 0;
+        map.key_map_last_idx = 0;
     }
 
-    if (size_begin < map.idx_last_check && !map.keys.empty()) {
+    if (is_changed && !map.keys.empty()) {
         size_t count_keys = map.keys.size();
         size_t count_keys_del = 0;
         size_t count_values_del = 0;
@@ -184,6 +191,7 @@ void common_ngram_map_begin(
             if (map.key_only) {
                 continue;
             }
+            key.stat_idx = std::min(key.stat_idx, idx_begin_cleanup);
 
             // Check the indices of the values.
             for (int16_t j = COMMON_NGRAM_MAX_VALUES - 1; j >= 0; --j) {
@@ -214,6 +222,7 @@ void common_ngram_map_begin(
                 count_keys, count_keys_del, count_values_del, count_map_entries_upd);
     }
 
+    map.history = tokens;
     map.idx_last_check = size_begin;
     map.size_last_begin = size_begin;
 }
@@ -242,6 +251,7 @@ void common_ngram_map_draft(common_ngram_map & map,
         GGML_ABORT("%s: map.idx_last_check > cur_len: %zu > %zu", __func__, map.idx_last_check, cur_len);
     }
     map.idx_last_check = cur_len;
+    map.history.insert(map.history.end(), inp.begin() + map.history.size(), inp.end());
 
     // search pattern, the key n-gram
     std::vector<llama_token> key_tokens;
@@ -379,6 +389,13 @@ void common_ngram_map_draft(common_ngram_map & map,
     curr_key.key_num = (uint16_t) std::min((int) map.keys[key_offset].key_num + 1,
             (int) COMMON_NGRAM_MAX_VALUE_COUNT);
 
+    if (curr_key.key_num < map.min_hits) {
+        // not enough hits to consider this a good draft
+        LOG_DBG("%s: key_offset = %zu, key_num = %d, min_hits = %d, no draft\n", __func__,
+                key_offset, curr_key.key_num, map.min_hits);
+        return;
+    }
+
     if (map.key_only) {
         // simple mode:
         // Fill in the draft with the m tokens following the key.
@@ -395,13 +412,6 @@ void common_ngram_map_draft(common_ngram_map & map,
         map.last_draft_created   = true;
         map.last_draft_key_idx   = key_offset;
         map.last_draft_value_idx = 0; // value 0 is used for simple mode
-        return;
-    }
-
-    if (curr_key.key_num < map.min_hits) {
-        // not enough hits to consider this a good draft
-        LOG_DBG("%s: key_offset = %zu, key_num = %d, min_hits = %d, no draft\n", __func__,
-                key_offset, curr_key.key_num, map.min_hits);
         return;
     }
 

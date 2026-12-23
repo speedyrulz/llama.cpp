@@ -647,7 +647,8 @@ struct server_slot {
     int get_n_draft_max() const {
         GGML_ASSERT(task);
 
-        if (!can_speculate()) {
+        // the rows of an audio stream are never drafted
+        if (!can_speculate() || audio_stream) {
             return 0;
         }
 
@@ -2826,8 +2827,11 @@ private:
         }
 
         // in stream mode, content and tokens are already in last partial chunk
+        // only text held back as a possible stop string is left if a limit was hit
         if (slot.task->params.stream) {
-            res->content     = {};
+            const size_t n_valid = validate_utf8(slot.generated.text);
+            const size_t n_sent  = std::min(slot.n_sent_text, n_valid);
+            res->content     = slot.generated.substr(n_sent, n_valid - n_sent);
             res->tokens      = llama_tokens{};
         } else {
             res->content     = std::move(slot.generated);
@@ -3448,6 +3452,12 @@ private:
                     }
 
                     const int id_task = task.id;
+
+                    // must be done before the prompt is compared with the cached ones
+                    if (!task.tokens.validate(ctx_tgt)) {
+                        send_error(task, "Prompt contains invalid tokens", ERROR_TYPE_INVALID_REQUEST);
+                        break;
+                    }
 
                     const auto plan = slot_sched.select(get_slot_infos(), task, get_task_lora(task), prompt_cache.get());
 
@@ -4291,6 +4301,11 @@ private:
                     slot.prompt.tokens.insert(new_tokens);
                 }
 
+                if (slot.can_speculate()) {
+                    common_speculative_shift(spec.get(), slot.id, -n_discard);
+                    common_speculative_begin(spec.get(), slot.id, slot.prompt.tokens.get_text_tokens());
+                }
+
                 slot.truncated = true;
             }
         });
@@ -4329,7 +4344,8 @@ private:
                 const bool use_ckpt_tgt = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
                 const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
 
-                const int n_draft_max = slot.get_n_draft_max();
+                // each slot gets an equal share of the batch, for its sampled token and the draft
+                const int n_draft_max = std::min(slot.get_n_draft_max(), batch.n_tokens_alloc / params_base.n_parallel - 1);
 
                 if (n_draft_max > 0) {
                     GGML_ASSERT(slot.can_speculate());
@@ -4530,6 +4546,14 @@ private:
                         if (input_tokens.empty()) {
                             SLT_WRN(slot, "%s", "empty prompt - releasing slot\n");
 
+                            // the children wait for the parent prompt, nothing else ends them
+                            for (auto & other : slots) {
+                                if (other.state == SLOT_STATE_WAIT_OTHER && other.task->id_parent == slot.task->id) {
+                                    send_final_response(other);
+                                    other.release();
+                                }
+                            }
+
                             slot.print_timings();
                             send_final_response(slot);
                             slot.release();
@@ -4541,6 +4565,13 @@ private:
                         // a decision reads its logits from the one batch of its prompt
                         if (slot.task->need_logits() && !llama_get_memory(ctx_tgt) && slot.task->type != SERVER_TASK_TYPE_DECISION) {
                             send_error(slot, "the current context does not support logits computation. skipping", ERROR_TYPE_SERVER);
+                            slot.release();
+                            return;
+                        }
+
+                        // media chunks are decoded on their own, the output is read from the text token after them
+                        if (input_tokens[input_tokens.size() - 1] == LLAMA_TOKEN_NULL && (slot.can_split() || !use_mixed_batch())) {
+                            send_error(slot, "the prompt must end with text, not media", ERROR_TYPE_INVALID_REQUEST);
                             slot.release();
                             return;
                         }
@@ -4855,6 +4886,11 @@ private:
                     // processed without the adapter in a separate batch, then
                     // the adapter needs to be enabled for the remaining tokens.
                     if (lora_all_alora(slot.lora) && slot.alora_invocation_start - 1 > slot.prompt.n_tokens()) {
+                        // the adapter is set from slot_batched, wait until this slot is the first one in the batch
+                        if (slot_batched && slot_batched != &slot) {
+                            return;
+                        }
+
                         SLT_DBG(slot, "processing pre-alora tokens without the adapter (n_tokens = %d, alora_invocation_start = %d)\n", slot.prompt.n_tokens(), slot.alora_invocation_start);
                         const auto & enabled_loras = lora_get_enabled_ids(slot.lora);
                         GGML_ASSERT(enabled_loras.size() == 1);
@@ -5232,7 +5268,7 @@ private:
 
         // TODO @ngxson : dft model may have different n_embd than the tgt model, so we check & reject if that's the case
         // this case is not currently used by any models, but may need to be supported in the future
-        if (spec && batch.has_embd()) {
+        if (spec && model_dft != nullptr && batch.has_embd()) {
             if (llama_model_n_embd_inp(model_dft) != llama_model_n_embd_inp(model_tgt)) {
                 SRV_ERR("%s", "unsupported batch.has_embd + spec case\n");
                 throw std::runtime_error("unsupported batch.has_embd + spec case");
@@ -5338,7 +5374,9 @@ private:
 
         // handle `n_cmpl > 1` tasks - when the main prompt is processed, activate all child tasks too
         for (auto & slot : slots) {
-            if (slot.state == SLOT_STATE_DONE_PROMPT && slot.task->is_parent()) {
+            // the batch may be split, wait for the part with the last prompt token
+            const bool is_prompt_decoded = slot.i_batch >= off && slot.i_batch < off + batch.view.size();
+            if (slot.state == SLOT_STATE_DONE_PROMPT && slot.task->is_parent() && is_prompt_decoded) {
                 std::vector<server_slot *> children;
                 for (auto & other : slots) {
                     if (other.state == SLOT_STATE_WAIT_OTHER && slot.task->id == other.task->id_parent) {
@@ -6647,7 +6685,7 @@ void server_routes::init_routes() {
             data.at("input_suffix"),
             data.at("input_extra"),
             params.n_batch,
-            params.n_predict,
+            json_value(data, "n_predict", params.n_predict),
             meta->slot_n_ctx,
             params.spm_infill,
             tokenized_prompts[0].get_tokens() // TODO: this could maybe be multimodal.

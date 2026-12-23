@@ -319,6 +319,25 @@ def test_vision_image_url_private_address(allow_private: bool):
         target.server_close()
 
 
+def test_vision_embedding_with_speculation():
+    # a non-causal model takes the image rows in the shared batch, there is no draft model to compare the width with
+    global server
+    server.n_ctx = 2048
+    server.n_batch = 1024
+    server.n_ubatch = 1024
+    server.n_slots = 1
+    server.server_embeddings = True
+    server.pooling = "mean"
+    server.override_kv = "gemma3.attention.causal=bool:false"
+    server.spec_type = "ngram-simple"
+    server.start()
+    res = server.make_request("POST", "/embeddings", data={
+        "input": [{JSON_PROMPT_STRING_KEY: "What is this <__media__>", JSON_MULTIMODAL_KEY: [get_img_url("IMG_BASE64_0")]}],
+    })
+    assert res.status_code == 200
+    assert len(res.body[0]["embedding"]) > 0
+
+
 def get_ocr_image_part(name: str) -> dict:
     response = requests.get(f"https://huggingface.co/ggml-org-dev/small-test/resolve/main/test/{name}.png")
     response.raise_for_status()
@@ -364,3 +383,20 @@ def test_vision_ocr_two_images():
     })
     content = body["choices"][0]["message"]["content"].lower()
     assert "hello world" in content and "2026" in content, f"expected the text of both images in {content!r}"
+
+
+def test_vision_invalid_token_at_cached_media():
+    global server
+    server.start()
+    res = server.make_request("POST", "/completions", data={
+        "n_predict": 1,
+        "prompt": {
+            JSON_PROMPT_STRING_KEY: "<__media__> describe",
+            JSON_MULTIMODAL_KEY: [ get_img_url("IMG_BASE64_0") ],
+        },
+    })
+    assert res.status_code == 200
+    res = server.make_request("POST", "/tokenize", data={"content": "<start_of_image>", "add_special": True})
+    # -1 is the internal id of media tokens, it must not match the cached image
+    res = server.make_request("POST", "/completions", data={"n_predict": 1, "prompt": res.body["tokens"] + [-1, 5]})
+    assert res.status_code == 400

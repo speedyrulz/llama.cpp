@@ -43,6 +43,23 @@ def test_ctx_shift_enabled():
     assert res.body["truncated"] is True
 
 
+@pytest.mark.parametrize("spec_type", ["ngram-map-k", "ngram-map-k4v"])
+def test_ctx_shift_ngram_map(spec_type: str):
+    # the shift makes the token history of the drafter shorter
+    global server
+    server.enable_ctx_shift = True
+    server.spec_type = spec_type
+    server.start()
+    res = server.make_request("POST", "/completion", data={
+        "n_predict": 96,
+        "ignore_eos": True,
+        "prompt": SHORT_TEXT,
+    })
+    assert res.status_code == 200
+    assert res.body["timings"]["predicted_n"] == 96
+    assert res.body["truncated"] is True
+
+
 @pytest.mark.parametrize("n_predict,n_token_output,truncated", [
     (64, 64, False),
     (-1, 248, True), # 8 tokens prompt + 248 tokens generated = 256 tokens total

@@ -301,6 +301,7 @@ static const char * ROUTER_RESERVED_ARGS[] = {
     "LLAMA_ARG_MCP_SERVERS_CONFIG",
     "LLAMA_ARG_MCP_SERVERS_JSON",
     "LLAMA_ARG_SERVICE_SOCK",
+    "LLAMA_ARG_API_PREFIX",
 };
 
 template<auto... fields>
@@ -1046,7 +1047,7 @@ void server_models::load_models() {
                     models_to_load.push_back(name);
                 }
             }
-            if ((int)models_to_load.size() > base_params.models_max) {
+            if (base_params.models_max > 0 && (int)models_to_load.size() > base_params.models_max) {
                 throw std::runtime_error(string_format(
                     "number of models to load on startup (%zu) exceeds models_max (%d)",
                     models_to_load.size(), base_params.models_max));
@@ -1377,6 +1378,7 @@ void server_models::load(const std::string & name, const load_options & opts) {
 
         std::vector<std::string> child_args = inst.meta.args; // copy
         std::vector<std::string> child_env  = base_env; // copy
+        set_child_env(child_env, "LLAMA_ARG_API_PREFIX", ""); // requests are proxied without the prefix
         for (const auto & kv : inst.meta.spawn_env) {
             const size_t eq = kv.find('=');
             set_child_env(child_env, kv.substr(0, eq), eq == std::string::npos ? "" : kv.substr(eq + 1));
@@ -1498,9 +1500,19 @@ void server_models::on_child_exit(const std::string & name, const std::shared_pt
     }
     if (role == SERVER_ROLE_DOWNLOAD) {
         // instance will be cleaned up on next load_models() call
-        std::lock_guard<std::mutex> lk(mutex);
-        stopping_models.erase(name);
-        cv.notify_all();
+        bool unreported;
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            stopping_models.erase(name);
+            auto it = mapping.find(name);
+            unreported = it != mapping.end() && it->second.subproc == proc && it->second.meta.status == SERVER_MODEL_STATUS_DOWNLOADING;
+        }
+        if (unreported) {
+            // killed or crashed before it could tell the result
+            update_download_progress(name, {}, /*done=*/true, /*ok=*/false);
+        } else {
+            cv.notify_all();
+        }
     } else {
         update_status(name, {
             SERVER_MODEL_STATUS_UNLOADED,

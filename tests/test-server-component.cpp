@@ -1887,6 +1887,111 @@ static void test_server_slot_sched_paused(testing & t) {
     });
 }
 
+static size_t count_events(const json & events, const std::string & type) {
+    size_t n = 0;
+    for (const auto & event : events) {
+        n += event.at("event") == type;
+    }
+    return n;
+}
+
+static void test_stream_start_events(testing & t) {
+    // the first chunk can have more than one token (partial UTF-8 character), or there is only the final one
+    for (const int n_chunks : {0, 2}) {
+        for (const auto res_type : {TASK_RESPONSE_TYPE_OAI_CHAT, TASK_RESPONSE_TYPE_OAI_RESP, TASK_RESPONSE_TYPE_ANTHROPIC}) {
+            task_result_state state;
+            std::vector<json> events;
+            auto add = [&](auto & result) {
+                result.res_type = res_type;
+                result.update(state);
+                for (const auto & event : result.to_json()) {
+                    events.push_back(event);
+                }
+            };
+            for (int i = 0; i < n_chunks; i++) {
+                server_task_result_cmpl_partial result{};
+                result.n_decoded = 4 + i;
+                result.content.append("a", 0);
+                add(result);
+            }
+            server_task_result_cmpl_final result{};
+            result.stream = true;
+            add(result);
+
+            if (res_type == TASK_RESPONSE_TYPE_OAI_CHAT) {
+                size_t n_roles = 0;
+                for (const auto & event : events) {
+                    n_roles += event.at("choices").at(0).at("delta").contains("role");
+                }
+                t.assert_equal("one role delta", (size_t) 1, n_roles);
+                t.assert_true("role comes first", events.at(0).at("choices").at(0).at("delta").contains("role"));
+            } else {
+                const std::string type = res_type == TASK_RESPONSE_TYPE_ANTHROPIC ? "message_start" : "response.created";
+                t.assert_equal("one " + type, (size_t) 1, count_events(events, type));
+                t.assert_true(type + " comes first", events.at(0).at("event") == type);
+            }
+        }
+    }
+}
+
+static void test_stream_final_diffs(testing & t) {
+    common_chat_msg_diff text;
+    text.content_delta = "<";
+    common_chat_msg_diff args;
+    args.tool_call_index = 0;
+    args.tool_call_delta.arguments = "}";
+
+    // text and tool call were started by the chunks before, the parser released the rest at the end
+    server_task_result_cmpl_final result{};
+    result.oaicompat_msg.role       = "assistant";
+    result.oaicompat_msg.content    = "a <";
+    result.oaicompat_msg.tool_calls = {{"clock", "{}", "clock_id"}};
+    result.oaicompat_msg_diffs      = {text, args};
+    result.text_block_started       = true;
+    result.oai_resp_created         = true;
+    result.oai_resp_fc_id           = "clock_id";
+
+    const json anthropic = result.to_json_anthropic_stream();
+    t.assert_equal("no block is started again", (size_t) 0, count_events(anthropic, "content_block_start"));
+    t.assert_equal("anthropic deltas",          (size_t) 2, count_events(anthropic, "content_block_delta"));
+
+    const json resp = result.to_json_oaicompat_resp_stream();
+    t.assert_equal("no item is added again", (size_t) 0, count_events(resp, "response.output_item.added"));
+    t.assert_equal("text delta",             (size_t) 1, count_events(resp, "response.output_text.delta"));
+    t.assert_equal("arguments delta",        (size_t) 1, count_events(resp, "response.function_call_arguments.delta"));
+    t.assert_true ("deltas come first",      resp.at(0).at("event") == "response.output_text.delta");
+    t.assert_true ("arguments item id",      resp.at(1).at("data").at("item_id") == "fc_clock_id");
+
+    // the final result is the first one with text
+    result.text_block_started = false;
+    t.assert_equal("anthropic block start", (size_t) 1, count_events(result.to_json_anthropic_stream(), "content_block_start"));
+    result.text_block_started = false;
+    t.assert_equal("responses item added", (size_t) 1, count_events(result.to_json_oaicompat_resp_stream(), "response.output_item.added"));
+}
+
+static void test_tool_choice_convert(testing & t) {
+    const json messages = json::parse(R"([{"role": "user", "content": "hi"}])");
+    t.assert_true("anthropic none", server_chat_convert_anthropic_to_oai({
+        {"messages",    messages},
+        {"tool_choice", {{"type", "none"}}},
+    }).at("tool_choice") == "none");
+
+    const std::string function = R"({"type": "function", "function": {"name": "clock"}})";
+    const std::string allowed  = R"({"type": "allowed_tools", "allowed_tools": {"mode": "auto", "tools": [)" + function + "]}}";
+
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {R"({"type": "function", "name": "clock"})", function},
+        {R"({"type": "allowed_tools", "mode": "auto", "tools": [{"type": "function", "name": "clock"}]})", allowed},
+        {function, function},
+        {allowed,  allowed},
+        {R"("required")", R"("required")"},
+    };
+    for (const auto & [input, expected] : cases) {
+        const json body = {{"input", "hi"}, {"tool_choice", json::parse(input)}};
+        t.assert_true("responses " + input, server_chat_convert_responses_to_chatcmpl(body).at("tool_choice") == json::parse(expected));
+    }
+}
+
 int main(int argc, char ** argv) {
     testing t;
 
@@ -1900,6 +2005,9 @@ int main(int argc, char ** argv) {
     }
 
     t.test("server_tokens",                   test_server_tokens);
+    t.test("tool_choice_convert",             test_tool_choice_convert);
+    t.test("stream_final_diffs",              test_stream_final_diffs);
+    t.test("stream_start_events",             test_stream_start_events);
     t.test("server_slot_sched",               test_server_slot_sched);
     t.test("server_prompt_cache_disk",        test_server_prompt_cache_disk);
     t.test("utf8",                            test_utf8);

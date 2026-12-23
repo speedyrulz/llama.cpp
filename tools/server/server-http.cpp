@@ -74,6 +74,15 @@ static void log_server_request(const httplib::Request & req, const httplib::Resp
     SRV_DBG("response: %s\n", res.body.c_str());
 }
 
+// the path without --api-prefix, as the routes are named in this file
+static std::string path_without_prefix(const std::string & path, const std::string & prefix) {
+    if (!prefix.empty() && path.compare(0, prefix.size(), prefix) == 0
+            && (path.size() == prefix.size() || path[prefix.size()] == '/')) {
+        return path.substr(prefix.size());
+    }
+    return path;
+}
+
 static std::string ascii_lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
     return s;
@@ -344,14 +353,14 @@ bool server_http_context::init_listener(const common_params & params) {
         return endpoints;
     }();
 
-    auto middleware_validate_api_key = [api_keys = params.api_keys](const httplib::Request & req, httplib::Response & res) {
+    auto middleware_validate_api_key = [this, api_keys = params.api_keys](const httplib::Request & req, httplib::Response & res) {
         // If API key is not set, skip validation
         if (api_keys.empty()) {
             return true;
         }
 
         // If path is public or a UI asset, skip validation
-        if (get_public_endpoints.count(req.path)) {
+        if (get_public_endpoints.count(path_without_prefix(req.path, path_prefix))) {
             return true;
         }
 
@@ -393,10 +402,11 @@ bool server_http_context::init_listener(const common_params & params) {
 
     auto middleware_server_state = [this](const httplib::Request & req, httplib::Response & res) {
         if (!is_ready.load()) {
-            if (frontend_paths.count(req.path)) {
+            const std::string path = path_without_prefix(req.path, path_prefix);
+            if (frontend_paths.count(path)) {
                 return true; // frontend asset, allow it to load and show "loading"
             }
-            if (req.path == "/models/sse") {
+            if (path == "/models/sse") {
                 return true; // reports the download and loading progress
             }
             // no endpoints are allowed to be accessed when the server is not ready
@@ -421,7 +431,7 @@ bool server_http_context::init_listener(const common_params & params) {
     const bool managed_by_router = std::getenv(SERVER_ENV_ROUTER_PORT) != nullptr;
 
     // register server middlewares
-    srv->set_pre_routing_handler([&params, managed_by_router, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
+    srv->set_pre_routing_handler([this, &params, managed_by_router, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
         if (managed_by_router && (req.has_header("Origin") || req.has_header("Sec-Fetch-Site") || req.has_header("Sec-Fetch-Mode"))) {
             SRV_WRN("rejected browser request on router child: %s %s\n", req.method.c_str(), req.path.c_str());
             res.status = 403;
@@ -462,7 +472,7 @@ bool server_http_context::init_listener(const common_params & params) {
             res.set_content("", "text/html"); // blank response, no data
             return httplib::Server::HandlerResponse::Handled; // skip further processing
         }
-        if (!request_origin_is_allowed(params.cors_origins, req, frontend_paths.count(req.path) > 0)) {
+        if (!request_origin_is_allowed(params.cors_origins, req, frontend_paths.count(path_without_prefix(req.path, path_prefix)) > 0)) {
             SRV_WRN("(CORS) rejected cross-origin request: %s %s, host = '%s', origin = '%s', sec-fetch-site = '%s'\n",
                     req.method.c_str(), req.path.c_str(), req.get_header_value("Host").c_str(),
                     req.get_header_value("Origin").c_str(), req.get_header_value("Sec-Fetch-Site").c_str());
@@ -816,11 +826,11 @@ static void process_handler_response(server_http_req_ptr && request, server_http
 
 void server_http_context::get(const std::string & path, const server_http_context::handler_t & handler) const {
     handlers.emplace(path, handler);
-    auto callback = [handler](const httplib::Request & req, httplib::Response & res) {
+    auto callback = [this, handler](const httplib::Request & req, httplib::Response & res) {
         server_http_req_ptr request = std::make_unique<server_http_req>(server_http_req{
             get_params(req),
             get_headers(req),
-            req.path,
+            path_without_prefix(req.path, path_prefix),
             build_query_string(req),
             req.body,
             {},
@@ -837,7 +847,7 @@ void server_http_context::get(const std::string & path, const server_http_contex
 
 void server_http_context::post(const std::string & path, const server_http_context::handler_t & handler) const {
     handlers.emplace(path, handler);
-    auto callback = [handler](const httplib::Request & req, httplib::Response & res) {
+    auto callback = [this, handler](const httplib::Request & req, httplib::Response & res) {
         std::string body = req.body;
         std::map<std::string, uploaded_file> files;
 
@@ -871,7 +881,7 @@ void server_http_context::post(const std::string & path, const server_http_conte
         server_http_req_ptr request = std::make_unique<server_http_req>(server_http_req{
             get_params(req),
             get_headers(req),
-            req.path,
+            path_without_prefix(req.path, path_prefix),
             build_query_string(req),
             body,
             std::move(files),
@@ -889,7 +899,7 @@ void server_http_context::post(const std::string & path, const server_http_conte
 void server_http_context::ws(const std::string & path, const server_http_context::ws_handler_t & handler) const {
     const std::string full_path = path_prefix + path;
 
-    auto callback = [handler](const httplib::Request & req, httplib::ws::WebSocket & sock) {
+    auto callback = [this, handler](const httplib::Request & req, httplib::ws::WebSocket & sock) {
         struct conn_impl : server_http_context::ws_conn {
             httplib::ws::WebSocket & sock;
             std::mutex mutex_send;
@@ -923,7 +933,7 @@ void server_http_context::ws(const std::string & path, const server_http_context
         server_http_req request{
             get_params(req),
             get_headers(req),
-            req.path,
+            path_without_prefix(req.path, path_prefix),
             build_query_string(req),
             req.body,
             {},
@@ -938,11 +948,11 @@ void server_http_context::ws(const std::string & path, const server_http_context
 
 void server_http_context::del(const std::string & path, const server_http_context::handler_t & handler) const {
     handlers.emplace(path, handler);
-    auto callback = [handler](const httplib::Request & req, httplib::Response & res) {
+    auto callback = [this, handler](const httplib::Request & req, httplib::Response & res) {
         server_http_req_ptr request = std::make_unique<server_http_req>(server_http_req{
             get_params(req),
             get_headers(req),
-            req.path,
+            path_without_prefix(req.path, path_prefix),
             build_query_string(req),
             req.body,
             {},
@@ -1101,7 +1111,7 @@ void server_http_context::register_gcp_compat() const {
                     const server_http_req internal_req {
                         req.params,
                         req.headers,
-                        path_prefix + dispatch_path,
+                        dispatch_path,
                         req.query_string,
                         payload.dump(),
                         {},
