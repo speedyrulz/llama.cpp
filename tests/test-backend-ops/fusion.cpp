@@ -434,17 +434,19 @@ struct test_norm_scale : public test_case {
     const float eps;
     const bool rms;
     const float scale;
+    const float bias;
 
     std::string vars() override {
-        return VARS_TO_STR5(type, ne, eps, rms, scale);
+        return VARS_TO_STR6(type, ne, eps, rms, scale, bias);
     }
 
     test_norm_scale(ggml_type type = GGML_TYPE_F32,
             std::array<int64_t, 4> ne = {64, 5, 4, 3},
             float eps = 1e-6f,
             bool rms = false,
-            float scale = 1.5f)
-        : type(type), ne(ne), eps(eps), rms(rms), scale(scale) {}
+            float scale = 1.5f,
+            float bias = 0.0f)
+        : type(type), ne(ne), eps(eps), rms(rms), scale(scale), bias(bias) {}
 
     std::string op_desc(ggml_tensor * t) override {
         GGML_UNUSED(t);
@@ -458,7 +460,7 @@ struct test_norm_scale : public test_case {
         ggml_set_name(a, "a");
 
         ggml_tensor * n = rms ? ggml_rms_norm(ctx, a, eps) : ggml_norm(ctx, a, eps);
-        ggml_tensor * out = ggml_scale(ctx, n, scale);
+        ggml_tensor * out = ggml_scale_bias(ctx, n, scale, bias);
         ggml_set_name(out, "out");
 
         return out;
@@ -2835,6 +2837,7 @@ struct test_topk_moe : public test_case {
     ggml_tensor * logits {};
     ggml_tensor * exp_probs_b {};
     const bool norm_bias;
+    const float scale_b;
     ggml_tensor * weights {};
     ggml_tensor * selected_experts {};
 
@@ -2845,7 +2848,8 @@ struct test_topk_moe : public test_case {
                   MoeGatingFunc          gating_func     = GATING_FUNC_SOFTMAX,
                   float                  scale_w         = 0.0f,
                   int                    n_expert_groups = 1,
-                  bool                   norm_bias       = false) :
+                  bool                   norm_bias       = false,
+                  float                  scale_b         = 0.0f) :
         ne(ne),
         n_expert_used(n_expert_used),
         with_norm(with_norm),
@@ -2853,14 +2857,15 @@ struct test_topk_moe : public test_case {
         gating_func(gating_func),
         scale_w(scale_w),
         n_expert_groups(n_expert_groups),
-        norm_bias(norm_bias) {
+        norm_bias(norm_bias),
+        scale_b(scale_b) {
         GGML_ASSERT(n_expert_used <= ne[0]);
         GGML_ASSERT(ne[0] % n_expert_groups == 0);
         GGML_ASSERT(n_expert_used <= ne[0] / n_expert_groups);
         GGML_ASSERT(!norm_bias || with_norm);
     }
 
-    std::string vars() override { return VARS_TO_STR8(ne, n_expert_used, with_norm, norm_bias, bias_probs, gating_func, scale_w, n_expert_groups); }
+    std::string vars() override { return VARS_TO_STR9(ne, n_expert_used, with_norm, norm_bias, bias_probs, gating_func, scale_w, n_expert_groups, scale_b); }
 
     std::string op_desc(ggml_tensor * t) override {
         GGML_UNUSED(t);
@@ -3028,7 +3033,7 @@ struct test_topk_moe : public test_case {
         }
 
         if (scale_w) {
-            weights = ggml_scale(ctx, weights, scale_w);
+            weights = ggml_scale_bias(ctx, weights, scale_w, scale_b);
         }
 
         ggml_set_name(weights, "weights");
@@ -4211,6 +4216,8 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
         for (uint32_t n : { 64, 1025 }) {
             test_cases.emplace_back(new test_norm_scale(GGML_TYPE_F32, { n, 5, 4, 3 }, eps, false, 1.5f));
             test_cases.emplace_back(new test_norm_scale(GGML_TYPE_F32, { n, 5, 4, 3 }, eps, true, 1.5f));
+            test_cases.emplace_back(new test_norm_scale(GGML_TYPE_F32, { n, 5, 4, 3 }, eps, false, 0.75f, 0.25f));
+            test_cases.emplace_back(new test_norm_scale(GGML_TYPE_F32, { n, 5, 4, 3 }, eps, true, 0.75f, 0.25f));
             // sibling batching: strided (production shape) and contiguous, 2 and 4 wide
             test_cases.emplace_back(new test_l2_norm_batch(GGML_TYPE_F32, { n, 5, 4, 3 }, 2, eps, true));
             test_cases.emplace_back(new test_l2_norm_batch(GGML_TYPE_F32, { n, 5, 4, 3 }, 4, eps, true));
@@ -4779,6 +4786,15 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
 
     test_cases.emplace_back(new test_topk_moe({384, 1, 1, 1}, 6, true, true, GATING_FUNC_SQRT_SOFTPLUS, 1.5f, 1, true)); // DeepSeek-V4.1
     test_cases.emplace_back(new test_topk_moe({128, 1, 1, 1}, 8, true, true, GATING_FUNC_SIGMOID, 8.0f, 1, true)); // Inkling 2 Mini
+
+    // the trailing scale has a bias
+    for (auto gate : {GATING_FUNC_SOFTMAX, GATING_FUNC_SIGMOID, GATING_FUNC_SQRT_SOFTPLUS}) {
+        for (bool with_norm : {false, true}) {
+            for (bool bias_probs : {false, true}) {
+                test_cases.emplace_back(new test_topk_moe({32, 8, 1, 1}, 4, with_norm, bias_probs, gate, 0.75f, 1, false, 0.25f));
+            }
+        }
+    }
 
     // Cover the supported boundaries, common k = 8 shapes, interleaved views and adds, and k = 16 fallback.
     test_cases.emplace_back(new test_moe_reduce(63,  2, 17));
