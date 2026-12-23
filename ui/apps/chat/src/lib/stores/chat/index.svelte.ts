@@ -1115,6 +1115,10 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 					conversationsStore.addMessageToActive(msg);
 				}
 
+				// a stop before the first text of this turn must save this message, not the previous one
+				if (this.chatStreamingStates.get(convId)?.messageId === currentMessageId)
+					this.setChatStreaming(convId, '', msg.id, effectiveModel);
+
 				currentMessageId = msg.id;
 				lastCreatedInFlow = msg.id;
 
@@ -1782,18 +1786,23 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 
 		if (!streamingState) return;
 
-		const messages =
-			conversationId === conversationsStore.activeConversation?.id
-				? conversationsStore.activeMessages
-				: await conversationsStore.getConversationMessages(conversationId);
+		const isStreamed = (m: DatabaseMessage) => m.id === streamingState.messageId;
 
-		if (!messages.length) return;
+		let messages = conversationsStore.activeMessages;
 
-		const lastMessage = messages[messages.length - 1];
+		// not displayed: another conversation is open, or another version of the reply
+		if (conversationId !== conversationsStore.activeConversation?.id || !messages.some(isStreamed))
+			messages = await conversationsStore.getConversationMessages(conversationId);
+
+		// the streamed message is not always the last one: Continue works on any reply
+		const lastMessage = messages.find(isStreamed);
 
 		if (lastMessage?.role !== MessageRole.ASSISTANT) return;
 
 		const partialContent = streamingState.response;
+		// a finished turn whose tools are answering: its tool calls must stay
+		if (messages.some((m) => m.role === MessageRole.TOOL && m.parent === lastMessage.id)) return;
+
 		const partialReasoning = lastMessage.reasoningContent || '';
 		// snapshot the streamed tool calls before clearing so we still know whether
 		// anything was captured when deciding to skip the DB write below
