@@ -367,20 +367,22 @@ static void test(void) {
     {
         const auto path = std::filesystem::temp_directory_path() / "test-arg-parser-preset.ini";
         std::ofstream(path) <<
-            "[off]\nembedding = false\nmetrics = off\n"
-            "[on]\nembedding = true\nmetrics = 1\n";
+            "[off]\nembedding = false\nmetrics = off\nLLAMA_ARG_NO_JINJA = 1\nLLAMA_ARG_NO_CONTEXT_SHIFT = 1\n"
+            "[on]\nembedding = true\nmetrics = 1\nLLAMA_ARG_NO_CONTEXT_SHIFT = 0\nLLAMA_ARG_JINJA = 1\n";
         common_preset_context ctx(LLAMA_EXAMPLE_SERVER);
         common_preset global;
         const auto presets = ctx.load_from_ini(path, global);
         std::filesystem::remove(path);
 
         common_params off;
+        off.ctx_shift = true;
         presets.at("off").apply_to_params(off);
-        assert(!off.embedding && !off.endpoint_metrics);
+        assert(!off.embedding && !off.endpoint_metrics && !off.use_jinja && !off.ctx_shift);
 
         common_params on;
+        on.use_jinja = false;
         presets.at("on").apply_to_params(on);
-        assert(on.embedding && on.endpoint_metrics);
+        assert(on.embedding && on.endpoint_metrics && on.use_jinja && on.ctx_shift);
     }
 
     // spellings of boolean values in INI presets

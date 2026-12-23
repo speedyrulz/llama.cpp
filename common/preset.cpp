@@ -274,6 +274,12 @@ static std::string parse_bool_arg(const common_arg & arg, const std::string & ke
             return common_arg_utils::is_truthy(value) ? "false" : "true";
         }
     }
+    // same for the LLAMA_ARG_NO_ variant of the env name
+    for (const auto & env : arg.get_env()) {
+        if (env == key && env != arg.env) {
+            return common_arg_utils::is_truthy(value) ? "false" : "true";
+        }
+    }
     // otherwise, not negated
     return value;
 }
