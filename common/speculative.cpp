@@ -3610,7 +3610,8 @@ common_speculative * common_speculative_init(common_params_speculative & params,
 
                 auto config_simple = common_ngram_simple_config {
                     /* .size_ngram = */ ngram_size_key,
-                    /* .size_mgram = */ mgram_size_value
+                    /* .size_mgram = */ mgram_size_value,
+                    /* .min_hits   = */ ngram_map.min_hits
                 };
                 auto state = std::make_unique<common_speculative_impl_ngram_simple>(
                     /* .params = */ config.params,

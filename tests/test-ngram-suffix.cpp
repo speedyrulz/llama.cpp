@@ -191,6 +191,40 @@ static void test_map_k_min_hits() {
     }
 }
 
+// ngram-simple drafts only when the key is in the history min_hits times
+static void test_simple_min_hits() {
+    for (const int32_t min_hits : { 1, 2, 3 }) {
+        common_params_speculative params;
+        params.types = { COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE };
+        params.ngram_simple.size_n   = 4;
+        params.ngram_simple.size_m   = 8;
+        params.ngram_simple.min_hits = min_hits;
+        common_speculative_ptr spec(common_speculative_init(params, 1));
+
+        tokens hist = { 1 }; // a match at position 0 is not used
+        common_speculative_begin(spec.get(), 0, hist);
+
+        for (int32_t i = 0; i < 6 * 40; ++i) {
+            if (i % 40 == 3) { // the key 100 .. 103 was seen once per earlier period
+                tokens out;
+                auto & dp = common_speculative_get_draft_params(spec.get(), 0);
+                dp.drafting = true;
+                dp.pos0     = hist.size();
+                dp.id_last  = 103;
+                dp.prompt   = &hist;
+                dp.result   = &out;
+                common_speculative_draft(spec.get());
+
+                assert(out.size() == (i / 40 >= min_hits ? 8 : 0));
+                for (size_t j = 0; j < out.size(); ++j) {
+                    assert(out[j] == 104 + (int32_t) j);
+                }
+            }
+            hist.push_back(100 + i % 40);
+        }
+    }
+}
+
 // the tokens kept by a context shift can be drafted from right after each shift
 static void test_map_shift(common_speculative_type type) {
     const int32_t n_ctx  = 512;
@@ -335,6 +369,7 @@ static void test_suffix_shift_shared() {
 
 int main() {
     test_map_k_min_hits();
+    test_simple_min_hits();
 
     test_map_shift(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K);
     test_map_shift(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V);

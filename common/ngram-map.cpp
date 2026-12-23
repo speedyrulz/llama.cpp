@@ -77,6 +77,7 @@ llama_tokens common_ngram_simple_draft(
 
     size_t match_pos = 0; // we ignore position 0, position 0 == no match
                           // search backwards, but skip the current match (we are currently there)
+    uint16_t n_hits = 0;
     for (size_t j = cur_len - n_draft_min - 1; j > 0; --j) {
         bool match = true;
         for (size_t k = 0; k < pattern.size(); ++k) {
@@ -86,11 +87,15 @@ llama_tokens common_ngram_simple_draft(
             }
         }
         if (match) {
-            match_pos = j;
-            break;
+            if (match_pos == 0) {
+                match_pos = j; // draft from the most recent match
+            }
+            if (++n_hits >= config.min_hits) {
+                break;
+            }
         }
     }
-    if (match_pos == 0) {
+    if (match_pos == 0 || n_hits < config.min_hits) {
         return draft_tokens;
     }
 
