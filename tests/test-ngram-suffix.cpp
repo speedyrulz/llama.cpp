@@ -1,5 +1,6 @@
 // tests the drafts of common_ngram_suffix against a brute-force search, at every position of random token streams
 
+#include "ngram-map.h"
 #include "ngram-suffix.h"
 
 #ifdef NDEBUG
@@ -170,7 +171,27 @@ static void test_random(uint32_t seed, int32_t n_min_match, int32_t n_draft) {
     printf("  seed %u, min match %d, n_draft %d: %d drafts, %d from the shared history\n", seed, n_min_match, n_draft, n_hits, n_from_shared);
 }
 
+// ngram-map-k drafts only once a key was seen min_hits times
+static void test_map_k_min_hits() {
+    common_ngram_map map(4, 8, true, 3);
+
+    tokens hist;
+    common_ngram_map_begin(map, hist);
+
+    tokens out;
+    for (int32_t i = 0; i < 6 * 40; ++i) {
+        if (i > 0 && i % 40 == 0) { // the same key once per period, first seen at 40
+            out.clear();
+            common_ngram_map_draft(map, hist, 100, out);
+            assert(out.size() == (i / 40 >= 4 ? 8 : 0));
+        }
+        hist.push_back(100 + i % 40);
+    }
+}
+
 int main() {
+    test_map_k_min_hits();
+
     test_random(1, 16, 32); // default
     test_random(2,  4,  7); // short matches: many hits and loops
     test_random(3, 20, 16); // min match between two of the fixed lengths

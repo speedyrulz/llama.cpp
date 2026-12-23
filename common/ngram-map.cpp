@@ -379,6 +379,13 @@ void common_ngram_map_draft(common_ngram_map & map,
     curr_key.key_num = (uint16_t) std::min((int) map.keys[key_offset].key_num + 1,
             (int) COMMON_NGRAM_MAX_VALUE_COUNT);
 
+    if (curr_key.key_num < map.min_hits) {
+        // not enough hits to consider this a good draft
+        LOG_DBG("%s: key_offset = %zu, key_num = %d, min_hits = %d, no draft\n", __func__,
+                key_offset, curr_key.key_num, map.min_hits);
+        return;
+    }
+
     if (map.key_only) {
         // simple mode:
         // Fill in the draft with the m tokens following the key.
@@ -395,13 +402,6 @@ void common_ngram_map_draft(common_ngram_map & map,
         map.last_draft_created   = true;
         map.last_draft_key_idx   = key_offset;
         map.last_draft_value_idx = 0; // value 0 is used for simple mode
-        return;
-    }
-
-    if (curr_key.key_num < map.min_hits) {
-        // not enough hits to consider this a good draft
-        LOG_DBG("%s: key_offset = %zu, key_num = %d, min_hits = %d, no draft\n", __func__,
-                key_offset, curr_key.key_num, map.min_hits);
         return;
     }
 
