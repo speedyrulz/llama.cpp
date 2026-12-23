@@ -1134,6 +1134,11 @@ bool IMatrixCollector::load_imatrix(const char * file_name) {
             if (e.values.empty()) {
                 e.values.resize(entry.sums.size(), 0.0f);
                 e.counts.resize(1, 0);
+            } else if (entry.sums.size() != e.values.size()) {
+                LOG_ERR("%s: mismatched sums size for %s: %zu != %zu\n",
+                    __func__, name.c_str(), entry.sums.size(), e.values.size());
+
+                return false;
             }
 
             for (size_t j = 0; j < entry.sums.size(); ++j) { e.values[j] += entry.sums[j] * chunk_size; }
