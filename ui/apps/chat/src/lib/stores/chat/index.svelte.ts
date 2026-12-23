@@ -1982,6 +1982,10 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 					) => {
 						truncated = finishReason === COMPACTION.FINISH_CUT;
 					},
+					// an error mid-stream does not reject on its own: half a summary is no summary
+					onError: (error: Error) => {
+						throw error;
+					},
 					onModel: (modelName: string) => {
 						summaryModel = modelName;
 						writeNode({ model: modelName });

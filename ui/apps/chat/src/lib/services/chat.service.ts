@@ -670,8 +670,14 @@ export class ChatService {
 								continue;
 							}
 
+							let hasError = false;
+
 							try {
-								const parsed: ApiChatCompletionStreamChunk = JSON.parse(data);
+								const parsed: ApiChatCompletionStreamChunk & Partial<ApiErrorResponse> =
+									JSON.parse(data);
+
+								hasError = !!parsed.error;
+
 								const choice = parsed.choices?.[0];
 
 								if (choice?.finish_reason) finishReason = choice.finish_reason;
@@ -723,6 +729,15 @@ export class ChatService {
 								processToolCallDelta(toolCalls);
 							} catch (e) {
 								console.error('Error parsing JSON chunk:', e);
+							}
+
+							// the generation failed after the stream had started, nothing is left to resume
+							if (hasError) {
+								if (conversationId) ChatService.clearStreamState(conversationId);
+
+								onError?.(await ChatService.parseErrorResponse(new Response(data)));
+
+								return;
 							}
 						}
 					}

@@ -13,7 +13,12 @@ import {
 	HTTP_STATUS,
 	STREAM_RESUME_RETRY_MS
 } from '#lib/constants/index.ts';
-import { MessageRole, MessageType, StreamConnectionState } from '#lib/enums/index.ts';
+import {
+	ErrorDialogType,
+	MessageRole,
+	MessageType,
+	StreamConnectionState
+} from '#lib/enums/index.ts';
 import { ChatService } from '#lib/services/chat.service.ts';
 import { DatabaseService } from '#lib/services/database.service.ts';
 import type { ChatActivityStore } from '#lib/stores/chat/activity.svelte.ts';
@@ -21,8 +26,13 @@ import type { ChatProcessingStore } from '#lib/stores/chat/processing.svelte.ts'
 // direct imports between stores, not via the barrel, to avoid circular deps
 import { conversationsStore } from '#lib/stores/conversations/index.svelte.ts';
 import { modelsStore } from '#lib/stores/models/index.svelte.ts';
-import type { ApiStreamSession, ChatMessageTimings, DatabaseMessage } from '#lib/types/index.ts';
-import { streamIdentity } from '#lib/utils/index.ts';
+import type {
+	ApiStreamSession,
+	ChatMessageTimings,
+	DatabaseMessage,
+	ErrorDialogState
+} from '#lib/types/index.ts';
+import { isAbortError, streamIdentity } from '#lib/utils/index.ts';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
 /**
@@ -47,6 +57,7 @@ export interface ChatStreamHost {
 		model?: string | null
 	): void;
 	clearChatStreaming(convId: string, messageId?: string): void;
+	showErrorDialog(state: ErrorDialogState | null): void;
 }
 
 export class ChatStreamManager {
@@ -414,9 +425,42 @@ export class ChatStreamManager {
 					});
 					cleanup();
 				},
-				(err: Error) => {
+				async (err: Error & { contextInfo?: ErrorDialogState['contextInfo'] }) => {
+					if (isAbortError(err)) {
+						cleanup();
+
+						return;
+					}
+
 					console.error('attachServerStream pipe error:', err);
+
+					// the generation failed and cannot be replayed again, keep what it produced. with a
+					// stream state left the next attach replays all of it, saving here would double it
+					if (
+						(streamedContent || streamedReasoningContent) &&
+						!ChatService.getStreamState(convId)
+					) {
+						const updates = {
+							content: existingContent + streamedContent,
+							reasoningContent:
+								(isAppendMode ? existingReasoning : '') + streamedReasoningContent || undefined
+						};
+
+						await DatabaseService.updateMessage(targetMessageId, updates).catch((e) =>
+							console.error('attachServerStream partial save failed:', e)
+						);
+						writeActive(updates);
+					}
+
 					cleanup();
+
+					if (convId === conversationsStore.activeConversation?.id) {
+						this.host.showErrorDialog({
+							contextInfo: err.contextInfo,
+							message: err.message,
+							type: ErrorDialogType.SERVER
+						});
+					}
 				},
 				(chunk: string) => {
 					streamedReasoningContent += chunk;

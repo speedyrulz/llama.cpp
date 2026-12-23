@@ -1,6 +1,11 @@
 import { COMPACTION } from '#lib/constants/index.ts';
 import { AttachmentType, MessageRole, MessageType } from '#lib/enums/index.ts';
-import type { DatabaseMessage } from '#lib/types/index.ts';
+import { ChatService } from '#lib/services/chat.service.ts';
+import { DatabaseService } from '#lib/services/database.service.ts';
+import { agenticStore } from '#lib/stores/agentic/index.svelte.ts';
+import { chatStore } from '#lib/stores/chat/index.svelte.ts';
+import { conversationsStore } from '#lib/stores/conversations/index.svelte.ts';
+import type { DatabaseConversation, DatabaseMessage } from '#lib/types/index.ts';
 import {
 	canCompactMessages,
 	compactionCut,
@@ -14,7 +19,7 @@ import {
 	sliceAtLastCompaction,
 	toolActivityOf
 } from '#lib/utils/index.ts';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const CONV_ID = 'conv';
 
@@ -513,5 +518,55 @@ describe('overflowKeptSteps', () => {
 
 		expect(overflowKeptSteps(single, 2)).toBe(0);
 		expect(canCompactMessages(single, overflowKeptSteps(single, 2))).toBe(true);
+	});
+});
+
+describe('regenerateCompaction', () => {
+	// regenerates the summary of a node while the server answers with `body`, returns what was stored
+	const regenerate = async (body: BodyInit) => {
+		const messages = Array.from({ length: 12 }, (_, i) =>
+			makeMessage(`m${i}`, i % 2 ? MessageRole.ASSISTANT : MessageRole.USER, 'text')
+		);
+
+		messages.forEach((m, i) => (m.parent = messages[i - 1]?.id ?? null));
+
+		const node = { ...makeCompactionNode('node', 'old summary'), parent: messages.at(-1)!.id };
+		const update = vi.spyOn(DatabaseService, 'updateMessage').mockResolvedValue();
+
+		vi.spyOn(conversationsStore, 'activeConversation', 'get').mockReturnValue({
+			id: CONV_ID
+		} as DatabaseConversation);
+		vi.spyOn(DatabaseService, 'getConversationMessages').mockResolvedValue([...messages, node]);
+		vi.spyOn(agenticStore, 'requestFor').mockResolvedValue({ messages: [], tools: [] });
+		vi.spyOn(ChatService, 'cancelServerStream').mockResolvedValue();
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => new Response(body))
+		);
+		await chatStore.regenerateCompaction('node');
+
+		return update;
+	};
+	const half = 'data: {"choices":[{"delta":{"content":"half a sum"}}]}\n\n';
+
+	beforeEach(() => {
+		vi.stubGlobal('localStorage', { getItem: () => null, removeItem() {}, setItem() {} });
+	});
+
+	afterEach(() => {
+		chatStore.dismissErrorDialog();
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
+
+	it('keeps the old summary and shows the error when the generation fails', async () => {
+		const update = await regenerate(`${half}data: {"error":{"code":500,"message":"boom"}}\n\n`);
+
+		expect(update).toHaveBeenCalledOnce();
+		expect(update).toHaveBeenCalledWith(
+			'node',
+			expect.objectContaining({ content: 'old summary' })
+		);
+		expect(chatStore.errorDialogState).toMatchObject({ message: 'boom' });
 	});
 });
