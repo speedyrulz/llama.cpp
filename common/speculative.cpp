@@ -215,6 +215,9 @@ struct common_speculative_impl {
 
     virtual void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) = 0;
 
+    // (optional) the positions of the sequence were shifted by delta
+    virtual void shift(llama_seq_id /*seq_id*/, llama_pos /*delta*/) {}
+
     // (optional) serialize/restore per-seq internal state (e.g. eagle3's deferred boundary).
     virtual bool get_state(llama_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) const { return false; }
     virtual void set_state(llama_seq_id /*seq_id*/, const std::vector<uint8_t> & /*data*/) {}
@@ -2584,6 +2587,16 @@ struct common_speculative_impl_ngram_map_k : public common_speculative_impl {
         common_ngram_map_begin(config[seq_id], prompt);
     }
 
+    void shift(llama_seq_id seq_id, llama_pos delta) override {
+        if (delta == 0) {
+            return;
+        }
+
+        // the indices of the map point at other tokens now: start again with an empty map
+        const common_ngram_map & map = config[seq_id];
+        config[seq_id] = common_ngram_map(map.size_key, map.size_value, map.key_only, map.min_hits);
+    }
+
     bool process(const common_batch & /*batch*/) override {
         // TODO: implement
         return true;
@@ -2989,6 +3002,15 @@ struct common_speculative_impl_ngram_suffix : public common_speculative_impl {
 
         n_last[seq_id]    = 0;
         last_full[seq_id] = 0;
+    }
+
+    void shift(llama_seq_id seq_id, llama_pos delta) override {
+        if (delta == 0) {
+            return;
+        }
+
+        // the conversation goes on: index it again, but do not add it to the shared history
+        index[seq_id].reset();
     }
 
     bool process(const common_batch & /*batch*/) override {
@@ -3709,6 +3731,16 @@ void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, co
         common_time_meas tm(impl->t_begin_us, !impl->gen_perf);
         impl->begin(seq_id, prompt);
         impl->n_call_begin++;
+    }
+}
+
+void common_speculative_shift(common_speculative * spec, llama_seq_id seq_id, llama_pos delta) {
+    if (spec == nullptr) {
+        return;
+    }
+
+    for (auto & impl : spec->impls) {
+        impl->shift(seq_id, delta);
     }
 }
 

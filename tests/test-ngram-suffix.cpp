@@ -2,11 +2,13 @@
 
 #include "ngram-map.h"
 #include "ngram-suffix.h"
+#include "speculative.h"
 
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <random>
@@ -189,8 +191,111 @@ static void test_map_k_min_hits() {
     }
 }
 
+// the tokens kept by a context shift can be drafted from right after each shift
+static void test_map_shift(common_speculative_type type) {
+    const int32_t n_ctx  = 512;
+    const int32_t period = 90; // not a divisor of the discarded length
+
+    common_params_speculative params;
+    params.types = { type };
+    common_speculative_ptr spec(common_speculative_init(params, 1));
+
+    tokens hist;
+    common_speculative_begin(spec.get(), 0, hist);
+
+    int32_t n_shifts = 0;
+    bool    shifted  = false;
+    for (int32_t pos = 0; n_shifts < 5 || shifted; ++pos) {
+        if ((int32_t) hist.size() == n_ctx) {
+            const int32_t n_discard = (n_ctx - 1)/2;
+            hist.erase(hist.begin() + 1, hist.begin() + 1 + n_discard);
+            common_speculative_shift(spec.get(), 0, -n_discard);
+            common_speculative_begin(spec.get(), 0, hist);
+            n_shifts++;
+            shifted = true;
+        }
+
+        tokens out;
+        auto & dp = common_speculative_get_draft_params(spec.get(), 0);
+        dp.drafting = true;
+        dp.pos0     = hist.size();
+        dp.id_last  = 100 + pos % period;
+        dp.prompt   = &hist;
+        dp.result   = &out;
+        common_speculative_draft(spec.get());
+
+        for (size_t i = 0; i < out.size(); ++i) {
+            assert(out[i] == 100 + (pos + 1 + (int32_t) i) % period);
+        }
+        if (shifted) {
+            assert(!out.empty());
+            shifted = false;
+        }
+        if (!out.empty()) {
+            common_speculative_accept(spec.get(), 0, out.size());
+        }
+
+        hist.push_back(100 + pos % period);
+    }
+}
+
+// the context shifts of a conversation do not push the earlier conversations out of the shared history
+static void test_suffix_shift_shared() {
+    const int32_t n_ctx = 512;
+
+    common_params_speculative params;
+    params.types = { COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX };
+    params.ngram_suffix.n_shared = 4*n_ctx;
+    common_speculative_ptr spec(common_speculative_init(params, 1));
+
+    std::mt19937 rng(4);
+    tokens first;
+    for (int32_t i = 0; i < 200; ++i) {
+        first.push_back(rng() % 30000);
+    }
+    common_speculative_begin(spec.get(), 0, first);
+
+    tokens hist = { 1 };
+    common_speculative_begin(spec.get(), 0, hist);
+
+    auto draft = [&](const tokens & prompt, llama_token id_last) {
+        tokens out;
+        auto & dp = common_speculative_get_draft_params(spec.get(), 0);
+        dp.drafting = true;
+        dp.pos0     = prompt.size();
+        dp.id_last  = id_last;
+        dp.prompt   = &prompt;
+        dp.result   = &out;
+        common_speculative_draft(spec.get());
+        return out;
+    };
+
+    for (int32_t n_shifts = 0; n_shifts < 20; ++n_shifts) {
+        while ((int32_t) hist.size() < n_ctx) {
+            hist.push_back(rng() % 30000);
+        }
+        draft(hist, 0);
+
+        const int32_t n_discard = (n_ctx - 1)/2;
+        hist.erase(hist.begin() + 1, hist.begin() + 1 + n_discard);
+        common_speculative_shift(spec.get(), 0, -n_discard);
+        common_speculative_begin(spec.get(), 0, hist);
+    }
+
+    // quote the first conversation
+    hist.insert(hist.end(), first.begin() + 50, first.begin() + 90);
+    const tokens out = draft(hist, first[90]);
+    assert(!out.empty());
+    assert(std::equal(out.begin(), out.end(), first.begin() + 91));
+}
+
 int main() {
     test_map_k_min_hits();
+
+    test_map_shift(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K);
+    test_map_shift(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V);
+
+    test_suffix_shift_shared();
 
     test_random(1, 16, 32); // default
     test_random(2,  4,  7); // short matches: many hits and loops

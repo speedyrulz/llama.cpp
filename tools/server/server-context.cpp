@@ -4287,6 +4287,11 @@ private:
                     slot.prompt.tokens.insert(new_tokens);
                 }
 
+                if (slot.can_speculate()) {
+                    common_speculative_shift(spec.get(), slot.id, -n_discard);
+                    common_speculative_begin(spec.get(), slot.id, slot.prompt.tokens.get_text_tokens());
+                }
+
                 slot.truncated = true;
             }
         });
