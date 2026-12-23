@@ -1,5 +1,6 @@
 #include "llama-io.h"
 #include "llama-kv-cache.h"
+#include "llama-memory-recurrent.h"
 #include "llama-model.h"
 
 #include <algorithm>
@@ -394,6 +395,29 @@ int main() {
             test_io_read io(io_empty.data);
             kv.state_read(io, 0, 0);
             GGML_ASSERT(kv.seq_pos_max(0) == -1 && kv.seq_pos_max(1) == 3);
+        }
+    }
+
+    // a negative seq_id matches any sequence
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_MAMBA, llama_model_default_params()));
+        init_model(*model, 1);
+
+        llama_memory_recurrent rs(*model, false, GGML_TYPE_F32, GGML_TYPE_F32, false, 2, 2, 0, false,
+                [](int32_t) { return false; });
+
+        for (int i = 0; i < 2; ++i) {
+            GGML_ASSERT(rs.find_slot(test_ubatch(0, 0, 8).ubatch));
+            GGML_ASSERT(rs.find_slot(test_ubatch(1, 0, 4).ubatch));
+            GGML_ASSERT(rs.seq_pos_max(0) == 7 && rs.seq_pos_max(1) == 3);
+
+            // a part of every sequence cannot be removed
+            GGML_ASSERT(!rs.seq_rm(-1, 2, -1));
+            GGML_ASSERT(!rs.seq_rm(2, -1, -1));
+            GGML_ASSERT(rs.seq_pos_max(0) == 7 && rs.seq_pos_max(1) == 3);
+
+            GGML_ASSERT(rs.seq_rm(-1, -1, -1));
+            GGML_ASSERT(rs.seq_pos_max(0) == -1 && rs.seq_pos_max(1) == -1);
         }
     }
 
