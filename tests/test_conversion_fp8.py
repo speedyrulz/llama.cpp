@@ -1143,6 +1143,9 @@ class TestLoraConversion(unittest.TestCase):
                 with self.subTest(name, weights=base_tensors is not None):
                     self.convert({"architectures": [name], "moe_intermediate_size": 8, **config}, base_tensors)
 
+    def test_base_with_engram(self):
+        self.convert({"architectures": ["HYV4FlashForCausalLM"], "moe_intermediate_size": 8, "layer_types": ["sparse_attention"], "engram_layer_ids": [1]})
+
     def test_scaling(self):
         # the expected factors are the ones of PEFT
         for config, scaling in (
