@@ -3518,6 +3518,9 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         }
     }
 
+    // the output is laid out with the default alignment
+    gguf_remove_key(ctx_out.get(), GGUF_KEY_GENERAL_ALIGNMENT);
+
     // first layer without its own kv cache
     int n_unused_kv_from = -1;
     {

@@ -1080,6 +1080,22 @@ static void test_type_flags_fallback(testing & t, const fixture & f) {
     t.assert_equal("--output-tensor-type falls back", std::string("q8_0"), type_name_of(run, "output.weight"));
 }
 
+static void test_alignment_key(testing & t, const fixture & f) {
+    // the output is written with the default alignment, so it must not claim another one
+    llama_model_kv_override overrides[2] = {};
+    overrides[0].tag     = LLAMA_KV_OVERRIDE_TYPE_INT;
+    overrides[0].val_i64 = 64;
+    snprintf(overrides[0].key, sizeof(overrides[0].key), "%s", GGUF_KEY_GENERAL_ALIGNMENT);
+    llama_model_quantize_params params = llama_model_quantize_default_params();
+    params.kv_overrides = overrides;
+    const quant_run run = quantize(f.fname_model, f.fname_out, {}, params);
+    t.assert_equal("quantize succeeds", 0u, run.rc);
+
+    const gguf_init_params gparams = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+    gguf_context_ptr ctx(gguf_init_from_file(f.fname_out.c_str(), gparams));
+    t.assert_true("the output has no alignment key", ctx && gguf_find_key(ctx.get(), GGUF_KEY_GENERAL_ALIGNMENT) < 0);
+}
+
 static void test_probed_file(testing & t, const fixture & f) {
     const auto errors = probe_errors(f);
     t.assert_equal("a run with dKL probes logs a measured score per scored tensor", scored_names(f).size(), errors.size());
@@ -1526,6 +1542,7 @@ static int run_tests(testing & t, const std::filesystem::path & dir) {
     t.test("needs_scale_pin",      [&](testing & t) { test_needs_scale_pin(t, f); });
     t.test("output_is_input",      [&](testing & t) { test_output_is_input(t, f); });
     t.test("type_flags_fallback",  [&](testing & t) { test_type_flags_fallback(t, f); });
+    t.test("alignment_key",        [&](testing & t) { test_alignment_key(t, f); });
     t.test("probed_file",          [&](testing & t) { test_probed_file(t, f); });
     t.test("unprobed_rule",        [&](testing & t) { test_unprobed_rule(t, f); });
     t.test("probe_key",            [&](testing & t) { test_probe_key(t, f); });

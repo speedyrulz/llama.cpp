@@ -193,6 +193,8 @@ struct lora_merge_ctx {
     void run_merge() {
         // prepare metadata
         gguf_set_kv(ctx_out, base_model.ctx_gguf);
+        // the output is laid out with the default alignment
+        gguf_remove_key(ctx_out, GGUF_KEY_GENERAL_ALIGNMENT);
         // output is forced to f16 for now
         gguf_set_val_u32(ctx_out, "general.file_type", LLAMA_FTYPE_MOSTLY_F16);
 
