@@ -1734,7 +1734,11 @@ bool gguf_write_to_file(const struct gguf_context * ctx, const char * fname, boo
         GGML_LOG_ERROR("%s: failed to write GGUF data into '%s'\n", __func__, fname);
     }
 
-    fclose(file);
+    // buffered data is only written here, e.g. a full disk may not be reported before
+    if (fclose(file) != 0) {
+        GGML_LOG_ERROR("%s: failed to close file '%s' after writing GGUF data\n", __func__, fname);
+        return false;
+    }
     return success;
 }
 

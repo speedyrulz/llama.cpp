@@ -1483,6 +1483,20 @@ static std::pair<int, int> test_gguf_set_kv(ggml_backend_dev_t dev, const unsign
     return std::make_pair(npass, ntest);
 }
 
+#ifdef __linux__
+// small files fit in the stdio buffer, the write error is only reported when the file is closed
+static std::pair<int, int> test_write_disk_full() {
+    struct gguf_context * gguf_ctx = gguf_init_empty();
+    gguf_set_val_u32(gguf_ctx, "my_key", 1);
+
+    const bool ok = !gguf_write_to_file(gguf_ctx, "/dev/full", /*only_meta =*/ true);
+    printf("%s: %s\n\n", __func__, ok ? "\033[1;32mOK\033[0m" : "\033[1;31mFAIL\033[0m");
+
+    gguf_free(gguf_ctx);
+    return std::make_pair(ok ? 1 : 0, 1);
+}
+#endif // __linux__
+
 static void print_usage() {
     printf("usage: test-gguf [seed]\n");
     printf("  if no seed is unspecified then a random seed is used\n");
@@ -1508,6 +1522,13 @@ int main(int argc, char ** argv) {
         npass += result.first;
         ntest += result.second;
     }
+#ifdef __linux__
+    {
+        std::pair<int, int> result = test_write_disk_full();
+        npass += result.first;
+        ntest += result.second;
+    }
+#endif // __linux__
 
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
