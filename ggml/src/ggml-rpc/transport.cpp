@@ -8,6 +8,7 @@
 #  endif
 #  include <windows.h>
 #  include <winsock2.h>
+#  include <ws2tcpip.h>
 #else
 #  include <arpa/inet.h>
 #  include <sys/socket.h>
@@ -16,7 +17,11 @@
 #  include <netinet/tcp.h>
 #  include <netdb.h>
 #  include <unistd.h>
+#  include <fcntl.h>
+#  include <poll.h>
+#  include <sys/time.h>
 #endif
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -44,6 +49,13 @@ typedef SOCKET sockfd_t;
 using ssize_t = __int64;
 #else
 typedef int sockfd_t;
+#endif
+
+// a peer that disconnects must not kill the process with SIGPIPE
+#ifdef MSG_NOSIGNAL
+static constexpr int SEND_FLAGS = MSG_NOSIGNAL;
+#else
+static constexpr int SEND_FLAGS = 0;
 #endif
 
 #ifdef GGML_RPC_RDMA
@@ -815,7 +827,7 @@ bool socket_t::impl::send_data(const void * data, size_t size) {
     size_t bytes_sent = 0;
     while (bytes_sent < size) {
         size_t size_to_send = std::min(size - bytes_sent, MAX_CHUNK_SIZE);
-        ssize_t n = send(fd, (const char *)data + bytes_sent, size_to_send, 0);
+        ssize_t n = send(fd, (const char *)data + bytes_sent, size_to_send, SEND_FLAGS);
         if (n < 0) {
             LOG_ERROR("send failed (bytes_sent=%zu, size_to_send=%zu)\n",
                            bytes_sent, size_to_send);
@@ -1004,17 +1016,77 @@ static bool set_reuse_addr(sockfd_t sockfd) {
     return ret == 0;
 }
 
-socket_ptr socket_t::accept() {
+static bool set_non_blocking(sockfd_t sockfd, bool enable) {
+#ifdef _WIN32
+    u_long mode = enable ? 1 : 0;
+    return ioctlsocket(sockfd, FIONBIO, &mode) == 0;
+#else
+    int flags = fcntl(sockfd, F_GETFL, 0);
+    return flags >= 0 && fcntl(sockfd, F_SETFL, enable ? flags | O_NONBLOCK : flags & ~O_NONBLOCK) == 0;
+#endif
+}
+
+// returns false on timeout or error
+static bool wait_socket(sockfd_t sockfd, short events, int timeout_ms) {
+#ifdef _WIN32
+    WSAPOLLFD pfd = { sockfd, events, 0 };
+    return WSAPoll(&pfd, 1, timeout_ms) > 0;
+#else
+    struct pollfd pfd = { sockfd, events, 0 };
+    return poll(&pfd, 1, timeout_ms) > 0;
+#endif
+}
+
+static bool connect_with_timeout(sockfd_t sockfd, const struct sockaddr * addr, socklen_t addr_len, int timeout_ms) {
+    if (timeout_ms < 0) {
+        return ::connect(sockfd, addr, addr_len) == 0;
+    }
+    if (!set_non_blocking(sockfd, true)) {
+        return false;
+    }
+    if (::connect(sockfd, addr, addr_len) != 0) {
+#ifdef _WIN32
+        const bool in_progress = WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+        const bool in_progress = errno == EINPROGRESS;
+#endif
+        int       err     = 0;
+        socklen_t err_len = sizeof(err);
+        if (!in_progress || !wait_socket(sockfd, POLLOUT, timeout_ms) ||
+            getsockopt(sockfd, SOL_SOCKET, SO_ERROR, (char *)&err, &err_len) != 0 || err != 0) {
+            return false;
+        }
+    }
+    return set_non_blocking(sockfd, false);
+}
+
+void socket_t::set_recv_timeout(int timeout_ms) {
+#ifdef _WIN32
+    DWORD tv = timeout_ms;
+#else
+    struct timeval tv = {};
+    tv.tv_sec  = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+#endif
+    setsockopt(pimpl->fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+}
+
+socket_ptr socket_t::accept(int timeout_ms) {
+    if (timeout_ms >= 0 && !wait_socket(pimpl->fd, POLLIN, timeout_ms)) {
+        return nullptr;
+    }
     auto client_socket_fd = ::accept(pimpl->fd, NULL, NULL);
     if (!is_valid_fd(client_socket_fd)) {
         return nullptr;
     }
+    // owns the descriptor, so it is closed on failure
+    socket_ptr result(new socket_t(std::make_unique<impl>(client_socket_fd, true)));
     if (!set_no_delay(client_socket_fd)) {
         LOG_ERROR("Failed to set TCP_NODELAY\n");
         return nullptr;
     }
     LOG_DBG("[%s] accepted client connection\n", __func__);
-    return socket_ptr(new socket_t(std::make_unique<impl>(client_socket_fd, true)));
+    return result;
 }
 
 socket_ptr socket_t::create_server(const char * host, int port) {
@@ -1022,6 +1094,8 @@ socket_ptr socket_t::create_server(const char * host, int port) {
     if (!is_valid_fd(sockfd)) {
         return nullptr;
     }
+    // owns the descriptor, so it is closed on failure
+    socket_ptr result(new socket_t(std::make_unique<impl>(sockfd)));
     if (!set_reuse_addr(sockfd)) {
         LOG_ERROR("Failed to set SO_REUSEADDR\n");
         return nullptr;
@@ -1042,14 +1116,16 @@ socket_ptr socket_t::create_server(const char * host, int port) {
         return nullptr;
     }
     LOG_DBG("[%s] listening on %s:%d\n", __func__, host, port);
-    return socket_ptr(new socket_t(std::make_unique<impl>(sockfd)));
+    return result;
 }
 
-socket_ptr socket_t::connect(const char * host, int port) {
+socket_ptr socket_t::connect(const char * host, int port, int timeout_ms) {
     auto sockfd = socket(AF_INET, SOCK_STREAM, 0);
     if (!is_valid_fd(sockfd)) {
         return nullptr;
     }
+    // owns the descriptor, so a failed attempt is closed and cannot complete later
+    socket_ptr result(new socket_t(std::make_unique<impl>(sockfd)));
     if (!set_no_delay(sockfd)) {
         LOG_ERROR("Failed to set TCP_NODELAY\n");
         return nullptr;
@@ -1063,11 +1139,11 @@ socket_ptr socket_t::connect(const char * host, int port) {
         return nullptr;
     }
     memcpy(&addr.sin_addr.s_addr, server->h_addr, server->h_length);
-    if (::connect(sockfd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    if (!connect_with_timeout(sockfd, (struct sockaddr *)&addr, sizeof(addr), timeout_ms)) {
         return nullptr;
     }
     LOG_DBG("[%s] connected to %s:%d\n", __func__, host, port);
-    return socket_ptr(new socket_t(std::make_unique<impl>(sockfd)));
+    return result;
 }
 
 #ifdef _WIN32

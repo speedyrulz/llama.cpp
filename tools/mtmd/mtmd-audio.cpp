@@ -1810,7 +1810,8 @@ bool mtmd_audio_preprocessor_gemma4a::process(const float *                 samp
         const int hop = hparams.audio_hop_len;
         const int n_with_left = (int)chunk_len + pad_left;
         // PyTorch: unfold(size=frame_length+1, step=hop) on semicausal-padded waveform
-        const int64_t pt_frames = (n_with_left - (hparams.audio_window_len + 1)) / hop + 1;
+        // a chunk of 1 sample would give 0 frames
+        const int64_t pt_frames = std::max(1, (n_with_left - (hparams.audio_window_len + 1)) / hop + 1);
         const int64_t n_padded_needed = (pt_frames - 1) * hop + fft_size;
         const int total_pad = std::max((int)(n_padded_needed - (int)chunk_len), pad_left);
         std::vector<float> padded_samples(total_pad + chunk_len, 0.0f);
@@ -1910,6 +1911,9 @@ bool mtmd_audio_preprocessor_parakeet::process(const float * samples,
         {
             const double eps = 1e-5;
             int valid_frames = n_cur / hparams.audio_hop_len;
+            if (valid_frames < 2) {
+                return false; // the variance needs at least 2 frames
+            }
 
             for (int j = 0; j < out_full.n_mel; j++) {
                 double sum = 0.0;

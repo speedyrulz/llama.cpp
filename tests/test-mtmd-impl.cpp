@@ -127,6 +127,24 @@ MAKE_TEST(test_pixtral_resize_opencv) {
     t.assert_true("placeholder", placeholder.entries.at(0).is_placeholder());
 }
 
+MAKE_TEST(test_image_preprocessor_idefics3_thin) {
+    mtmd_model model = {};
+    auto & hp = model.hparams;
+    hp.image_size         = 512;
+    hp.image_longest_edge = 2048;
+    hp.image_min_pixels   = -1;
+    hp.image_max_pixels   = -1;
+
+    mtmd_image_preprocessor_idefics3 preproc(&model);
+    for (const mtmd_image_size size : { mtmd_image_size{4000, 1}, mtmd_image_size{1, 4000} }) {
+        mtmd_image_u8 img;
+        img.set_size(size, false);
+        const auto out = preproc.preprocess(img);
+        t.assert_equal("grid_x", size.width  > 1 ? 4 : 1, out.grid_x);
+        t.assert_equal("grid_y", size.height > 1 ? 4 : 1, out.grid_y);
+    }
+}
+
 MAKE_TEST(test_image_preprocessor_dyn_size) {
     // { patch_size, image size, expected size }
     // a side that is an even number plus .5 merged patches rounds down, like Python round() in smart_resize
@@ -1042,6 +1060,45 @@ MAKE_TEST(test_audio_preprocessor_qwen3a_tail) {
             t.assert_equal("frames for " + name, expected[i], out.entries[i].nx());
             t.assert_equal("mel bins for " + name, 128, out.entries[i].ny());
         }
+    }
+}
+
+// a last chunk of 1 sample must not fail the whole clip
+MAKE_TEST(test_audio_preprocessor_gemma4a_tail) {
+    mtmd_model model = {};
+    auto & hp = model.hparams;
+    hp.n_mel_bins        = 128;
+    hp.audio_sample_rate = 16000;
+    hp.audio_n_fft       = 512;
+    hp.audio_window_len  = 320;
+    hp.audio_hop_len     = 160;
+
+    mtmd_audio_preprocessor_gemma4a preproc(&model);
+    preproc.initialize();
+    for (const auto & [n_samples, expected] : std::vector<std::pair<size_t, size_t>>{ {480000, 1}, {480001, 2}, {480002, 2} }) {
+        const std::vector<float> samples(n_samples, 0.1f);
+        t.assert_equal("chunks for " + std::to_string(n_samples) + " samples", expected, preproc.preprocess(samples.data(), samples.size()).entries.size());
+    }
+}
+
+// clips below 2 frames cannot be normalized
+MAKE_TEST(test_audio_preprocessor_parakeet_short) {
+    mtmd_model model = {};
+    auto & hp = model.hparams;
+    hp.n_mel_bins        = 80;
+    hp.audio_sample_rate = 16000;
+    hp.audio_n_fft       = 512;
+    hp.audio_window_len  = 400;
+    hp.audio_hop_len     = 160;
+    hp.audio_chunk_len   = 30;
+    hp.mel_filters.assign(80 * 257, 1.0f);
+    hp.window.assign(400, 1.0f);
+
+    mtmd_audio_preprocessor_parakeet preproc(&model);
+    preproc.initialize();
+    for (const auto & [n_samples, expected] : std::vector<std::pair<size_t, size_t>>{ {100, 0}, {319, 0}, {320, 1} }) {
+        const std::vector<float> samples(n_samples, 0.1f);
+        t.assert_equal("entries for " + std::to_string(n_samples) + " samples", expected, preproc.preprocess(samples.data(), samples.size()).entries.size());
     }
 }
 

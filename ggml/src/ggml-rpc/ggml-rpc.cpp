@@ -280,7 +280,7 @@ struct rpc_msg_comm_init_req {
 };
 
 struct rpc_msg_comm_init_rsp {
-    uint8_t ok;
+    uint8_t ok; // 0: failed, 1: joined, 2: already part of a communicator
 };
 
 struct rpc_msg_comm_allreduce_req {
@@ -1774,6 +1774,7 @@ bool rpc_server::deserialize_tensors(struct ggml_context * ctx, const rpc_tensor
     };
     for (uint32_t i = 0; i < n_tensors; i++) {
         const rpc_tensor & wire = tensors[i];
+        const uint64_t id = wire.id; // wire can be misaligned, do not bind a reference to its fields
         ggml_tensor * result = deserialize_tensor(ctx, &wire);
         if (result == nullptr) {
             return false;
@@ -1782,7 +1783,7 @@ bool rpc_server::deserialize_tensors(struct ggml_context * ctx, const rpc_tensor
             LOG_ERROR("[%s] tensor %u (id=%" PRIu64 ") has a data pointer but no buffer\n", __func__, i, wire.id);
             return false;
         }
-        if (wire.id == 0 || !tensor_idx.emplace(wire.id, i).second) {
+        if (id == 0 || !tensor_idx.emplace(id, i).second) {
             LOG_ERROR("[%s] tensor %u has a zero or duplicate id %" PRIu64 "\n", __func__, i, wire.id);
             return false;
         }
@@ -2120,7 +2121,14 @@ bool rpc_server::set_tensor(socket_ptr sock, uint64_t input_size) {
         fs::path cache_file = fs::path(cache_dir) / hash_str;
         std::ofstream ofs(cache_file, std::ios::binary);
         ofs.write((const char *)data.data(), size);
-        LOG_INFO("[%s] saved to '%s'\n", __func__, cache_file.string().c_str());
+        ofs.close();
+        if (ofs) {
+            LOG_INFO("[%s] saved to '%s'\n", __func__, cache_file.string().c_str());
+        } else {
+            LOG_WARN("[%s] failed to save '%s'\n", __func__, cache_file.string().c_str());
+            std::error_code ec;
+            fs::remove(cache_file, ec);
+        }
         ggml_backend_tensor_set(tensor, data.data(), offset, size);
         return true;
     }
@@ -2180,10 +2188,18 @@ bool rpc_server::get_cached_file(uint64_t hash, std::vector<uint8_t> & data) {
     }
     std::ifstream ifs(cache_file, std::ios::binary);
     ifs.seekg(0, std::ios::end);
+    if (!ifs) {
+        return false;
+    }
     size_t size = ifs.tellg();
     ifs.seekg(0, std::ios::beg);
     data.resize(size);
     ifs.read((char *)data.data(), size);
+    // the file can be incomplete, e.g. if the server was killed while writing it
+    if (!ifs || fnv_hash(data.data(), size) != hash) {
+        LOG_WARN("[%s] ignoring corrupted cache file '%s'\n", __func__, cache_file.string().c_str());
+        return false;
+    }
     return true;
 }
 
@@ -2381,7 +2397,8 @@ bool rpc_server::graph_recompute(const rpc_msg_graph_recompute_req & request) {
     if (device >= backends.size()) {
         return false;
     }
-    auto it = stored_graphs[device].find(request.uid);
+    const uint64_t uid = request.uid; // the field is misaligned, do not bind a reference to it
+    auto it = stored_graphs[device].find(uid);
     if (it == stored_graphs[device].end() || it->second.graph == nullptr) {
         LOG_ERROR("[%s] device: %u, graph with uid %" PRIu64 " not found\n", __func__, device, request.uid);
         return false;
@@ -2433,6 +2450,13 @@ static bool comm_caps_handshake(const socket_ptr & peer, bool recv_first) {
     return true;
 }
 
+// Limits for joining a communicator. Without them a peer that cannot be reached blocks the server
+// forever, and the client never falls back. Rank 0 waits longer than the other ranks try to connect.
+static constexpr int COMM_ACCEPT_TIMEOUT_MS  = 15000;
+static constexpr int COMM_CONNECT_TIMEOUT_MS = 5000;
+// Limit of a single attempt: WSAPoll does not report a refused connection before Windows 10 version 2004.
+static constexpr int COMM_CONNECT_ATTEMPT_MS = 1000;
+
 // The comm link between servers uses the same caps negotiation as the client HELLO,
 // so it gets the same transport upgrades (e.g. RDMA).
 bool rpc_server::comm_init(const rpc_msg_comm_init_req & request, rpc_msg_comm_init_rsp & response) {
@@ -2443,7 +2467,7 @@ bool rpc_server::comm_init(const rpc_msg_comm_init_req & request, rpc_msg_comm_i
     const uint32_t dev_id = request.device;
     comm_state & state = comm_states[dev_id];
     if (state.allreduce_fn != nullptr) {
-        response.ok = 1;
+        response.ok = 2;
         return true;
     }
 
@@ -2461,23 +2485,31 @@ bool rpc_server::comm_init(const rpc_msg_comm_init_req & request, rpc_msg_comm_i
         // Each peer sends its rank because peers may connect in any order.
         state.peers.resize(request.world - 1);
         for (uint32_t i = 1; i < request.world; i++) {
-            socket_ptr peer = srv->accept();
+            socket_ptr peer = srv->accept(COMM_ACCEPT_TIMEOUT_MS);
+            if (peer == nullptr) {
+                LOG_ERROR("[%s] no peer connected to comm port %u\n", __func__, request.port);
+                state.peers.clear();
+                return true;
+            }
+            peer->set_recv_timeout(COMM_ACCEPT_TIMEOUT_MS);
             uint32_t peer_rank = 0;
-            if (peer == nullptr || !comm_caps_handshake(peer, /*recv_first =*/ true) ||
+            if (!comm_caps_handshake(peer, /*recv_first =*/ true) ||
                 !peer->recv_data(&peer_rank, sizeof(peer_rank)) ||
                 peer_rank == 0 || peer_rank >= request.world || state.peers[peer_rank - 1] != nullptr) {
                 LOG_ERROR("[%s] bad peer connection (rank %u)\n", __func__, peer_rank);
                 state.peers.clear();
                 return true;
             }
+            peer->set_recv_timeout(0);
             state.peers[peer_rank - 1] = std::move(peer);
         }
     } else {
         const std::string host(request.host, strnlen(request.host, sizeof(request.host)));
         socket_ptr peer;
         // rank 0 may not be listening yet, retry for a few seconds
-        for (int i = 0; i < 100 && peer == nullptr; i++) {
-            peer = socket_t::connect(host.c_str(), request.port);
+        const auto t_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(COMM_CONNECT_TIMEOUT_MS);
+        while (peer == nullptr && std::chrono::steady_clock::now() < t_end) {
+            peer = socket_t::connect(host.c_str(), request.port, COMM_CONNECT_ATTEMPT_MS);
             if (peer == nullptr) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
@@ -2486,10 +2518,12 @@ bool rpc_server::comm_init(const rpc_msg_comm_init_req & request, rpc_msg_comm_i
             LOG_ERROR("[%s] failed to connect to peer %s:%u\n", __func__, host.c_str(), request.port);
             return true;
         }
+        peer->set_recv_timeout(COMM_ACCEPT_TIMEOUT_MS);
         if (!comm_caps_handshake(peer, /*recv_first =*/ false) ||
             !peer->send_data(&request.rank, sizeof(request.rank)) || !peer->flush()) {
             return true;
         }
+        peer->set_recv_timeout(0);
         state.peers.push_back(std::move(peer));
     }
 
@@ -3247,8 +3281,12 @@ static void * ggml_backend_rpc_comm_init(ggml_backend_t * backends, size_t n_bac
         }
     }
     if (!ok) {
-        for (const auto & rank : ranks) {
-            rank.dispatcher->busy_spin_release();
+        for (size_t i = 0; i < n_backends; i++) {
+            // a rank that did join must not keep the broken communicator, but one from an earlier init can be in use
+            if (responses[i].ok == 1) {
+                ranks[i].dispatcher->call<RPC_CMD_COMM_FREE>({ ranks[i].device });
+            }
+            ranks[i].dispatcher->busy_spin_release();
         }
         return nullptr;
     }
