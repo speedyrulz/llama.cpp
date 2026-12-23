@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import traceback
 import unittest
@@ -21,6 +23,7 @@ from safetensors.torch import save_file
 
 from conversion.base import LazyTorchTensor, gguf
 from conversion.deepseek import DeepseekV2Model
+from conversion.hy_v4_flash import HYV4FlashModel
 from conversion.inkling2 import Inkling2Model, _E4M3, _E2M1
 from conversion.llama import LlamaModel
 from conversion.nemotron import NemotronHModel
@@ -1058,6 +1061,107 @@ class TestQwen4ExpPleScale(unittest.TestCase):
                 np.testing.assert_array_equal(data, values * 0.25)
                 with self.assertRaisesRegex(ValueError, "source weight scale is missing"):
                     self.convert(scaled=False, **kwargs)
+
+
+class TestLoraConversion(unittest.TestCase):
+    NAME = "model.layers.0.mlp.down_proj"
+
+    def convert(self, base_config=None, base_tensors=None, args=(), hf_quant_config=None, **adapter_config):
+        generator = torch.Generator().manual_seed(0)
+        self.lora_a = torch.randn(4, 8, generator=generator)
+        self.lora_b = torch.randn(4, 4, generator=generator)
+        with tempfile.TemporaryDirectory() as directory:
+            base, lora = Path(directory) / "base", Path(directory) / "lora"
+            base.mkdir()
+            lora.mkdir()
+            (base / "config.json").write_text(json.dumps({
+                "architectures": ["LlamaForCausalLM"],
+                "model_type": "llama",
+                "num_hidden_layers": 1,
+                "hidden_size": 4,
+                "intermediate_size": 8,
+                "num_attention_heads": 1,
+                "vocab_size": 8,
+                **(base_config or {}),
+            }))
+            if base_tensors:
+                save_file(base_tensors, str(base / "model.safetensors"))
+            if hf_quant_config:
+                (base / "hf_quant_config.json").write_text(json.dumps(hf_quant_config))
+            (lora / "adapter_config.json").write_text(json.dumps({"r": 4, "lora_alpha": 8, **adapter_config}))
+            save_file({f"base_model.model.{self.NAME}.lora_A.weight": self.lora_a, f"base_model.model.{self.NAME}.lora_B.weight": self.lora_b}, str(lora / "adapter_model.safetensors"))
+            script = Path(__file__).parent.parent / "convert_lora_to_gguf.py"
+            process = subprocess.run([sys.executable, str(script), "--base", str(base), "--outfile", str(lora / "out.gguf"), *args, str(lora)], capture_output=True, text=True)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            reader = gguf.GGUFReader(lora / "out.gguf")
+            alpha = reader.fields["adapter.lora.alpha"].contents()
+            result = {t.name: np.array(t.data) for t in reader.tensors}
+            del reader
+        self.assertEqual(set(result), {"blk.0.ffn_down.weight.lora_a", "blk.0.ffn_down.weight.lora_b"})
+        # the runtime scales the product by alpha / rank
+        return result["blk.0.ffn_down.weight.lora_b"] @ result["blk.0.ffn_down.weight.lora_a"] * alpha / 4
+
+    def test_quantized_base_config(self):
+        self.convert({"quantization_config": {"quant_method": "bitsandbytes", "load_in_4bit": True}})
+        # ModelOpt mixed precision
+        self.convert(hf_quant_config={
+            "producer": {"name": "modelopt"},
+            "quantization": {"quant_algo": "MIXED_PRECISION", "quantized_layers": {self.NAME: {"quant_algo": "NVFP4"}}},
+        })
+
+    def test_base_weights_are_not_exported(self):
+        for name, tensors in (
+            ("NVFP4", {
+                self.NAME + ".weight": torch.zeros(4, 16, dtype=torch.uint8),
+                self.NAME + ".weight_scale": torch.ones(4, 2, dtype=torch.float8_e4m3fn),
+                self.NAME + ".weight_scale_2": torch.tensor(0.5),
+            }),
+            ("KV scale", {"model.layers.0.self_attn.k_proj.k_scale": torch.tensor(0.5)}),
+            ("FP8 without scale", {self.NAME + ".weight": torch.ones(4, 8, dtype=torch.float8_e4m3fn)}),
+        ):
+            with self.subTest(name):
+                config = {"quantization_config": {"quant_method": "modelopt", "quant_algo": "NVFP4"}} if name == "NVFP4" else None
+                self.convert(config, tensors)
+
+    def test_base_with_indexer(self):
+        # these architectures check that the indexer tensors of the base model are complete
+        indexer = "model.layers.0.self_attn."
+        for name, config, tensors in (
+            ("HYV4ForCausalLM", {
+                "indexer_types": ["full"],
+                "index_n_heads": 1,
+                "index_head_dim": 4,
+                "index_topk": 1,
+            }, [indexer + "indexer." + n for n in ("wq_b.weight", "wk.weight", "k_norm.weight", "k_norm.bias", "weights_proj.weight")]),
+            ("HYV4FlashForCausalLM", {
+                "layer_types": ["sparse_attention"],
+                "use_dsa": True,
+                "use_compressed_indexer": True,
+            }, [indexer + "compressed_indexer." + n for n in HYV4FlashModel.INDEXER_MAP]),
+        ):
+            for base_tensors in (None, {n: torch.ones(4) for n in tensors}):
+                with self.subTest(name, weights=base_tensors is not None):
+                    self.convert({"architectures": [name], "moe_intermediate_size": 8, **config}, base_tensors)
+
+    def test_base_with_engram(self):
+        self.convert({"architectures": ["HYV4FlashForCausalLM"], "moe_intermediate_size": 8, "layer_types": ["sparse_attention"], "engram_layer_ids": [1]})
+
+    def test_scaling(self):
+        # the expected factors are the ones of PEFT
+        for config, scaling in (
+            ({}, 8 / 4),
+            ({"use_rslora": True}, 8 / 4 ** 0.5),
+            ({"alpha_pattern": {"o_proj": 2, "down_proj": 32}}, 32 / 4),
+            ({"alpha_pattern": {"up_proj": 32, r"layers\.[1-9]\.mlp\.down_proj": 32}}, 8 / 4),
+            ({"alpha_pattern": {r"layers\.0\.mlp\..*": 32}, "use_rslora": True}, 32 / 4 ** 0.5),
+        ):
+            with self.subTest(**config):
+                delta = self.convert(**config)
+                np.testing.assert_allclose(delta, (self.lora_b @ self.lora_a).numpy() * scaling, rtol=1e-3, atol=1e-5)
+
+    def test_outtype_auto(self):
+        delta = self.convert(args=("--outtype", "auto"), use_rslora=True)
+        np.testing.assert_allclose(delta, (self.lora_b @ self.lora_a).numpy() * 8 / 4 ** 0.5, rtol=1e-2, atol=1e-2)
 
 
 if __name__ == "__main__":

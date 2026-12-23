@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import unittest
+from datetime import date
 from pathlib import Path
 import os
 import sys
@@ -218,6 +219,17 @@ class TestMetadataMethod(unittest.TestCase):
         # Dataset spec is given directly
         model_card = {'datasets': [{'name': 'OpenHermes 2.5', 'organization': 'Teknium', 'version': '2.5', 'repo_url': 'https://huggingface.co/teknium/OpenHermes-2.5'}]}
         expect = gguf.Metadata(datasets=[{'name': 'OpenHermes 2.5', 'organization': 'Teknium', 'version': '2.5', 'repo_url': 'https://huggingface.co/teknium/OpenHermes-2.5'}])
+        got = gguf.Metadata.apply_metadata_heuristic(gguf.Metadata(), model_card, None, None)
+        self.assertEqual(got, expect)
+
+        # YAML front matter can have values that are not strings
+        model_card = {'name': 123, 'version': 1.0, 'license_name': date(2024, 1, 2), 'license': None, 'tags': ['text', 2024, None], 'language': ['en', False]}
+        expect = gguf.Metadata(name='123', version='1.0', license_name='2024-01-02', tags=['text', '2024'], languages=['en', 'no'])
+        got = gguf.Metadata.apply_metadata_heuristic(gguf.Metadata(), model_card, None, None)
+        self.assertEqual(got, expect)
+
+        model_card = {'finetune': False, 'license': ['mit', 2], 'tags': 5, 'language': False, 'base_model': [{'name': 'X', 'version': 1.0}], 'datasets': [{'name': 'Y', 'version': date(2024, 1, 2)}]}
+        expect = gguf.Metadata(license=['mit', '2'], tags=['5'], languages=['no'], base_models=[{'name': 'X', 'version': '1.0'}], datasets=[{'name': 'Y', 'version': '2024-01-02'}])
         got = gguf.Metadata.apply_metadata_heuristic(gguf.Metadata(), model_card, None, None)
         self.assertEqual(got, expect)
 

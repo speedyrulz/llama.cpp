@@ -181,7 +181,8 @@ class HYV4Model(DeepseekV2Model):
 
         # validate before the base materializes tensors, so a mismatch fails early
         is_full = self.indexer_is_full()
-        if is_full is not None:
+        # there are no base model tensors when a LoRA adapter is converted
+        if is_full is not None and self.model_tensors:
             present: dict[int, set[str]] = {}
             for name in self.model_tensors:
                 m = re.match(r"model\.layers\.(\d+)\.(self_attn\.indexer\..+)$", name)
