@@ -333,7 +333,13 @@ struct mtmd_image_tokens {
 
     bool can_batch_with(const mtmd_image_tokens & other) {
         // a canvas chunk holds a whole image group, its layout is not given by nx/ny alone
-        return nx == other.nx && ny == other.ny && pos == other.pos && pos != MTMD_POS_TYPE_CANVAS;
+        if (nx != other.nx || ny != other.ny || pos != other.pos || pos == MTMD_POS_TYPE_CANVAS) {
+            return false;
+        }
+        // images of different shape can have the same token count, but one graph uses a single pixel size
+        const auto & a = batch_f32.entries;
+        const auto & b = other.batch_f32.entries;
+        return !a.empty() && !b.empty() && a[0].nx() == b[0].nx() && a[0].ny() == b[0].ny();
     }
 
     mtmd_image_tokens clone() {
