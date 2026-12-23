@@ -45,6 +45,7 @@ struct naive_trie {
     }
     std::pair<const char *, size_t> get_longest_prefix(const char * key, size_t len, size_t offset = 0) const {
         const naive_trie * node = this;
+        size_t end = offset; // end of the longest complete value
         while (offset < len) {
             auto res = node->children.find(key[offset]);
             if (res == node->children.end()) {
@@ -52,8 +53,11 @@ struct naive_trie {
             }
             node = &res->second;
             offset++;
+            if (node->has_value) {
+                end = offset;
+            }
         }
-        return std::make_pair(key, offset);
+        return std::make_pair(key, end);
     }
     const struct naive_trie * traverse(const char c) const {
         auto res = children.find(c);
