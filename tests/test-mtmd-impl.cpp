@@ -1063,6 +1063,24 @@ MAKE_TEST(test_audio_preprocessor_qwen3a_tail) {
     }
 }
 
+// a last chunk of 1 sample must not fail the whole clip
+MAKE_TEST(test_audio_preprocessor_gemma4a_tail) {
+    mtmd_model model = {};
+    auto & hp = model.hparams;
+    hp.n_mel_bins        = 128;
+    hp.audio_sample_rate = 16000;
+    hp.audio_n_fft       = 512;
+    hp.audio_window_len  = 320;
+    hp.audio_hop_len     = 160;
+
+    mtmd_audio_preprocessor_gemma4a preproc(&model);
+    preproc.initialize();
+    for (const auto & [n_samples, expected] : std::vector<std::pair<size_t, size_t>>{ {480000, 1}, {480001, 2}, {480002, 2} }) {
+        const std::vector<float> samples(n_samples, 0.1f);
+        t.assert_equal("chunks for " + std::to_string(n_samples) + " samples", expected, preproc.preprocess(samples.data(), samples.size()).entries.size());
+    }
+}
+
 // audio rows are zero-padded to the (deepstack) vision width, e.g. Qwen3-Omni
 MAKE_TEST(test_audio_embd_pad_rows) {
     {

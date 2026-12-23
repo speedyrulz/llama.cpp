@@ -6750,7 +6750,7 @@ bool mtmd_audio_stream_gemma4a::init(const mtmd_audio_stream_params & params) {
 // complete: same count as mtmd_audio_preprocessor_gemma4a, otherwise: only frames with a full window
 int64_t mtmd_audio_stream_gemma4a::n_seg_frames(int64_t n, bool complete) const {
     if (complete) {
-        return std::max<int64_t>(0, (n + pad_left - (win + 1)) / hop + 1);
+        return n == 0 ? 0 : std::max<int64_t>(1, (n + pad_left - (win + 1)) / hop + 1);
     }
     return n + pad_left >= win + 1 ? (n + pad_left - (win + 1)) / hop + 1 : 0;
 }
