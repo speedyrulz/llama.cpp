@@ -3161,8 +3161,10 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             {"--decensor", "--auto-decensor"}, "[auto|off|pull[:FAMILY]|hf:REPO:FILE|PATH.gguf]",
             "runtime orthogonal-projection refusal removal (default: off; bare --decensor = auto, extracts once & caches to disk)",
             [](common_params & params, const std::string & value) {
-                if (value == "off" || value == "none" || value == "0" || value == "false") {
+                if (is_falsey(value) || value == "none") {
                     params.decensor_spec.clear();
+                } else if (is_truthy(value)) {
+                    params.decensor_spec = "auto";
                 } else {
                     params.decensor_spec = value;
                 }

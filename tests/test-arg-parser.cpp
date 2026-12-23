@@ -423,6 +423,17 @@ static void test(void) {
         assert(p.endpoint_metrics == expected && p.warmup == expected);
     }
 
+    // spellings of boolean values for --decensor
+    for (const auto & [value, expected] : std::vector<std::pair<std::string, std::string>>{
+            {"no", ""}, {"False", ""}, {"disabled", ""}, {"none", ""}, {"True", "auto"}, {"1", "auto"},
+            {"auto", "auto"}, {"pull", "pull"}, {"map.gguf", "map.gguf"}}) {
+        common_params p;
+        p.decensor_spec = "unset";
+        argv = {"binary_name", "-m", "model_file.gguf", "--decensor", value};
+        assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), p, LLAMA_EXAMPLE_COMMON));
+        assert(p.decensor_spec == expected);
+    }
+
     // multi-value args (CSV)
     argv = {"binary_name", "--lora", "file1.gguf,\"file2,2.gguf\",\"file3\"\"3\"\".gguf\",file4\".gguf"};
     assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_COMMON));
