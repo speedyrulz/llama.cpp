@@ -139,6 +139,9 @@ static void split_params_parse_ex(int argc, const char ** argv, split_params & p
             }
             params.mode = MODE_TENSOR;
             params.n_split_tensors = atoi(argv[arg_idx]);
+            if (params.n_split_tensors <= 0) {
+                throw std::invalid_argument("error: --split-max-tensors must be a positive value");
+            }
         } else if (arg == "--split-max-size") {
             if (++arg_idx >= argc) {
                 invalid_param = true;

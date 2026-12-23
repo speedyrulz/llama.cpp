@@ -408,6 +408,16 @@ int main(int argc, char ** argv) {
         return 1;
     }
 
+    if (params.n_pca_batch <= 0) {
+        fprintf(stderr, "PCA batch size must be positive\n");
+        return 1;
+    }
+
+    if (params.cvector_dimre_method == DIMRE_METHOD_PCA && params.n_pca_iterations <= 0) {
+        fprintf(stderr, "PCA iterations must be positive\n");
+        return 1;
+    }
+
     if (params.n_pca_iterations % params.n_pca_batch != 0) {
         fprintf(stderr, "PCA iterations must by multiply of PCA batch size\n");
         return 1;
