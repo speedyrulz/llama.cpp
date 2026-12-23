@@ -8020,7 +8020,11 @@ static void ggml_compute_forward_pool_1d_ksp(
     const int64_t nr = ggml_nrows(src);
 
     for (int64_t ir = 0; ir < nr; ++ir) {
-        const char * srow_bytes =            (const char *) src->data + ir * src->nb[1];
+        const int64_t i3 =  ir / (src->ne[1] * src->ne[2]);
+        const int64_t i2 = (ir / src->ne[1]) % src->ne[2];
+        const int64_t i1 =  ir % src->ne[1];
+
+        const char * srow_bytes =            (const char *) src->data + i1 * src->nb[1] + i2 * src->nb[2] + i3 * src->nb[3];
         float      * drow       = (float *) ((      char *) dst->data + ir * dst->nb[1]);
 
         for (int64_t ow = 0; ow < OW; ++ow) {
@@ -8042,9 +8046,9 @@ static void ggml_compute_forward_pool_1d_ksp(
 
                 float v;
                 if (src->type == GGML_TYPE_F32) {
-                    v = ((const float *) srow_bytes)[j];
+                    v = *(const float *) (srow_bytes + j * src->nb[0]);
                 } else {
-                    v = GGML_CPU_FP16_TO_FP32(((const ggml_fp16_t *) srow_bytes)[j]);
+                    v = GGML_CPU_FP16_TO_FP32(*(const ggml_fp16_t *) (srow_bytes + j * src->nb[0]));
                 }
 
                 switch (op) {
@@ -8105,8 +8109,6 @@ void ggml_compute_forward_pool_2d(
     const int s1 = opts[4];
     const int p0 = opts[5];
     const int p1 = opts[6];
-    const char * cdata = (const char*)src->data;
-    const char * const data_end = cdata + ggml_nbytes(src);
 
     const int64_t px = dst->ne[0];
     const int64_t py = dst->ne[1];
@@ -8118,7 +8120,9 @@ void ggml_compute_forward_pool_2d(
     const int offset0 = -p0;
     const int offset1 = -p1;
 
-    while (cdata < data_end) {
+    for (int64_t ip = 0; ip < src->ne[2] * src->ne[3]; ++ip) {
+        const char * cdata = (const char *) src->data + (ip % src->ne[2]) * src->nb[2] + (ip / src->ne[2]) * src->nb[3];
+
         for (int oy = 0; oy < py; ++oy) {
             float * const drow = dplane + oy * px;
             float * const out  = drow;
@@ -8139,14 +8143,14 @@ void ggml_compute_forward_pool_2d(
                         continue;
                     }
 
-                    const void * srow = (const void *)(cdata + src->nb[1] * (iy + ky));
+                    const char * srow = cdata + src->nb[1] * (iy + ky);
                     for (int kx = 0; kx < k0; ++kx) {
                         int j = ix + kx;
                         if (j < 0 || j >= src->ne[0]) {
                             continue;
                         }
 
-                        const float srow_j = (src->type == GGML_TYPE_F32) ? ((const float*)srow)[j] : GGML_CPU_FP16_TO_FP32(((const ggml_fp16_t*)srow)[j]);
+                        const float srow_j = (src->type == GGML_TYPE_F32) ? *(const float *)(srow + j * src->nb[0]) : GGML_CPU_FP16_TO_FP32(*(const ggml_fp16_t *)(srow + j * src->nb[0]));
                         switch (op) {
                             case GGML_OP_POOL_AVG: res += srow_j;                break;
                             case GGML_OP_POOL_MAX: res =  std::max(srow_j, res); break;
@@ -8164,7 +8168,6 @@ void ggml_compute_forward_pool_2d(
             }
         }
 
-        cdata  += src->nb[2];
         dplane += pa;
     }
 }
