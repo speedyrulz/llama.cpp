@@ -367,8 +367,8 @@ bool ggml_sycl_can_fuse(const ggml_cgraph * cgraph, int node_idx, std::initializ
         if (scale->src[0]->type != GGML_TYPE_F32 || scale->type != GGML_TYPE_F32) {
             return false;
         }
-        // the fused kernel has no bias
-        if (ggml_get_op_params_f32(scale, 1) != 0.0f) {
+        // the fused kernel has no bias, and asserts a non-negative scale
+        if (ggml_get_op_params_f32(scale, 1) != 0.0f || ggml_get_op_params_f32(scale, 0) < 0.0f) {
             return false;
         }
         // the fused kernel reads/writes rows flat like the unfused pair
