@@ -387,7 +387,8 @@ class HYV4FlashModel(HYV4Model):
         self.hparams["num_key_value_heads"] = self.hparams["num_attention_heads"]
 
         is_full = self.indexer_is_full()
-        if is_full is not None:
+        # there are no base model tensors when a LoRA adapter is converted
+        if is_full is not None and self.model_tensors:
             want = set(self.INDEXER_MAP)
             n_layer = self.hparams["num_hidden_layers"]
             present: dict[int, set[str]] = {}

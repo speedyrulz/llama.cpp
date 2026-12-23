@@ -23,6 +23,7 @@ from safetensors.torch import save_file
 
 from conversion.base import LazyTorchTensor, gguf
 from conversion.deepseek import DeepseekV2Model
+from conversion.hy_v4_flash import HYV4FlashModel
 from conversion.inkling2 import Inkling2Model, _E4M3, _E2M1
 from conversion.llama import LlamaModel
 from conversion.nemotron import NemotronHModel
@@ -1065,7 +1066,7 @@ class TestQwen4ExpPleScale(unittest.TestCase):
 class TestLoraConversion(unittest.TestCase):
     NAME = "model.layers.0.mlp.down_proj"
 
-    def convert(self, base_config=None, **adapter_config):
+    def convert(self, base_config=None, base_tensors=None, **adapter_config):
         generator = torch.Generator().manual_seed(0)
         self.lora_a = torch.randn(4, 8, generator=generator)
         self.lora_b = torch.randn(4, 4, generator=generator)
@@ -1083,6 +1084,8 @@ class TestLoraConversion(unittest.TestCase):
                 "vocab_size": 8,
                 **(base_config or {}),
             }))
+            if base_tensors:
+                save_file(base_tensors, str(base / "model.safetensors"))
             (lora / "adapter_config.json").write_text(json.dumps({"r": 4, "lora_alpha": 8, **adapter_config}))
             save_file({f"base_model.model.{self.NAME}.lora_A.weight": self.lora_a, f"base_model.model.{self.NAME}.lora_B.weight": self.lora_b}, str(lora / "adapter_model.safetensors"))
             script = Path(__file__).parent.parent / "convert_lora_to_gguf.py"
@@ -1098,6 +1101,40 @@ class TestLoraConversion(unittest.TestCase):
 
     def test_quantized_base_config(self):
         self.convert({"quantization_config": {"quant_method": "bitsandbytes", "load_in_4bit": True}})
+
+    def test_base_weights_are_not_exported(self):
+        for name, tensors in (
+            ("NVFP4", {
+                self.NAME + ".weight": torch.zeros(4, 16, dtype=torch.uint8),
+                self.NAME + ".weight_scale": torch.ones(4, 2, dtype=torch.float8_e4m3fn),
+                self.NAME + ".weight_scale_2": torch.tensor(0.5),
+            }),
+            ("KV scale", {"model.layers.0.self_attn.k_proj.k_scale": torch.tensor(0.5)}),
+            ("FP8 without scale", {self.NAME + ".weight": torch.ones(4, 8, dtype=torch.float8_e4m3fn)}),
+        ):
+            with self.subTest(name):
+                config = {"quantization_config": {"quant_method": "modelopt", "quant_algo": "NVFP4"}} if name == "NVFP4" else None
+                self.convert(config, tensors)
+
+    def test_base_with_indexer(self):
+        # these architectures check that the indexer tensors of the base model are complete
+        indexer = "model.layers.0.self_attn."
+        for name, config, tensors in (
+            ("HYV4ForCausalLM", {
+                "indexer_types": ["full"],
+                "index_n_heads": 1,
+                "index_head_dim": 4,
+                "index_topk": 1,
+            }, [indexer + "indexer." + n for n in ("wq_b.weight", "wk.weight", "k_norm.weight", "k_norm.bias", "weights_proj.weight")]),
+            ("HYV4FlashForCausalLM", {
+                "layer_types": ["sparse_attention"],
+                "use_dsa": True,
+                "use_compressed_indexer": True,
+            }, [indexer + "compressed_indexer." + n for n in HYV4FlashModel.INDEXER_MAP]),
+        ):
+            for base_tensors in (None, {n: torch.ones(4) for n in tensors}):
+                with self.subTest(name, weights=base_tensors is not None):
+                    self.convert({"architectures": [name], "moe_intermediate_size": 8, **config}, base_tensors)
 
 
 if __name__ == "__main__":

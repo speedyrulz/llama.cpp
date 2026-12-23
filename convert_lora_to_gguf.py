@@ -422,6 +422,7 @@ if __name__ == '__main__':
             def prepare_tensors(self):
                 # the weights of the base model are not converted
                 self.hparams.pop("quantization_config", None)
+                self.model_tensors = {}
                 super().prepare_tensors()
 
             def set_vocab(self):
