@@ -239,6 +239,50 @@ static void test_map_shift(common_speculative_type type) {
     }
 }
 
+// a new prompt in place of the previous one: from token n_same on, drafts do not use what was there before
+// is_repeated: the previous prompt ends with a copy of the common start
+static void test_map_new_prompt(bool key_only, int32_t n_same, int32_t n_prev, int32_t n_next, bool is_repeated = false) {
+    common_ngram_map map(4, 8, key_only, 1);
+
+    std::mt19937 rng(5);
+    auto add_random = [&](tokens & dst, int32_t n) {
+        while ((int32_t) dst.size() < n) {
+            dst.push_back(rng() % 30000);
+        }
+    };
+    // quotes of 10 tokens each, copied from the prompt; returns how many are drafted right
+    auto quote = [&](tokens hist) {
+        const tokens src = hist;
+        int32_t n_ok = 0;
+        for (int32_t o = 20; o + 40 < (int32_t) src.size(); o += 40) {
+            hist.insert(hist.end(), src.begin() + o, src.begin() + o + 10);
+            tokens out;
+            common_ngram_map_draft(map, hist, src[o + 10], out);
+            if (!out.empty()) {
+                common_ngram_map_accept(map, out.size());
+            }
+            n_ok += out.size() == 8 && std::equal(out.begin(), out.end(), src.begin() + o + 11);
+            hist.push_back(src[o + 10]);
+        }
+        return n_ok;
+    };
+
+    tokens prev;
+    add_random(prev, n_prev);
+    const tokens same(prev.begin(), prev.begin() + n_same);
+    if (is_repeated) {
+        prev.insert(prev.end(), same.begin(), same.end());
+        add_random(prev, prev.size() + 100);
+    }
+    common_ngram_map_begin(map, prev);
+    assert(quote(prev) == ((int32_t) prev.size() - 21)/40);
+
+    tokens next = same;
+    add_random(next, n_next);
+    common_ngram_map_begin(map, next);
+    assert(quote(next) == (n_next - 21)/40);
+}
+
 // the context shifts of a conversation do not push the earlier conversations out of the shared history
 static void test_suffix_shift_shared() {
     const int32_t n_ctx = 512;
@@ -294,6 +338,15 @@ int main() {
 
     test_map_shift(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K);
     test_map_shift(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V);
+
+    for (const bool key_only : { true, false }) {
+        test_map_new_prompt(key_only,   0, 1000, 2000);
+        test_map_new_prompt(key_only,   0, 1000,  500);
+        test_map_new_prompt(key_only, 600, 1000, 2000);
+        test_map_new_prompt(key_only, 600, 1000,  800);
+        test_map_new_prompt(key_only, 600, 1000, 2000, true);
+        test_map_new_prompt(key_only, 600, 1000,  800, true);
+    }
 
     test_suffix_shift_shared();
 

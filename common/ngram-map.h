@@ -87,6 +87,8 @@ struct common_ngram_map {
 
     size_t   idx_last_check       = 0; // index of last check in context history
 
+    llama_tokens history; // the tokens the indices of the map refer to
+
     // optional map "hash to ngram-index" for faster lookup of n-grams. map is empty if unused.
     //
     // uint32_t instead of size_t (size of current histories is << UINT32_MAX)
