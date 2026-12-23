@@ -17,6 +17,40 @@ static void init_model(llama_model & model, uint32_t n_layer) {
     model.layers.resize(n_layer);
 }
 
+// a ubatch of n consecutive tokens of one sequence
+struct test_ubatch {
+    std::vector<llama_token>    token;
+    std::vector<llama_pos>      pos;
+    std::vector<int32_t>        n_seq_id;
+    std::vector<llama_seq_id>   seq_id;
+    std::vector<llama_seq_id *> seq_ids;
+
+    llama_ubatch ubatch = {};
+
+    test_ubatch(llama_seq_id seq, llama_pos p0, uint32_t n) : token(n, 1), pos(n), n_seq_id(n, 1), seq_id(1, seq), seq_ids(n, seq_id.data()) {
+        std::iota(pos.begin(), pos.end(), p0);
+
+        ubatch.b_equal_seqs = 1;
+        ubatch.n_tokens     = n;
+        ubatch.n_seq_tokens = n;
+        ubatch.n_seqs       = 1;
+        ubatch.n_seqs_unq   = 1;
+        ubatch.n_pos        = 1;
+        ubatch.token        = token.data();
+        ubatch.pos          = pos.data();
+        ubatch.n_seq_id     = n_seq_id.data();
+        ubatch.seq_id       = seq_ids.data();
+        ubatch.seq_id_unq   = seq_id.data();
+    }
+};
+
+static void add_tokens(llama_kv_cache & kv, llama_seq_id seq_id, llama_pos p0, uint32_t n) {
+    test_ubatch tu(seq_id, p0, n);
+    const auto sinfo = kv.find_slot(tu.ubatch, false);
+    GGML_ASSERT(!sinfo.empty());
+    kv.apply_ubatch(sinfo, tu.ubatch);
+}
+
 int main() {
     for (int bit = 0; bit < 64; ++bit) {
         GGML_ASSERT(ctz64(uint64_t{1} << bit) == bit);
@@ -275,6 +309,30 @@ int main() {
             GGML_ASSERT(kv.seq_pos_min(0) == kv.seq_pos_min(1));
             GGML_ASSERT(kv.seq_pos_max(0) - kv.seq_pos_min(0) + 1 >= (llama_pos) n_swa);
         }
+    }
+
+    // prepare() only looks for slots, it must not remove cells that the first ubatches still need
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
+        init_model(*model, 1);
+
+        llama_kv_cache kv(*model, false, model->hparams, GGML_TYPE_F16, GGML_TYPE_F16,
+                false, false, true, 8, 2, 4, LLAMA_SWA_TYPE_STANDARD, nullptr, nullptr, nullptr, nullptr);
+
+        // free a cell in the middle, so that pos 7 sits before pos 4-6
+        add_tokens(kv, 0, 0, 4);
+        add_tokens(kv, 1, 0, 1);
+        add_tokens(kv, 0, 4, 3);
+        kv.seq_rm(1, -1, -1);
+        add_tokens(kv, 0, 7, 1);
+
+        // the second ubatch takes the cell of pos 7, the first one still has pos 5-7 in its window
+        test_ubatch u0(0,  8, 4);
+        test_ubatch u1(0, 12, 2);
+        GGML_ASSERT(kv.prepare({ u0.ubatch, u1.ubatch }).size() == 2);
+        GGML_ASSERT(kv.seq_pos_min(0) == 0 && kv.seq_pos_max(0) == 7);
+        kv.seq_rm(0, -1, 5);
+        GGML_ASSERT(kv.seq_pos_min(0) == 5);
     }
 
     llama_backend_free();
