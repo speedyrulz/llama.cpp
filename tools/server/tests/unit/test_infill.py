@@ -117,6 +117,21 @@ def test_infill_long_prompt_field_fits_in_context():
     assert res.body["tokens_evaluated"] > n_ctx // 2
 
 
+def test_infill_keeps_input_extra_with_large_batch():
+    global server
+    server.n_batch = 512
+    server.n_slots = 1
+    server.start()
+    res = server.make_request("POST", "/infill", data={
+        "input_extra": [{"filename": "a.txt", "text": "Once upon a time there was a little girl named Lily. " * 200}],
+        "input_prefix": "Once upon",
+        "input_suffix": "end",
+        "n_predict": 4,
+    })
+    assert res.status_code == 200
+    assert "named Lily" in res.body["prompt"]
+
+
 def test_infill_large_n_predict_keeps_input_extra():
     global server
     server.n_batch = 32

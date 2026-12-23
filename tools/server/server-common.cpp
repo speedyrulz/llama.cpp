@@ -2151,7 +2151,11 @@ llama_tokens format_prompt_infill(
     SRV_DBG("n_prefix_take = %d, n_suffix_take = %d, total = %d\n", n_prefix_take, n_suffix_take, (n_prefix_take + n_suffix_take));
 
     // fill the rest of the context with extra chunks
-    const int n_used       = std::max<int>(n_fim, n_prefix_take + n_suffix_take + tokens_prompt.size());
+    // the budget has only a few steps: if it followed the length of the FIM context, the start of the prompt would change with every request
+    // note: with n_batch >= n_ctx, nothing is left for the extra chunks when the FIM context takes more than half of the context
+    const int n_fim_take   = n_prefix_take + n_suffix_take + (int) tokens_prompt.size();
+    const int n_fim_max    = n_fim_take <= n_ctx/2 ? std::min(n_fim, n_ctx/2) : n_fim;
+    const int n_used       = std::max(n_fim_max, n_fim_take);
     const int n_extra_take = std::min<int>(std::max<int>(0, n_ctx - n_used - n_reserve), extra_tokens.size());
 
     tokens_prefix.erase(tokens_prefix.begin(), tokens_prefix.begin() + tokens_prefix.size() - n_prefix_take);
