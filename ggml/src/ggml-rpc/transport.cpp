@@ -1010,6 +1010,16 @@ static bool set_no_delay(sockfd_t sockfd) {
     return ret == 0;
 }
 
+// for platforms without MSG_NOSIGNAL
+static void set_no_sigpipe(sockfd_t sockfd) {
+#ifdef SO_NOSIGPIPE
+    int flag = 1;
+    setsockopt(sockfd, SOL_SOCKET, SO_NOSIGPIPE, (char *)&flag, sizeof(int));
+#else
+    (void)sockfd;
+#endif
+}
+
 static bool set_reuse_addr(sockfd_t sockfd) {
     int flag = 1;
     int ret = setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, (char *)&flag, sizeof(int));
@@ -1085,6 +1095,7 @@ socket_ptr socket_t::accept(int timeout_ms) {
         LOG_ERROR("Failed to set TCP_NODELAY\n");
         return nullptr;
     }
+    set_no_sigpipe(client_socket_fd);
     LOG_DBG("[%s] accepted client connection\n", __func__);
     return result;
 }
@@ -1130,6 +1141,7 @@ socket_ptr socket_t::connect(const char * host, int port, int timeout_ms) {
         LOG_ERROR("Failed to set TCP_NODELAY\n");
         return nullptr;
     }
+    set_no_sigpipe(sockfd);
     struct sockaddr_in addr;
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
