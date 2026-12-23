@@ -29,14 +29,14 @@ wait_for_port() {
 }
 
 # the TOP_K alloc size check needs a device whose alloc size depends on src0, e.g. Metal
-"$server" --device "${TEST_RPC_DEVICE:-CPU}" --host 127.0.0.1 --port "$port_a" >"$test_dir/server-a.log" 2>&1 &
+LLAMA_CACHE="$test_dir" "$server" -c --device "${TEST_RPC_DEVICE:-CPU}" --host 127.0.0.1 --port "$port_a" >"$test_dir/server-a.log" 2>&1 &
 pid_a=$!
 "$server" --device CPU --host 127.0.0.1 --port "$port_b" >"$test_dir/server-b.log" 2>&1 &
 pid_b=$!
 wait_for_port "$port_a"
 wait_for_port "$port_b"
 
-"$client" "$endpoint_a" "$endpoint_b"
+"$client" "$endpoint_a" "$endpoint_b" "$test_dir/rpc"
 
 if grep -q "has a data pointer but no buffer" "$test_dir/server-b.log"; then
     cat "$test_dir/server-b.log"

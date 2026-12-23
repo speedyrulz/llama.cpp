@@ -2120,7 +2120,14 @@ bool rpc_server::set_tensor(socket_ptr sock, uint64_t input_size) {
         fs::path cache_file = fs::path(cache_dir) / hash_str;
         std::ofstream ofs(cache_file, std::ios::binary);
         ofs.write((const char *)data.data(), size);
-        LOG_INFO("[%s] saved to '%s'\n", __func__, cache_file.string().c_str());
+        ofs.close();
+        if (ofs) {
+            LOG_INFO("[%s] saved to '%s'\n", __func__, cache_file.string().c_str());
+        } else {
+            LOG_WARN("[%s] failed to save '%s'\n", __func__, cache_file.string().c_str());
+            std::error_code ec;
+            fs::remove(cache_file, ec);
+        }
         ggml_backend_tensor_set(tensor, data.data(), offset, size);
         return true;
     }
@@ -2180,10 +2187,18 @@ bool rpc_server::get_cached_file(uint64_t hash, std::vector<uint8_t> & data) {
     }
     std::ifstream ifs(cache_file, std::ios::binary);
     ifs.seekg(0, std::ios::end);
+    if (!ifs) {
+        return false;
+    }
     size_t size = ifs.tellg();
     ifs.seekg(0, std::ios::beg);
     data.resize(size);
     ifs.read((char *)data.data(), size);
+    // the file can be incomplete, e.g. if the server was killed while writing it
+    if (!ifs || fnv_hash(data.data(), size) != hash) {
+        LOG_WARN("[%s] ignoring corrupted cache file '%s'\n", __func__, cache_file.string().c_str());
+        return false;
+    }
     return true;
 }
 
