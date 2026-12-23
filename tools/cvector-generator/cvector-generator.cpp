@@ -431,6 +431,10 @@ int main(int argc, char ** argv) {
 
     auto * model = llama_init->model();
     auto * ctx   = llama_init->context();
+    if (model == nullptr || ctx == nullptr) {
+        fprintf(stderr, "failed to load the model\n");
+        return 1;
+    }
 
     // int n_ctx = llama_n_ctx(ctx);
     int n_layers = llama_model_n_layer(model);
@@ -444,7 +448,9 @@ int main(int argc, char ** argv) {
     train_context ctx_train(n_embd, n_layers);
 
     // load and prepare entries for training
-    prepare_entries(params, ctx_train);
+    if (prepare_entries(params, ctx_train) != 0) {
+        return 1;
+    }
 
     // we have to pretokenize everything because otherwise we don't know how much overhead to allocate ctx_diffs_wrapped
     std::vector<tokenized_prompt> tokenized_prompts;
