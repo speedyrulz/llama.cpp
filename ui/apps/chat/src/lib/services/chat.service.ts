@@ -382,9 +382,10 @@ export class ChatService {
 	 * Fetch the full replay of a server-side stream from byte 0. Returns the raw Response so the
 	 * caller can pipe it through the SSE parser like a fresh stream.
 	 */
-	static async fetchStreamReplay(streamId: string): Promise<Response> {
+	static async fetchStreamReplay(streamId: string, signal?: AbortSignal): Promise<Response> {
 		const resp = await fetch(ChatService.buildStreamUrl(streamId, 0), {
-			headers: getAuthHeaders()
+			headers: getAuthHeaders(),
+			signal
 		});
 
 		if (!resp.ok) {

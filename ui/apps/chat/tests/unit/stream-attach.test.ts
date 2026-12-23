@@ -182,4 +182,34 @@ describe('attach to a running server stream', () => {
 			expect.objectContaining({ content: 'answer', reasoningContent: 'OLD NEW' })
 		);
 	});
+
+	it('does not attach when stopped while the replay is requested', async () => {
+		const messages = [
+			message('u1', MessageRole.USER, 'q'),
+			message('a1', MessageRole.ASSISTANT, 'Hello')
+		];
+
+		serve(messages, async () => new Response());
+		vi.spyOn(ChatService, 'lookupStreamSessions').mockResolvedValue([
+			{ completed_at: 0, conversation_id: CONV, is_done: false, started_at: 1, total_bytes: 9 }
+		]);
+
+		let answer!: (response: Response) => void;
+
+		const replay = vi
+			.spyOn(ChatService, 'fetchStreamReplay')
+			.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+		const attached = chatStore.discoverActiveStream(CONV);
+
+		await vi.waitFor(() => expect(replay).toHaveBeenCalled());
+		await chatStore.stopGenerationForChat(CONV);
+		expect(replay.mock.calls[0][1]!.aborted).toBe(true);
+		answer(new Response(`data: ${JSON.stringify(text('Hello world'))}\n\ndata: [DONE]\n\n`));
+		await attached;
+		await new Promise((resolve) => setTimeout(resolve, 10));
+
+		expect(messages[1].content).toBe('Hello');
+		expect(chatStore.chatStreamingStates.has(CONV)).toBe(false);
+		expect(chatStore.isChatLoadingInternal(CONV)).toBe(false);
+	});
 });

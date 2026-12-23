@@ -266,12 +266,17 @@ export class ChatStreamManager {
 		// resolve the server side identity, fall back to streamIdentity when the caller does not
 		// pass a streamId. probeServerStream returns the full id (with ::model suffix when present)
 		const id = streamId || streamIdentity(convId, modelsStore.selectedModelName);
+		// a stop while the replay or the messages are still loading must end the attach. the stop has
+		// reset the conversation by then, and a new request may already use it
+		const { signal } = this.host.getOrCreateAbortController(convId);
 
 		let response: Response;
 
 		try {
-			response = await ChatService.fetchStreamReplay(id);
+			response = await ChatService.fetchStreamReplay(id, signal);
 		} catch (e) {
+			if (signal.aborted) return;
+
 			console.error(`attachServerStream replay failed for conv ${convId}:`, e);
 			unlock();
 
@@ -288,11 +293,15 @@ export class ChatStreamManager {
 		try {
 			messages = await DatabaseService.getConversationMessages(convId);
 		} catch (e) {
+			if (signal.aborted) return;
+
 			console.error('attachServerStream load messages failed:', e);
 			unlock();
 
 			return;
 		}
+
+		if (signal.aborted) return;
 
 		// locate the slot to splice into, create a placeholder assistant message if there is none.
 		// a continued reply is found by its persisted id, it is not always the last one.
@@ -340,11 +349,15 @@ export class ChatStreamManager {
 					conversationsStore.addMessageToActive(placeholder);
 				}
 			} catch (e) {
+				if (signal.aborted) return;
+
 				console.error('attachServerStream placeholder creation failed:', e);
 				unlock();
 
 				return;
 			}
+
+			if (signal.aborted) return;
 		}
 
 		if (targetIdx === -1) {
@@ -387,7 +400,6 @@ export class ChatStreamManager {
 		const attachedModel: string | null = sepIdx === -1 ? null : id.slice(sepIdx + 2);
 
 		this.host.setChatStreaming(convId, existingContent, targetMessageId, attachedModel);
-		const abortController = this.host.getOrCreateAbortController(convId);
 
 		let streamedContent = '';
 		let streamedReasoningContent = '';
@@ -490,7 +502,7 @@ export class ChatStreamManager {
 				undefined,
 				undefined,
 				convId,
-				abortController.signal,
+				signal,
 				(connState: StreamConnectionState) => {
 					if (convId === conversationsStore.activeConversation?.id) {
 						this.host.streamConnectionState = connState;
