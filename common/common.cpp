@@ -1811,13 +1811,55 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         /*.shares_compute =*/ params.speculative.draft.ctx_paired,
     };
 
-    common_fit_params(params.model.get_paths(), &mparams, &cparams,
-        params.tensor_split,
-        params.tensor_buft_overrides.data(),
-        params.fit_params_target.data(),
-        params.fit_params_min_ctx,
-        has_draft || spec_mtp ? &extra : nullptr,
-        params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
+    // mparams points to the tensor split and the overrides of params
+    auto get_placement = [&]() {
+        common_fit_placement res;
+        res.n_ctx        = cparams.n_ctx;
+        res.n_gpu_layers = mparams.n_gpu_layers;
+        res.tensor_split.assign(std::begin(params.tensor_split), std::end(params.tensor_split));
+        res.tensor_buft_overrides = params.tensor_buft_overrides;
+        return res;
+    };
+    auto set_placement = [&](const common_fit_placement & placement) {
+        cparams.n_ctx        = placement.n_ctx;
+        mparams.n_gpu_layers = placement.n_gpu_layers;
+        std::copy(placement.tensor_split.begin(), placement.tensor_split.end(), params.tensor_split);
+        GGML_ASSERT(placement.tensor_buft_overrides.size() == params.tensor_buft_overrides.size());
+        std::copy(placement.tensor_buft_overrides.begin(), placement.tensor_buft_overrides.end(), params.tensor_buft_overrides.begin());
+    };
+    auto fit = [&]() {
+        return common_fit_params(params.model.get_paths(), &mparams, &cparams,
+            params.tensor_split,
+            params.tensor_buft_overrides.data(),
+            params.fit_params_target.data(),
+            params.fit_params_min_ctx,
+            has_draft || spec_mtp ? &extra : nullptr,
+            params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
+    };
+
+    // the fit does not count a released MoE cache: use the placement that left room for it, so that it can be restored
+    const bool     released  = params.moe_cache_released && params.moe_cache_placement.n_ctx > 0;
+    const uint32_t n_ctx_max = params.moe_cache_placement.n_ctx;
+    if (released) {
+        const common_fit_placement initial = get_placement();
+        set_placement(params.moe_cache_placement);
+        if (mparams.n_gpu_layers == -1) {
+            mparams.n_gpu_layers = -2; // all layers as well, but the fit must not change it
+        }
+        if (fit() == COMMON_PARAMS_FIT_STATUS_SUCCESS) {
+            return;
+        }
+        COM_INF("%s", "the placement from before the MoE cache was released does not fit anymore, fitting again\n");
+        set_placement(initial);
+    }
+
+    fit();
+
+    if (released) {
+        cparams.n_ctx = std::min(cparams.n_ctx, n_ctx_max);
+    } else if (params.moe_cache_size > 0) {
+        params.moe_cache_placement = get_placement();
+    }
 }
 
 common_init_result::common_init_result(common_params & params, bool model_only) :
@@ -1909,7 +1951,8 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         params.sampling.ignore_eos = false;
     }
 
-    // initialize once
+    // the params can come from an earlier load, e.g. when the server wakes up from sleep
+    params.sampling.logit_bias_eog.clear();
     for (llama_token i = 0; i < llama_vocab_n_tokens(vocab); i++) {
         if (llama_vocab_is_eog(vocab, i)) {
             COM_TRC("added %s logit bias = %f\n", common_token_to_piece(vocab, i).c_str(), -INFINITY);
@@ -1919,9 +1962,15 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
 
     if (params.sampling.ignore_eos) {
         // add EOG biases to the active set of logit biases
-        params.sampling.logit_bias.insert(
-                params.sampling.logit_bias.end(),
-                params.sampling.logit_bias_eog.begin(), params.sampling.logit_bias_eog.end());
+        auto & logit_bias = params.sampling.logit_bias;
+        for (const auto & eog : params.sampling.logit_bias_eog) {
+            const bool found = std::any_of(logit_bias.begin(), logit_bias.end(), [&](const llama_logit_bias & lb) {
+                return lb.token == eog.token && lb.bias == eog.bias;
+            });
+            if (!found) {
+                logit_bias.push_back(eog);
+            }
+        }
     }
 
     // init the backend samplers as part of the context creation
@@ -2010,6 +2059,7 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         params.ctx_shift = false;
     }
 
+    params.decensor_id.clear();
     if (!params.control_vectors.empty()) {
         if (params.control_vector_layer_start <= 0) params.control_vector_layer_start = 1;
         if (params.control_vector_layer_end   <= 0) params.control_vector_layer_end   = llama_model_n_layer(model);
@@ -2042,14 +2092,17 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         dp.hf_repo       = params.decensor_repo;
         dp.hf_token      = params.hf_token;
         dp.chat_template = params.chat_template;
+        dp.use_jinja     = params.use_jinja;
         dp.strength      = params.decensor_strength;
         dp.layer_start   = params.control_vector_layer_start;
         dp.layer_end     = params.control_vector_layer_end;
         dp.offline       = params.offline;
         dp.is_embedding  = params.embedding;
-        if (!common_decensor_apply(model, lctx, params.model.path, dp)) {
+        if (!common_decensor_apply(model, lctx, params.model.path, dp, &params.decensor_id)) {
             COM_WRN("%s", "decensor: failed to apply runtime decensoring map; continuing without it\n");
         }
+        // the extraction replaces the eval callback
+        llama_set_eval_callback(lctx, params.cb_eval, params.cb_eval_user_data);
     }
 
     if (llama_pooling_type(lctx) == LLAMA_POOLING_TYPE_RANK) {

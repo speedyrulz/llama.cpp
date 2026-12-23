@@ -21,6 +21,7 @@ struct common_decensor_params {
     std::string hf_repo;               // optional HF repo (owner/repo) for "pull"
     std::string hf_token;              // optional HF bearer token
     std::string chat_template;         // optional chat template override
+    bool        use_jinja   = true;    // false: render a chat template override with the legacy templates
     float       strength    = 1.0f;    // linear projection scale
     int32_t     layer_start = -1;      // optional layer range start (1-based inclusive; <=0 = auto)
     int32_t     layer_end   = -1;      // optional layer range end (1-based inclusive; <=0 = auto)
@@ -57,8 +58,10 @@ int32_t common_decensor_compute_layer_basis(
         float * out_basis);
 
 // Resolve, pull/load/extract (cached), and attach the projective decensor control vector to ctx.
+// applied_id (optional) receives a hash of the attached directions, it is left alone on failure.
 bool common_decensor_apply(
         struct llama_model * model,
         struct llama_context * ctx,
         const std::string & model_path,
-        const common_decensor_params & dparams);
+        const common_decensor_params & dparams,
+        std::string * applied_id = nullptr);

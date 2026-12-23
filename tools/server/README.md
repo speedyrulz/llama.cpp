@@ -1134,7 +1134,7 @@ curl http://localhost:8080/moe-cache -H 'Content-Type: application/json' -d '{"a
 
 `release` fails if some experts are not in host memory, because only the cache can read them. `restore` fails if the cache does not fit in the free device memory. The server then continues without the cache, and you can try again later. A restored cache loads the experts that it held at the release, so the request takes longer than a release. Layers that the cache keeps in the compute buffer, and a cache that comes back when the server wakes up, start empty and fill during generation.
 
-A release stays in effect when the server sleeps and wakes up: the server then loads the model without the cache, and `--fit` does not keep device memory for it, so a later `restore` can fail. Without a release, a wake-up allocates the cache again and needs its device memory.
+A release stays in effect when the server sleeps and wakes up: the server then loads the model without the cache. `--fit` uses the context size and the placement of the last load with the cache again, or smaller ones if these do not fit anymore. It does not reserve the memory of the cache, so a later `restore` can fail if another program uses it. Without a release, a wake-up allocates the cache again and needs its device memory.
 
 The compute buffers are not freed. With several GPUs and no `--tensor-split`, a restore splits the cache by the memory that is free at that time.
 

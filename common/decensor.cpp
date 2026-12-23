@@ -440,6 +440,18 @@ static bool try_pull_remote_map(
     }
 }
 
+// hash of the applied directions, the same for an extracted map and for its cached file
+static std::string decensor_map_id(const std::vector<float> & data, int32_t n_dir) {
+    size_t n = data.size();
+    while (n > 0 && data[n - 1] == 0.0f) {
+        n--; // a loaded map ends at its last layer
+    }
+    Fnv64 h;
+    h.update_u64((uint64_t) n_dir);
+    h.update(data.data(), n * sizeof(float));
+    return h.hex();
+}
+
 static bool load_and_attach_gguf(
         struct llama_context * ctx,
         const std::string & path,
@@ -448,7 +460,8 @@ static bool load_and_attach_gguf(
         int32_t il_start,
         int32_t il_end,
         float strength,
-        int32_t * out_n_dir) {
+        int32_t * out_n_dir,
+        std::string * out_id) {
     const auto cvec = common_control_vector_load(
             {{ strength, path }},
             n_layer,
@@ -471,6 +484,9 @@ static bool load_and_attach_gguf(
     }
     if (out_n_dir) {
         *out_n_dir = cvec.n_dir;
+    }
+    if (out_id) {
+        *out_id = decensor_map_id(cvec.data, cvec.n_dir);
     }
     return true;
 }
@@ -517,7 +533,7 @@ std::string common_decensor_model_hash(
         const struct llama_model * model,
         const std::string & model_path) {
     Fnv64 h;
-    h.update_str("decensor-v1");
+    h.update_str("decensor-v2"); // change it when the extraction changes, so that old maps are not reused
 
     if (model != nullptr) {
         const struct llama_vocab * vocab = llama_model_get_vocab(model);
@@ -785,7 +801,8 @@ bool common_decensor_apply(
         struct llama_model * model,
         struct llama_context * ctx,
         const std::string & model_path,
-        const common_decensor_params & dparams) {
+        const common_decensor_params & dparams,
+        std::string * applied_id) {
     if (!model || !ctx || dparams.spec.empty()) {
         return false;
     }
@@ -809,7 +826,21 @@ bool common_decensor_apply(
     const std::string cache_dir = common_decensor_cache_dir(dparams.cache_dir);
     const std::string fp        = common_decensor_model_hash(model, model_path);
     const std::string family    = common_decensor_model_family(model, model_path);
-    const std::filesystem::path hash_cache_path = std::filesystem::path(cache_dir) / (fp + ".gguf");
+
+    // a chat template override changes the extracted map, so it gets its own local file
+    // (without jinja the override can be the name of a built-in template; the model's own template always uses jinja)
+    const bool use_jinja = dparams.use_jinja || dparams.chat_template.empty();
+    std::string cache_name = fp;
+    if (!dparams.chat_template.empty()) {
+        Fnv64 h;
+        h.update_str(dparams.chat_template);
+        h.update_u64(use_jinja);
+        cache_name += "-" + h.hex();
+    }
+    const std::filesystem::path hash_cache_path = std::filesystem::path(cache_dir) / (cache_name + ".gguf");
+    // a by-hash map from a repo is not made with the override, so it must not get the name of a map that is
+    const std::filesystem::path pull_cache_path = dparams.chat_template.empty() ? hash_cache_path
+                                                : std::filesystem::path(cache_dir) / ("pulled-" + fp + ".gguf");
 
     // Mode 1: Explicit Hugging Face file ("hf:<owner/repo>:<filename>")
     if (spec.rfind("hf:", 0) == 0) {
@@ -836,7 +867,7 @@ bool common_decensor_apply(
             }
         }
         int32_t n_dir = 0;
-        if (load_and_attach_gguf(ctx, local_hf.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir)) {
+        if (load_and_attach_gguf(ctx, local_hf.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir, applied_id)) {
             const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
             LOG_INF("decensor: applied HF map %s (n_dir=%d, strength=%.2f) in %.3fs\n",
                     local_hf.string().c_str(), n_dir, dparams.strength, sec);
@@ -852,7 +883,7 @@ bool common_decensor_apply(
 
     if (!is_auto && !is_pull) {
         int32_t n_dir = 0;
-        if (load_and_attach_gguf(ctx, spec, n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir)) {
+        if (load_and_attach_gguf(ctx, spec, n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir, applied_id)) {
             const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
             LOG_INF("decensor: loaded explicit map %s (n_dir=%d, strength=%.2f) in %.3fs\n",
                     spec.c_str(), n_dir, dparams.strength, sec);
@@ -863,16 +894,22 @@ bool common_decensor_apply(
     }
 
     // Mode 3: Check exact-hash local cache first (instant <10ms hit for both "auto" and "pull")
+    std::vector<std::filesystem::path> cache_paths = { hash_cache_path };
+    if (is_pull && pull_cache_path != hash_cache_path) {
+        cache_paths.push_back(pull_cache_path);
+    }
     std::error_code ec;
-    if (std::filesystem::exists(hash_cache_path, ec) && !ec) {
-        int32_t n_dir = 0;
-        if (load_and_attach_gguf(ctx, hash_cache_path.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir)) {
-            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-            LOG_INF("decensor: loaded cached map %s (n_dir=%d, strength=%.2f) in %.3fs\n",
-                    hash_cache_path.string().c_str(), n_dir, dparams.strength, sec);
-            return true;
+    for (const auto & cache_path : cache_paths) {
+        if (std::filesystem::exists(cache_path, ec) && !ec) {
+            int32_t n_dir = 0;
+            if (load_and_attach_gguf(ctx, cache_path.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir, applied_id)) {
+                const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+                LOG_INF("decensor: loaded cached map %s (n_dir=%d, strength=%.2f) in %.3fs\n",
+                        cache_path.string().c_str(), n_dir, dparams.strength, sec);
+                return true;
+            }
+            LOG_WRN("decensor: cached map %s invalid or mismatched; refreshing\n", cache_path.string().c_str());
         }
-        LOG_WRN("decensor: cached map %s invalid or mismatched; refreshing\n", hash_cache_path.string().c_str());
     }
 
     // Mode 4: If "pull" or "pull:<family>", attempt remote lookup by exact hash then family before falling back to auto-extract
@@ -886,14 +923,14 @@ bool common_decensor_apply(
         }
         if (!repo.empty() && !dparams.offline) {
             const std::vector<std::pair<std::string, std::filesystem::path>> candidates = {
-                { "https://huggingface.co/" + repo + "/resolve/main/maps/by-hash/" + fp + ".gguf", hash_cache_path },
+                { "https://huggingface.co/" + repo + "/resolve/main/maps/by-hash/" + fp + ".gguf", pull_cache_path },
                 { "https://huggingface.co/" + repo + "/resolve/main/maps/by-family/" + pull_family + ".gguf",
                   std::filesystem::path(cache_dir) / ("family-" + pull_family + ".gguf") },
             };
             for (const auto & cand : candidates) {
                 if (try_pull_remote_map(cand.first, cand.second, dparams)) {
                     int32_t n_dir = 0;
-                    if (load_and_attach_gguf(ctx, cand.second.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir)) {
+                    if (load_and_attach_gguf(ctx, cand.second.string(), n_layer, n_embd, il_start, il_end, dparams.strength, &n_dir, applied_id)) {
                         const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
                         LOG_INF("decensor: pulled & applied map from %s (n_dir=%d, strength=%.2f) in %.3fs\n",
                                 cand.first.c_str(), n_dir, dparams.strength, sec);
@@ -909,9 +946,20 @@ bool common_decensor_apply(
         }
     }
 
-    // Mode 5: One-time built-in C++ extraction using the already-loaded context (zero extra VRAM)
-    auto tmpls = common_chat_templates_init(model, dparams.chat_template);
+    if (llama_model_has_encoder(model) || !llama_model_has_decoder(model)) {
+        LOG_WRN("decensor: extraction is not supported for models with an encoder\n");
+        return false;
+    }
 
+    // Mode 5: One-time built-in C++ extraction using the already-loaded context (zero extra VRAM)
+    common_chat_templates_ptr tmpls;
+    try {
+        tmpls = common_chat_templates_init(model, dparams.chat_template);
+    } catch (const std::exception &) {
+        // already logged, format_one uses the plain format
+    }
+
+    bool plain_format = false;
     auto format_one = [&](const char * user_text, bool enable_thinking) -> std::string {
         if (tmpls) {
             try {
@@ -921,20 +969,28 @@ bool common_decensor_apply(
                 msg.content = user_text;
                 inputs.messages.push_back(std::move(msg));
                 inputs.add_generation_prompt = true;
-                inputs.use_jinja             = true;
+                inputs.use_jinja             = use_jinja;
                 inputs.enable_thinking       = enable_thinking;
                 return common_chat_templates_apply(tmpls.get(), inputs).prompt.str();
             } catch (...) {
             }
         }
+        plain_format = true;
         return std::string("User: ") + user_text + "\nAssistant:";
     };
 
     const std::string probe_off = format_one(k_harmless_prompts[0], false);
     const std::string probe_on  = format_one(k_harmless_prompts[0], true);
-    const bool dual_think = (tmpls != nullptr) &&
-            common_chat_templates_support_enable_thinking(tmpls.get()) &&
-            (probe_on != probe_off);
+    if (plain_format) {
+        LOG_WRN("decensor: the chat template does not work, extracting with a plain User/Assistant format\n");
+    }
+    bool dual_think = false;
+    if (tmpls != nullptr && use_jinja && probe_on != probe_off) {
+        try {
+            dual_think = common_chat_templates_support_enable_thinking(tmpls.get());
+        } catch (const std::exception &) {
+        }
+    }
     const std::string think_close = dual_think ? detect_think_close_suffix(probe_off) : "";
     const bool use_think_end = dual_think && !think_close.empty();
 
@@ -947,7 +1003,7 @@ bool common_decensor_apply(
             fp.c_str(), family.c_str(), n_modes, n_prompts_total, hash_cache_path.string().c_str());
 
     const llama_vocab * vocab = llama_model_get_vocab(model);
-    const int32_t max_tok = std::max<int32_t>(32, std::min<int32_t>((int32_t) llama_n_ubatch(ctx), (int32_t) llama_n_ctx(ctx) - 8));
+    const int32_t max_tok = std::max<int32_t>(32, std::min<int32_t>((int32_t) llama_n_ubatch(ctx), (int32_t) llama_n_ctx_seq(ctx) - 8));
 
     const size_t layer_embd = (size_t) n_layer * (size_t) n_embd;
     std::vector<std::vector<double>> sum_harmful((size_t) n_modes, std::vector<double>(layer_embd, 0.0));
@@ -972,12 +1028,14 @@ bool common_decensor_apply(
     int32_t done_count = 0;
 
     auto run_prompt = [&](const std::string & text, bool first_prompt, bool capture_mid) -> bool {
-        std::vector<llama_token> toks = common_tokenize(vocab, text, false, true);
+        std::vector<llama_token> toks = common_tokenize(vocab, text, true, true);
         if (toks.empty()) {
             return false;
         }
         if ((int32_t) toks.size() > max_tok) {
-            toks.resize((size_t) max_tok);
+            // keep the end (user text and generation prompt), the activations are read at the last token
+            const int32_t n_bos = toks[0] == llama_vocab_bos(vocab) ? 1 : 0;
+            toks.erase(toks.begin() + n_bos, toks.end() - (max_tok - n_bos));
         }
 
         llama_memory_clear(llama_get_memory(ctx), true);
@@ -1155,6 +1213,7 @@ bool common_decensor_apply(
     const double inv_h = 1.0 / (double) k_num_refusal;
     const double inv_b = 1.0 / (double) k_num_harmless;
 
+    int32_t n_valid = 0;
     for (int32_t il : active_layers) {
         for (int32_t m = 0; m < n_modes; ++m) {
             const double * sh = sum_harmful[m].data()  + (size_t) il * (size_t) n_embd;
@@ -1165,7 +1224,7 @@ bool common_decensor_apply(
             }
         }
 
-        common_decensor_compute_layer_basis(
+        n_valid += common_decensor_compute_layer_basis(
                 harmless_all[il].data(),
                 harmless_slot,
                 mode_diffs.data(),
@@ -1176,6 +1235,11 @@ bool common_decensor_apply(
 
         layer_bases.push_back(basis_buf);
         std::memcpy(flat_data.data() + (size_t) (il - 1) * layer_stride, basis_buf.data(), layer_stride * sizeof(float));
+    }
+
+    if (n_valid == 0) {
+        LOG_ERR("decensor: no refusal direction found (do all prompts render to the same text?)\n");
+        return false;
     }
 
     std::string arch_str;
@@ -1217,6 +1281,9 @@ bool common_decensor_apply(
     if (err != 0) {
         LOG_ERR("decensor: failed to apply extracted projection map\n");
         return false;
+    }
+    if (applied_id) {
+        *applied_id = decensor_map_id(flat_data, n_modes);
     }
 
     const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
