@@ -8103,11 +8103,12 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
         case GGML_OP_ADD:
         case GGML_OP_ADD_ID:
         case GGML_OP_SUB:
-        case GGML_OP_COUNT_EQUAL:
         case GGML_OP_MUL:
         case GGML_OP_DIV:
         case GGML_OP_REPEAT:
             return true;
+        case GGML_OP_COUNT_EQUAL:
+            return ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]);
         case GGML_OP_PAD_REFLECT_1D:
             return ggml_is_contiguous(op->src[0]) && op-> type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_SQR:
@@ -8180,7 +8181,7 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
         case GGML_OP_MEAN:
             return ggml_is_contiguous(op->src[0]);
         case GGML_OP_ARGSORT:
-            return true;
+            return ggml_is_contiguous(op->src[0]);
         case GGML_OP_TOP_K: {
             const ggml_tensor * src0 = op->src[0];
             const int k = op->ne[0];
@@ -8200,6 +8201,7 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
             }
         case GGML_OP_POOL_2D:
         case GGML_OP_POOL_1D:
+            return ggml_is_contiguous(op->src[0]);
         case GGML_OP_ACC:
             return true;
         case GGML_OP_PAD:
@@ -8209,12 +8211,16 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
             return true;
         case GGML_OP_LEAKY_RELU:
         case GGML_OP_TIMESTEP_EMBEDDING:
-        case GGML_OP_RWKV_WKV6:
-        case GGML_OP_RWKV_WKV7:
-        case GGML_OP_GATED_LINEAR_ATTN:
         case GGML_OP_OPT_STEP_ADAMW:
         case GGML_OP_OPT_STEP_SGD:
             return true;
+        case GGML_OP_RWKV_WKV6:
+        case GGML_OP_GATED_LINEAR_ATTN:
+            // the kernels are instantiated for head sizes 64 and 128 only
+            return op->src[0]->ne[0] == 64 || op->src[0]->ne[0] == 128;
+        case GGML_OP_RWKV_WKV7:
+            // the kernel is instantiated for head sizes 64 and 128 only
+            return op->src[2]->ne[0] == 64 || op->src[2]->ne[0] == 128;
         case GGML_OP_GATED_DELTA_NET:
             // replay of pending tokens (src[6..9]) always has a single state slot
             return op->src[0]->type == GGML_TYPE_F32 && (op->src[6] == nullptr || ggml_get_op_params_i32(op, 0) == 1);
