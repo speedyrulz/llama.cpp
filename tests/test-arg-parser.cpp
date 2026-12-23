@@ -371,6 +371,20 @@ static void test(void) {
         assert(seq_params.sampling.user_sampling_config & common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_SAMPLERS);
     }
 
+    // batch CPU options are kept without -tb, the others are inherited
+    {
+        common_params cpu_params;
+        argv = {"binary_name", "-m", "model_file.gguf", "-t", "2", "--poll", "0", "--prio", "1", "--cpu-strict", "1",
+                "--cpu-range-batch", "0-3", "--poll-batch", "50"};
+        assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), cpu_params, LLAMA_EXAMPLE_COMMON));
+        const auto & batch = cpu_params.cpuparams_batch;
+        assert(batch.n_threads == 2);
+        assert(batch.mask_valid && batch.cpumask[3] && !batch.cpumask[4]);
+        assert(batch.poll == 50);
+        assert(batch.priority == GGML_SCHED_PRIO_MEDIUM && batch.strict_cpu);
+        assert(!cpu_params.cpuparams.mask_valid && cpu_params.cpuparams.poll == 0);
+    }
+
     // boolean keys in INI presets
     {
         const auto path = std::filesystem::temp_directory_path() / "test-arg-parser-preset.ini";

@@ -1627,6 +1627,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "use strict CPU placement (default: same as --cpu-strict)",
         [](common_params & params, int value) {
             params.cpuparams_batch.strict_cpu = value;
+            params.cpuparams_batch.strict_cpu_set = true;
         }
     ));
     add_opt(common_arg(
@@ -1637,6 +1638,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("invalid value");
             }
             params.cpuparams_batch.priority = (enum ggml_sched_priority) prio;
+            params.cpuparams_batch.priority_set = true;
         }
     ));
     add_opt(common_arg(
@@ -1644,6 +1646,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "use polling to wait for work (default: same as --poll)",
         [](common_params & params, int value) {
             params.cpuparams_batch.poll = value;
+            params.cpuparams_batch.poll_set = true;
         }
     ));
     add_opt(common_arg(
@@ -4327,6 +4330,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "Use strict CPU placement for draft model (default: same as --cpu-strict)",
         [](common_params & params, int value) {
             params.speculative.draft.cpuparams.strict_cpu = value;
+            params.speculative.draft.cpuparams.strict_cpu_set = true;
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
@@ -4337,6 +4341,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("invalid value");
             }
             params.speculative.draft.cpuparams.priority = (enum ggml_sched_priority) prio;
+            params.speculative.draft.cpuparams.priority_set = true;
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
@@ -4344,6 +4349,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "Use polling to wait for draft model work (default: same as --poll)",
         [](common_params & params, int value) {
             params.speculative.draft.cpuparams.poll = value;
+            params.speculative.draft.cpuparams.poll_set = true;
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
@@ -4371,6 +4377,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "Use strict CPU placement for draft model (default: --cpu-strict-draft)",
         [](common_params & params, int value) {
             params.speculative.draft.cpuparams_batch.strict_cpu = value;
+            params.speculative.draft.cpuparams_batch.strict_cpu_set = true;
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
@@ -4381,6 +4388,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("invalid value");
             }
             params.speculative.draft.cpuparams_batch.priority = (enum ggml_sched_priority) prio;
+            params.speculative.draft.cpuparams_batch.priority_set = true;
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
@@ -4388,6 +4396,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "Use polling to wait for draft model work (default: --poll-draft)",
         [](common_params & params, int value) {
             params.speculative.draft.cpuparams_batch.poll = value;
+            params.speculative.draft.cpuparams_batch.poll_set = true;
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(

@@ -311,9 +311,23 @@ void postprocess_cpu_params(common_cpu_params & cpuparams, const common_cpu_para
     int32_t n_set = 0;
 
     if (cpuparams.n_threads < 0) {
-        // Assuming everything about cpuparams is invalid
+        // inherit everything that was not set explicitly
         if (role_model != nullptr) {
+            const common_cpu_params user = cpuparams;
             cpuparams = *role_model;
+            if (user.mask_valid) {
+                std::copy(std::begin(user.cpumask), std::end(user.cpumask), std::begin(cpuparams.cpumask));
+                cpuparams.mask_valid = true;
+            }
+            if (user.priority_set) {
+                cpuparams.priority = user.priority;
+            }
+            if (user.strict_cpu_set) {
+                cpuparams.strict_cpu = user.strict_cpu;
+            }
+            if (user.poll_set) {
+                cpuparams.poll = user.poll;
+            }
         } else {
             cpuparams.n_threads = common_cpu_get_num_math();
         }
