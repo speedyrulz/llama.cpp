@@ -1081,6 +1081,27 @@ MAKE_TEST(test_audio_preprocessor_gemma4a_tail) {
     }
 }
 
+// clips below 2 frames cannot be normalized
+MAKE_TEST(test_audio_preprocessor_parakeet_short) {
+    mtmd_model model = {};
+    auto & hp = model.hparams;
+    hp.n_mel_bins        = 80;
+    hp.audio_sample_rate = 16000;
+    hp.audio_n_fft       = 512;
+    hp.audio_window_len  = 400;
+    hp.audio_hop_len     = 160;
+    hp.audio_chunk_len   = 30;
+    hp.mel_filters.assign(80 * 257, 1.0f);
+    hp.window.assign(400, 1.0f);
+
+    mtmd_audio_preprocessor_parakeet preproc(&model);
+    preproc.initialize();
+    for (const auto & [n_samples, expected] : std::vector<std::pair<size_t, size_t>>{ {100, 0}, {319, 0}, {320, 1} }) {
+        const std::vector<float> samples(n_samples, 0.1f);
+        t.assert_equal("entries for " + std::to_string(n_samples) + " samples", expected, preproc.preprocess(samples.data(), samples.size()).entries.size());
+    }
+}
+
 // audio rows are zero-padded to the (deepstack) vision width, e.g. Qwen3-Omni
 MAKE_TEST(test_audio_embd_pad_rows) {
     {

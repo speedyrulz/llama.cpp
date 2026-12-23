@@ -1911,6 +1911,9 @@ bool mtmd_audio_preprocessor_parakeet::process(const float * samples,
         {
             const double eps = 1e-5;
             int valid_frames = n_cur / hparams.audio_hop_len;
+            if (valid_frames < 2) {
+                return false; // the variance needs at least 2 frames
+            }
 
             for (int j = 0; j < out_full.n_mel; j++) {
                 double sum = 0.0;
