@@ -1,6 +1,7 @@
 import {
 	CODE_BLOCK_PLACEHOLDER_REGEXP,
 	CODE_BLOCK_REGEXP,
+	LATEX_ADDED_NEWLINE_MARK,
 	LATEX_BACKSLASH,
 	LATEX_BLOCKQUOTE_PREFIX_REGEXP,
 	LATEX_CURRENCY_DOLLAR_REGEXP,
@@ -23,6 +24,7 @@ import {
 	LATEX_NON_WHITESPACE_REGEXP,
 	LATEX_PLACEHOLDER_REGEXP,
 	LATEX_PROTECT_REGEXP,
+	LATEX_REMOVED_NEWLINE_MARK,
 	LATEX_TRIGGER_REGEXP,
 	MHCHEM_PATTERN_MAP,
 	NEWLINE
@@ -173,6 +175,12 @@ const doEscapeMhchem = false;
 /** Bounded cache for preprocessLaTeX results. */
 const LATEX_CACHE_MAX_SIZE = 64;
 const latexCache = new Map<string, string>();
+const ADDED_NEWLINE = LATEX_ADDED_NEWLINE_MARK + NEWLINE;
+
+// one mark per newline that trimming drops
+function markRemovedNewlines(trimmed: string): string {
+	return LATEX_REMOVED_NEWLINE_MARK.repeat(trimmed.split(NEWLINE).length - 1);
+}
 
 export function preprocessLaTeX(content: string): string {
 	// See also:
@@ -245,17 +253,19 @@ export function preprocessLaTeX(content: string): string {
 
 			const hasSuffix = LATEX_NON_WHITESPACE_REGEXP.test(group3);
 
-			let optBreak;
+			let before;
+			let after;
 
 			if (hasSuffix) {
 				latexExpressions.push(`${LATEX_INLINE_OPEN}${group2.trim()}${LATEX_INLINE_CLOSE}`); // Convert into inline.
-				optBreak = '';
+				before = markRemovedNewlines(group2.slice(0, group2.length - group2.trimStart().length));
+				after = markRemovedNewlines(group2.trimStart().slice(group2.trim().length));
 			} else {
 				latexExpressions.push(`${LATEX_DISPLAY_OPEN}${group2}${LATEX_DISPLAY_CLOSE}`);
-				optBreak = NEWLINE;
+				before = after = ADDED_NEWLINE;
 			}
 
-			return `${group1}${optBreak}<<LATEX_${latexExpressions.length - 1}>>${optBreak}${group3}`;
+			return `${group1}${before}<<LATEX_${latexExpressions.length - 1}>>${after}${group3}`;
 		});
 	}
 
@@ -283,8 +293,8 @@ export function preprocessLaTeX(content: string): string {
 			// Katex: The $$-delimiters should be in their own line
 			// if there are \\-line-breaks.
 			const formula = match[1];
-			const prefix = formula.startsWith(NEWLINE) ? '' : NEWLINE;
-			const suffix = formula.endsWith(NEWLINE) ? '' : NEWLINE;
+			const prefix = formula.startsWith(NEWLINE) ? '' : ADDED_NEWLINE;
+			const suffix = formula.endsWith(NEWLINE) ? '' : ADDED_NEWLINE;
 
 			expr = LATEX_DISPLAY_DELIMITER + prefix + formula + suffix + LATEX_DISPLAY_DELIMITER;
 		}
@@ -327,14 +337,26 @@ export function preprocessLaTeX(content: string): string {
 	// Step 8: Restore blockquote markers
 	if (blockquoteMarkers.size > 0) {
 		const finalLines = content.split(NEWLINE);
-		const restoredLines = finalLines.map((line, index) => {
-			const marker = blockquoteMarkers.get(index);
+
+		let sourceIndex = 0;
+
+		const restoredLines = finalLines.map((line) => {
+			const marker = blockquoteMarkers.get(sourceIndex);
+
+			// the line after an added newline is still the same source line
+			if (!line.endsWith(LATEX_ADDED_NEWLINE_MARK)) sourceIndex++;
+
+			sourceIndex += line.split(LATEX_REMOVED_NEWLINE_MARK).length - 1;
 
 			return marker ? marker + line : line;
 		});
 
 		content = restoredLines.join(NEWLINE);
 	}
+
+	content = content
+		.replaceAll(LATEX_ADDED_NEWLINE_MARK, '')
+		.replaceAll(LATEX_REMOVED_NEWLINE_MARK, '');
 
 	if (latexCache.size >= LATEX_CACHE_MAX_SIZE) {
 		latexCache.delete(latexCache.keys().next().value!);
