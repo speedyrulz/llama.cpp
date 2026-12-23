@@ -467,6 +467,10 @@ int main(int argc, char ** argv) {
     size_t n_total_tokens = 0;
     for (size_t i = 0; i < ctx_train.positive_entries.size(); ++i) {
         tokenized_prompt t(ctx, ctx_train.positive_entries[i], ctx_train.negative_entries[i]);
+        if (t.tokens_pos == t.tokens_neg) {
+            fprintf(stderr, "the positive and negative prompts of pair %zu are the same\n", i + 1);
+            return 1;
+        }
         n_total_tokens += 2 * t.max_seq_len;
         tokenized_prompts.push_back(std::move(t));
     }
