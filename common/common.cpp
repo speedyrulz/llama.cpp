@@ -2767,7 +2767,11 @@ common_control_vector_data common_control_vector_load(
 
 ggml_opt_dataset_t common_opt_dataset_init(struct llama_context * ctx, const std::vector<llama_token> & tokens, int64_t stride) {
     const int64_t ne_datapoint = llama_n_ctx(ctx);
-    const int64_t ndata        = (tokens.size() - ne_datapoint - 1) / stride;
+    const int64_t ndata        = ((int64_t) tokens.size() - ne_datapoint - 1) / stride;
+    if (ndata < 1) {
+        COM_ERR("not enough training data: got %zu tokens, need at least %" PRId64 "\n", tokens.size(), ne_datapoint + 1 + stride);
+        return nullptr;
+    }
     ggml_opt_dataset_t result = ggml_opt_dataset_init(
         GGML_TYPE_I32, GGML_TYPE_I32, ne_datapoint, ne_datapoint, ndata, /*ndata_shard =*/ 1);
 
