@@ -160,7 +160,9 @@ void common_preset::apply_to_params(common_params & params, const std::set<std::
                 __func__
             ));
         } else if (opt.handler_void) {
-            opt.handler_void(params);
+            if (!common_arg_utils::is_falsey(val)) {
+                opt.handler_void(params);
+            }
         } else {
             GGML_ABORT("unknown handler type");
         }

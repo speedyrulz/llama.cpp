@@ -2,9 +2,12 @@
 #include "common.h"
 #include "download.h"
 #include "llama.h"
+#include "preset.h"
 #include "speculative.h"
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <string>
 #include <vector>
@@ -360,6 +363,42 @@ static void test(void) {
         assert(!lm_params.moe_cache_fit_keep.threads && !lm_params.moe_cache_fit_keep.n_ubatch);
     }
 
+    // boolean keys in INI presets
+    {
+        const auto path = std::filesystem::temp_directory_path() / "test-arg-parser-preset.ini";
+        std::ofstream(path) <<
+            "[off]\nembedding = false\nmetrics = off\n"
+            "[on]\nembedding = true\nmetrics = 1\n";
+        common_preset_context ctx(LLAMA_EXAMPLE_SERVER);
+        common_preset global;
+        const auto presets = ctx.load_from_ini(path, global);
+        std::filesystem::remove(path);
+
+        common_params off;
+        presets.at("off").apply_to_params(off);
+        assert(!off.embedding && !off.endpoint_metrics);
+
+        common_params on;
+        presets.at("on").apply_to_params(on);
+        assert(on.embedding && on.endpoint_metrics);
+    }
+
+    // spellings of boolean values in INI presets
+    for (const std::string value : {"False", "FALSE", "no", "No", "Off", "True", "TRUE", "yes", "Yes", "On"}) {
+        const auto path = std::filesystem::temp_directory_path() / "test-arg-parser-preset.ini";
+        std::ofstream(path) << "[m]\nmetrics = " << value << "\nwarmup = " << value << "\n";
+        common_preset global;
+        const auto presets = common_preset_context(LLAMA_EXAMPLE_SERVER).load_from_ini(path, global);
+        std::filesystem::remove(path);
+
+        const bool expected = common_arg_utils::is_truthy(value);
+        assert(expected == (std::string("TtYy").find(value[0]) != std::string::npos || value == "On"));
+        common_params p;
+        p.warmup = !expected;
+        presets.at("m").apply_to_params(p);
+        assert(p.endpoint_metrics == expected && p.warmup == expected);
+    }
+
     // multi-value args (CSV)
     argv = {"binary_name", "--lora", "file1.gguf,\"file2,2.gguf\",\"file3\"\"3\"\".gguf\",file4\".gguf"};
     assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_COMMON));
@@ -415,6 +454,28 @@ static void test(void) {
 #ifdef _WIN32
     printf("test-arg-parser: skip on windows build\n");
 #else
+    // config file: a later section overrides a flag that an earlier one sets, the other options accumulate
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "test-arg-parser-config";
+        std::filesystem::create_directories(dir / "llama.cpp");
+        const char * xdg = getenv("XDG_CONFIG_HOME");
+        const std::string xdg_old = xdg ? xdg : "";
+        setenv("XDG_CONFIG_HOME", dir.c_str(), true);
+        for (const std::string value : {"false", "true"}) {
+            std::ofstream(dir / "llama.cpp" / "config.ini") <<
+                "[*]\nmetrics = true\nembedding = true\nlora = a.gguf\nsampler-seq = k\n"
+                "[default]\nmetrics = " << value << "\nlora = b.gguf\nsamplers = temperature\n";
+            common_params p;
+            argv = {"binary_name", "-m", "model_file.gguf"};
+            assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), p, LLAMA_EXAMPLE_SERVER));
+            assert(p.endpoint_metrics == (value == "true") && p.embedding);
+            assert(p.lora_adapters.size() == 2);
+            assert(p.sampling.samplers == std::vector<common_sampler_type>{COMMON_SAMPLER_TYPE_TEMPERATURE});
+        }
+        std::filesystem::remove_all(dir);
+        xdg ? setenv("XDG_CONFIG_HOME", xdg_old.c_str(), true) : unsetenv("XDG_CONFIG_HOME");
+    }
+
     printf("test-arg-parser: test environment variables (valid + invalid usages)\n\n");
 
     setenv("LLAMA_ARG_THREADS", "blah", true);

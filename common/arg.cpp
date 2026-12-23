@@ -14,6 +14,7 @@
 #include "preset.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cinttypes>
 #include <climits>
 #include <cmath>
@@ -773,15 +774,25 @@ static void common_params_apply_system_config(common_params & params, llama_exam
 
     common_preset_context ctx(ex);
     ctx.ignore_unknown_keys = true; // the same config file is shared by all programs
+    std::vector<common_preset> layers;
     for (const auto & path : found) {
         LOG_INF("using config file: %s\n", path.string().c_str());
         common_preset global;
         common_presets presets = ctx.load_from_ini(path, global);
-        global.apply_to_params(params);
-        auto it = presets.find(COMMON_PRESET_DEFAULT_NAME);
-        if (it != presets.end()) {
-            it->second.apply_to_params(params);
+        for (const auto & preset : { global, presets[COMMON_PRESET_DEFAULT_NAME] }) {
+            // a flag can only be turned on, so when it is set to false drop it from the earlier presets
+            for (const auto & [opt, val] : preset.options) {
+                if (opt.handler_void && common_arg_utils::is_falsey(val)) {
+                    for (auto & layer : layers) {
+                        layer.options.erase(opt);
+                    }
+                }
+            }
+            layers.push_back(preset);
         }
+    }
+    for (const auto & layer : layers) {
+        layer.apply_to_params(params);
     }
 }
 
@@ -1330,12 +1341,19 @@ static std::string list_builtin_chat_templates() {
     return msg.str();
 }
 
+static std::string bool_value_to_lower(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+    return value;
+}
+
 bool common_arg_utils::is_truthy(const std::string & value) {
-    return value == "on" || value == "enabled" || value == "true" || value == "1";
+    const std::string v = bool_value_to_lower(value);
+    return v == "on" || v == "enabled" || v == "true" || v == "yes" || v == "1";
 }
 
 bool common_arg_utils::is_falsey(const std::string & value) {
-    return value == "off" || value == "disabled" || value == "false" || value == "0";
+    const std::string v = bool_value_to_lower(value);
+    return v == "off" || v == "disabled" || v == "false" || v == "no" || v == "0";
 }
 
 bool common_arg_utils::is_autoy(const std::string & value) {
