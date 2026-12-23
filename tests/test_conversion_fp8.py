@@ -1066,7 +1066,7 @@ class TestQwen4ExpPleScale(unittest.TestCase):
 class TestLoraConversion(unittest.TestCase):
     NAME = "model.layers.0.mlp.down_proj"
 
-    def convert(self, base_config=None, base_tensors=None, args=(), **adapter_config):
+    def convert(self, base_config=None, base_tensors=None, args=(), hf_quant_config=None, **adapter_config):
         generator = torch.Generator().manual_seed(0)
         self.lora_a = torch.randn(4, 8, generator=generator)
         self.lora_b = torch.randn(4, 4, generator=generator)
@@ -1086,6 +1086,8 @@ class TestLoraConversion(unittest.TestCase):
             }))
             if base_tensors:
                 save_file(base_tensors, str(base / "model.safetensors"))
+            if hf_quant_config:
+                (base / "hf_quant_config.json").write_text(json.dumps(hf_quant_config))
             (lora / "adapter_config.json").write_text(json.dumps({"r": 4, "lora_alpha": 8, **adapter_config}))
             save_file({f"base_model.model.{self.NAME}.lora_A.weight": self.lora_a, f"base_model.model.{self.NAME}.lora_B.weight": self.lora_b}, str(lora / "adapter_model.safetensors"))
             script = Path(__file__).parent.parent / "convert_lora_to_gguf.py"
@@ -1101,6 +1103,11 @@ class TestLoraConversion(unittest.TestCase):
 
     def test_quantized_base_config(self):
         self.convert({"quantization_config": {"quant_method": "bitsandbytes", "load_in_4bit": True}})
+        # ModelOpt mixed precision
+        self.convert(hf_quant_config={
+            "producer": {"name": "modelopt"},
+            "quantization": {"quant_algo": "MIXED_PRECISION", "quantized_layers": {self.NAME: {"quant_algo": "NVFP4"}}},
+        })
 
     def test_base_weights_are_not_exported(self):
         for name, tensors in (
