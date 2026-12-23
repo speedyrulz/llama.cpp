@@ -209,6 +209,12 @@ static const std::vector<std::string> dspark_dflash = {
     "dspark-model-Q8_0.gguf",
 };
 
+// names and tags ending in a number that does not fit in an int
+static const std::vector<std::string> timestamps = {
+    "model-20250101123456.gguf",
+    "mmproj-model-20250101123456.gguf",
+};
+
 //
 // table-driven plan resolution through the real entry point,
 // each case replayed on multiple deterministic reorderings of the listing,
@@ -342,6 +348,15 @@ static const plan_case plan_cases[] = {
     {"spark tag sidecar", spark, "test/repo:BF16", "", true, false,
      "", {},
      "", "", "", "", "dspark-model-BF16.gguf"},
+
+    // a timestamp in the file names or in the tag is not a quant
+    {"timestamp default", timestamps, "test/repo", "", true, false,
+     "model-20250101123456.gguf", {"model-20250101123456.gguf"},
+     "mmproj-model-20250101123456.gguf", "", "", "", ""},
+
+    {"timestamp tag", timestamps, "test/repo:20250101123456", "", true, false,
+     "model-20250101123456.gguf", {"model-20250101123456.gguf"},
+     "mmproj-model-20250101123456.gguf", "", "", "", ""},
 };
 
 static void check_plan(const plan_case & c) {

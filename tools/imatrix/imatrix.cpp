@@ -584,6 +584,11 @@ bool IMatrixCollector::collect_imatrix(struct ggml_tensor * t, bool ask, void * 
 
     const struct ggml_tensor * src0 = t->src[0];
     const struct ggml_tensor * src1 = t->src[1];
+
+    if (src0 == nullptr) {
+        return false; // ops without sources, e.g. GGML_OP_ARANGE
+    }
+
     std::string wname = filter_tensor_name(src0->name);
 
     const int32_t chunk_size = e_chunk_size();

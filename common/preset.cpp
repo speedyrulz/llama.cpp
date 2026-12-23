@@ -160,7 +160,9 @@ void common_preset::apply_to_params(common_params & params, const std::set<std::
                 __func__
             ));
         } else if (opt.handler_void) {
-            opt.handler_void(params);
+            if (!common_arg_utils::is_falsey(val)) {
+                opt.handler_void(params);
+            }
         } else {
             GGML_ABORT("unknown handler type");
         }
@@ -269,6 +271,12 @@ static std::string parse_bool_arg(const common_arg & arg, const std::string & ke
     // if this is a negated arg, we need to reverse the value
     for (const auto & neg_arg : arg.args_neg) {
         if (rm_leading_dashes(neg_arg) == key) {
+            return common_arg_utils::is_truthy(value) ? "false" : "true";
+        }
+    }
+    // same for the LLAMA_ARG_NO_ variant of the env name
+    for (const auto & env : arg.get_env()) {
+        if (env == key && env != arg.env) {
             return common_arg_utils::is_truthy(value) ? "false" : "true";
         }
     }

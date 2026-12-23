@@ -602,15 +602,23 @@ std::string common_download_get_tag(const std::string & path) {
 }
 
 // Q4_0 -> 4, F16 -> 16, NVFP4 -> 4, Q8_K_M -> 8, etc
-static int extract_quant_bits(const std::string & filename) {
-    auto split = get_gguf_split_info(filename);
-
-    auto pos = split.tag.find_first_of("0123456789");
+static int tag_quant_bits(const std::string & tag) {
+    auto pos = tag.find_first_of("0123456789");
     if (pos == std::string::npos) {
         return 0;
     }
 
-    return std::stoi(split.tag.substr(pos));
+    // a long number (e.g. a timestamp) is not a quant and does not fit in an int
+    auto end = std::min(tag.find_first_not_of("0123456789", pos), tag.size());
+    if (end - pos > 9) {
+        return 0;
+    }
+
+    return std::stoi(tag.substr(pos));
+}
+
+static int extract_quant_bits(const std::string & filename) {
+    return tag_quant_bits(get_gguf_split_info(filename).tag);
 }
 
 static hf_cache::hf_files get_split_files(const hf_cache::hf_files & files,
@@ -651,8 +659,7 @@ static hf_cache::hf_file find_best_sibling(const hf_cache::hf_files & files,
 
     int model_bits = 0;
     if (!tag_upper.empty()) {
-        auto pos = tag_upper.find_first_of("0123456789");
-        model_bits = pos == std::string::npos ? 0 : std::stoi(tag_upper.substr(pos));
+        model_bits = tag_quant_bits(tag_upper);
     } else {
         model_bits = extract_quant_bits(model);
     }

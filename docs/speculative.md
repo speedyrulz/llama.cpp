@@ -363,7 +363,7 @@ Use exactly one of these options:
 --spec-draft-threads, -td, --threads-draft  N
                                         number of CPU threads to use during generation
 --spec-draft-threads-batch, -tbd, --threads-batch-draft  N
-                                        number of threads to use during batch and prompt processing (default: same as --threads-draft)
+                                        number of threads to use during batch and prompt processing (default: same as --threads-batch)
 --spec-draft-cpu-mask, -Cd, --cpu-mask-draft  M
                                         Draft model CPU affinity mask. Complements cpu-range-draft
 --spec-draft-cpu-range, -Crd, --cpu-range-draft  lo-hi
@@ -379,11 +379,11 @@ Use exactly one of these options:
 --spec-draft-cpu-range-batch, -Crbd, --cpu-range-batch-draft  lo-hi
                                         Ranges of CPUs for affinity for batch. Complements --cpu-mask-batch-draft
 --spec-draft-cpu-strict-batch, --cpu-strict-batch-draft  <0|1>
-                                        Use strict CPU placement for draft model batch (default: --cpu-strict-draft)
+                                        Use strict CPU placement for draft model batch (default: --cpu-strict-batch)
 --spec-draft-prio-batch, --prio-batch-draft  N
                                         set draft process/thread priority for batch : 0-normal, 1-medium, 2-high, 3-realtime
 --spec-draft-poll-batch, --poll-batch-draft  <0|1>
-                                        Use polling to wait for draft model work for batch (default: --poll-draft)
+                                        Use polling to wait for draft model work for batch (default: --poll-batch)
 ```
 
 ### Draft Model KV Cache and Tensor Override Parameters
