@@ -406,6 +406,26 @@ static void test_content_types(testing & t) {
         t.assert_true(!bb.b.set_token_embd(idx, { r.data(), 1, bb.n_embd }));
     });
 
+    t.test("embd_set_out_of_order", [&](testing & t) {
+        batch_builder bb;
+
+        for (llama_pos i = 0; i < 2; ++i) {
+            const int32_t idx = bb.b.add_token(0);
+            bb.b.set_token_pos(idx, &i);
+        }
+        for (int32_t idx = 1; idx >= 0; --idx) {
+            const auto r = bb.row(idx, bb.n_embd);
+            t.assert_true(bb.b.set_token_embd(idx, { r.data(), 1, bb.n_embd }));
+        }
+
+        llama_batch_allocr ba(1);
+        t.assert_true(ba.init(bb.b, vocab, false));
+
+        const llama_batch & batch = ba.get_batch();
+        t.assert_equal(  0.0f, batch.embd[0]);
+        t.assert_equal(100.0f, batch.embd[bb.n_embd]);
+    });
+
     t.test("encoder_width", [&](testing & t) {
         // e.g. eagle3/dflash: extracted features are wider than the decoder input
         const uint32_t n_embd_enc = 6;
