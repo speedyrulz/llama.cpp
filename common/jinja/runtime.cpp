@@ -832,7 +832,7 @@ static inline void bind_parameters(const std::string & name, const statements & 
 
         if (!provided && default_arg) {
             JJ_DEBUG("  Binding parameter '%s' to default argument of type %s", param_name.c_str(), (*default_arg)->type().c_str());
-            ctx.set_val(param_name, (*default_arg)->execute(args.ctx));
+            ctx.set_val(param_name, (*default_arg)->execute(ctx)); // may refer to an earlier parameter
         } else if (provided || i < input_count) {
             value param_value = args.get_kwarg_or_pos(param_name, i);
             JJ_DEBUG("  Binding parameter '%s' to argument of type %s", param_name.c_str(), param_value->type().c_str());

@@ -1825,6 +1825,18 @@ static void test_macros(testing & t) {
         "[1,1,3][1,1,9][1,,2][1,,2]"
     );
 
+    test_template(t, "macro default that refers to an earlier parameter",
+        "{% set a = 'x' %}{% macro f(a, b=a, c=b ~ '!') %}[{{ a }},{{ b }},{{ c }}]{% endmacro %}{{ f(1) }}{{ f(1, 2) }}{{ f(1, c=3) }}",
+        json::object(),
+        "[1,1,1!][1,2,2!][1,1,3]"
+    );
+
+    test_template(t, "caller default that refers to an earlier parameter",
+        "{% macro m(x) %}{{ caller(x) }}{% endmacro %}{% call(a, b=a) m(1) %}{{ a }}{{ b }}{% endcall %}",
+        json::object(),
+        "11"
+    );
+
     test_template(t, "macro with unpacked args",
         "{% macro add(a, b, c=0) %}{{ a + b + c }}{% endmacro %}{{ add(*[1, 2]) }},{{ add(1, **{'b': 2, 'c': 3}) }},{{ add(*xs, **kw) }}",
         {{"xs", json::array({1, 2})}, {"kw", {{"c", 5}}}},
