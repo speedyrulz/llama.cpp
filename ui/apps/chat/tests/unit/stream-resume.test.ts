@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // node env unit project has no DOM, install a minimal localStorage backed by a Map
 beforeAll(() => {
@@ -188,5 +188,37 @@ describe('ChatService stream resume', () => {
 				ChatService.resumeStreamIdentity('conv-a', ChatService.getStreamState('conv-a'), 'dropdown')
 			).toBe('conv-a::dropdown');
 		});
+	});
+
+	it('resumes at the line start when a chunk ends inside a character', async () => {
+		const wire = new TextEncoder().encode(
+			['a', '\u00e9', 'b']
+				.map((content) => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`)
+				.join('') + 'data: [DONE]\n\n'
+		);
+		const resume = vi
+			.spyOn(ChatService, 'resumeStream')
+			.mockImplementation(
+				async (id) => new Response(wire.slice(ChatService.getStreamState(id)!.bytesReceived))
+			);
+
+		let text = '';
+
+		await ChatService.handleStreamResponse(
+			new Response(wire.slice(0, wire.indexOf(0xc3) + 1)),
+			(chunk) => (text += chunk),
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			'conv-cut'
+		);
+
+		expect(resume).toHaveBeenCalledOnce();
+		expect(text).toBe('a\u00e9b');
+		resume.mockRestore();
 	});
 });

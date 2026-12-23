@@ -507,8 +507,6 @@ export class ChatService {
 		// resumes tried since the stream last made progress
 		let resumeAttempts = 0;
 
-		const encoder = new TextEncoder();
-
 		if (conversationId) {
 			ChatService.saveStreamState(conversationId, 0, streamModel);
 		}
@@ -648,11 +646,15 @@ export class ChatService {
 					chunk = lines.pop() || '';
 
 					// the persisted offset must point right after the last fully parsed line,
-					// the trailing `chunk` is partial bytes still waiting for a newline
+					// the trailing `chunk` is partial bytes still waiting for a newline. counted on the
+					// wire bytes: the decoder holds back a character cut at the end of `value`
 					if (conversationId) {
-						const tailBytes = encoder.encode(chunk).byteLength;
+						const newlineAt = value ? value.lastIndexOf(0x0a) : -1;
 
-						bytesParsed = segmentStartOffset + segmentBytesRead - tailBytes;
+						if (value && newlineAt !== -1)
+							bytesParsed =
+								segmentStartOffset + segmentBytesRead - (value.byteLength - newlineAt - 1);
+
 						ChatService.saveStreamStateThrottled(conversationId, bytesParsed, streamModel);
 					}
 
