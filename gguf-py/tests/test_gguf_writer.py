@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -24,6 +25,28 @@ def test_tensor_filter_preserves_data_offsets(tmp_path, use_temp_file):
     assert [t.name for t in tensors] == ["first", "last"]
     np.testing.assert_array_equal(tensors[0].data, data)
     np.testing.assert_array_equal(tensors[1].data, data + 200)
+
+
+def test_new_metadata_keeps_input_file(tmp_path):
+    path = tmp_path / "model.gguf"
+    writer = GGUFWriter(path, "llama")
+    writer.add_tensor("first", np.zeros(32, dtype=np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    data = path.read_bytes()
+    link = tmp_path / "link.gguf"
+    os.link(path, link)
+    command = [sys.executable, "-m", "gguf.scripts.gguf_new_metadata", "--general-name", "x", "--force", str(path)]
+    for output in (path, link):
+        process = subprocess.run([*command, str(output)], capture_output=True, text=True)
+        assert process.returncode == 1 and "same file" in process.stderr
+        assert path.read_bytes() == data
+    output = tmp_path / "output.gguf"
+    for _ in range(2):
+        subprocess.run([*command, str(output)], check=True, capture_output=True)
+        assert GGUFReader(output).fields["general.name"].contents() == "x"
 
 
 @pytest.mark.parametrize("qtype", [GGMLQuantizationType.PTQ1_0, GGMLQuantizationType.TQ1_0])
