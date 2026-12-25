@@ -139,9 +139,7 @@
 			<ModelsManagerModelConfigurationInformation hub={hubDetails} {option} {serverProps} />
 
 			<!-- only a router can delete a model -->
-			<div
-				class={['mt-4 border-t border-divider pt-3 pb-2', !serverStore.isRouterMode && 'hidden']}
-			>
+			<div class="mt-4 border-t border-divider pt-3 pb-2" hidden={!serverStore.isRouterMode}>
 				{#if removeBlockedReason}
 					<!-- a disabled button takes no pointer events, so the wrapper holds the hover -->
 					<Tooltip.Root>
