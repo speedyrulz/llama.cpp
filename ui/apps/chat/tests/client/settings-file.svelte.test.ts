@@ -1,7 +1,8 @@
 import {
 	API_STORAGE_SETTINGS,
 	CONFIG_LOCALSTORAGE_KEY,
-	SETTING_CONFIG_DEFAULT
+	SETTING_CONFIG_DEFAULT,
+	SETTINGS_FILE_PENDING_LOCALSTORAGE_KEY
 } from '#lib/constants/index.ts';
 import { serverStore } from '#lib/stores/llama-server.svelte.ts';
 import { settingsStore } from '#lib/stores/settings/index.svelte.ts';
@@ -27,6 +28,7 @@ function serveFile(file: { open: boolean; settings: Settings | null }) {
 describe('settings in ui.json', () => {
 	beforeEach(() => {
 		localStorage.removeItem(CONFIG_LOCALSTORAGE_KEY);
+		localStorage.removeItem(SETTINGS_FILE_PENDING_LOCALSTORAGE_KEY);
 		settingsStore.filePath = null;
 		settingsStore.initialize();
 	});
@@ -103,5 +105,63 @@ describe('settings in ui.json', () => {
 			showMessageStats: SETTING_CONFIG_DEFAULT.showMessageStats,
 			theme: 'light'
 		});
+	});
+
+	/** The page loaded again: the pending write is lost, localStorage is not */
+	async function reload() {
+		vi.clearAllTimers();
+		settingsStore.filePath = null;
+		settingsStore.initialize();
+		await settingsStore.syncWithFile();
+	}
+
+	it.each([
+		['the server was away', 1000],
+		['the page reloads before the write', 100]
+	])('keeps a change when %s', async (_, wait) => {
+		const file = serveFile({ open: true, settings: { theme: 'light' } });
+
+		await settingsStore.syncWithFile();
+		vi.useFakeTimers();
+		file.open = false;
+		settingsStore.updateConfig('theme', 'dark');
+		await vi.advanceTimersByTimeAsync(wait);
+
+		file.open = true;
+		// another device changes a setting with nothing pending here
+		file.settings = { showMessageStats: !SETTING_CONFIG_DEFAULT.showMessageStats, theme: 'light' };
+		await reload();
+
+		const expected = {
+			showMessageStats: !SETTING_CONFIG_DEFAULT.showMessageStats,
+			theme: 'dark'
+		};
+
+		expect(settingsStore.config).toMatchObject(expected);
+		expect(file.settings).toEqual(expected);
+
+		// once written, the file wins again
+		file.settings = { theme: 'light' };
+		await reload();
+
+		expect(settingsStore.config.theme).toBe('light');
+		vi.useRealTimers();
+	});
+
+	it('writes a change that failed when the window gets focus again', async () => {
+		const file = serveFile({ open: true, settings: {} });
+		const warn = vi.spyOn(console, 'warn');
+
+		await settingsStore.syncWithFile();
+		file.open = false;
+		settingsStore.updateConfig('theme', 'dark');
+		await vi.waitFor(() => expect(warn).toHaveBeenCalled(), { timeout: 3000 });
+		warn.mockRestore();
+
+		file.open = true;
+		window.dispatchEvent(new Event('focus'));
+		await vi.waitFor(() => expect(file.settings).toEqual({ theme: 'dark' }));
+
+		expect(settingsStore.config.theme).toBe('dark');
 	});
 });

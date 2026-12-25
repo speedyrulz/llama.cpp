@@ -255,4 +255,32 @@ describe('llama-chat server', () => {
 
 		expect(status).toBe(404);
 	});
+
+	// fetch() refuses to send these, so they go out through http.get
+	function get(options: http.RequestOptions): Promise<{ body: string; status: number }> {
+		return new Promise((resolve, reject) => {
+			const { port } = chat.address() as AddressInfo;
+
+			http
+				.get({ host: '127.0.0.1', port, ...options }, (res) => {
+					let body = '';
+
+					res.on('data', (chunk) => (body += chunk));
+					res.on('end', () => resolve({ body, status: res.statusCode ?? 0 }));
+				})
+				.on('error', reject);
+		});
+	}
+
+	it('answers 400 to a URL it cannot parse', async () => {
+		expect((await get({ path: '//[' })).status).toBe(400);
+		expect((await get({ path: '/' })).status).toBe(200);
+	});
+
+	it('takes localhost in config.json for a Host header it cannot parse', async () => {
+		const { body, status } = await get({ headers: { Host: '[' }, path: '/config.json' });
+
+		expect(status).toBe(200);
+		expect(JSON.parse(body)).toEqual({ server: `http://localhost:${DEFAULTS.serverPort}` });
+	});
 });

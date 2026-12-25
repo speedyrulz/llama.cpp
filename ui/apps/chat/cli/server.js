@@ -267,7 +267,9 @@ function configJson(server) {
  * @param {http.IncomingMessage} req
  */
 function defaultServer(req) {
-	const { hostname } = new URL(`http://${req.headers.host ?? 'localhost'}`);
+	const url = `http://${req.headers.host}`;
+	// a malformed Host header must not stop the server
+	const hostname = req.headers.host && URL.canParse(url) ? new URL(url).hostname : 'localhost';
 
 	return `http://${hostname}:${DEFAULTS.serverPort}`;
 }
@@ -281,6 +283,12 @@ export function createChatServer({ distDir = DIST_DIR, server = '' } = {}) {
 	const root = normalize(distDir);
 
 	return http.createServer(async (req, res) => {
+		if (!URL.canParse(req.url ?? '/', 'http://localhost')) {
+			sendError(res, 400, 'Bad Request');
+
+			return;
+		}
+
 		const { pathname } = new URL(req.url ?? '/', 'http://localhost');
 
 		if (req.method !== 'GET' && req.method !== 'HEAD') {
