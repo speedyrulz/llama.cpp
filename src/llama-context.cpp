@@ -168,6 +168,12 @@ static const llm_fused_op_probe llm_fused_op_conv_2d_dw_probe = {
     /*.n_tokens_per_seq =*/ 1,
 };
 
+static const llm_fused_op_probe llm_fused_op_out_prod_probe = {
+    /*.op               =*/ LLM_FUSED_OP_OUT_PROD,
+    /*.name             =*/ "outer product",
+    /*.n_tokens_per_seq =*/ 1,
+};
+
 llama_context::llama_context(
         const llama_model & model,
               llama_context_params params) :
@@ -198,10 +204,11 @@ llama_context::llama_context(
         cparams.n_rs_seq = 0;
     }
 
+    // TODO: consider a dedicated llm_arch_supports_rs_replay helper for the delta-net architecture list
     // delta-net rollback keeps one state and the inputs of the last ubatch; the gdn op replays the kept tokens before the new ones
     cparams.rs_replay = cparams.n_rs_seq > 0 && (
             model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN4EXP ||
-            model.arch == LLM_ARCH_CLOVER_MOE ||
+            model.arch == LLM_ARCH_CLOVER_MOE || model.arch == LLM_ARCH_NEMOCHONK ||
             // KDA
             model.arch == LLM_ARCH_KIMI_K3 || model.arch == LLM_ARCH_KIMI_K31 || model.arch == LLM_ARCH_GLM5_NEXT ||
             model.arch == LLM_ARCH_BAILINGMOE3 || model.arch == LLM_ARCH_RAON1_MINI);
@@ -213,6 +220,7 @@ llama_context::llama_context(
     cparams.yarn_beta_fast          = params.yarn_beta_fast   >= 0.0f ? params.yarn_beta_fast   : hparams.yarn_beta_fast;
     cparams.yarn_beta_slow          = params.yarn_beta_slow   >= 0.0f ? params.yarn_beta_slow   : hparams.yarn_beta_slow;
     cparams.embeddings              = params.embeddings;
+    cparams.embeddings_input_dev    = false;
     cparams.embeddings_nextn        = false;
     cparams.embeddings_nextn_masked = false;
     cparams.offload_kqv             = params.offload_kqv;
@@ -362,6 +370,10 @@ llama_context::llama_context(
     cparams.fused_conv_2d_dw = true;
     cparams.auto_fcdw        = hparams.ple_conv_kernel > 0;
 
+    // only the Inkling 2 depth mix uses it, skip the probe for the other models
+    cparams.fused_out_prod = true;
+    cparams.auto_fop       = model.arch == LLM_ARCH_INKLING2 || model.arch == LLM_ARCH_INKLING2_LOOP;
+
     // with causal attention, the batch size is limited by the context size
     cparams.n_batch = cparams.causal_attn ? std::min(cparams.n_ctx, params.n_batch) : params.n_batch;
 
@@ -402,6 +414,14 @@ llama_context::llama_context(
 
     cparams.moe_cache_size      = params.moe_cache_size;
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
+
+    if (params.kv_offload_dir != nullptr && params.kv_offload_dir[0] != '\0') {
+#if !defined(__linux__) && !defined(__APPLE__)
+        throw std::runtime_error("kv_offload_dir is only supported on Linux and macOS");
+#endif
+        // the memory of the model decides which layers go to the file, see the check after create_memory
+        cparams.kv_offload_dir = params.kv_offload_dir;
+    }
 
     // resolved after flash attention, see resolve_fused_ops()
     {
@@ -577,6 +597,12 @@ llama_context::llama_context(
         };
 
         memory.reset(model.create_memory(params_mem, cparams));
+
+        // a model whose memory keeps no layer in the file does not support it (the draft heads may have none)
+        if (!cparams.kv_offload_dir.empty() && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && params.ctx_other == nullptr &&
+                (!memory || memory->n_layers_in_file() == 0)) {
+            throw std::runtime_error(std::string("kv_offload_dir is not supported for ") + llm_arch_name(model.arch));
+        }
     }
 
     // init backends
@@ -660,6 +686,7 @@ llama_context::llama_context(
         if (params.moe_cache_file != nullptr && cparams.moe_cache_size > 0 && !model.no_alloc()) {
             moe_cache_load_file(params.moe_cache_file);
         }
+        moe_cache_warmup();
 
         if (!cparams.flash_attn) {
             if (ggml_is_quantized(params.type_v)) {
@@ -730,6 +757,13 @@ void llama_context::moe_cache_drop() {
     }
 }
 
+void llama_context::moe_cache_warmup() {
+    if (!sched_child && moe_cache && memory &&
+            cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !cparams.training && !model.no_alloc()) {
+        moe_cache->warmup();
+    }
+}
+
 bool llama_context::moe_cache_fits() const {
     const auto need = moe_cache_create(true)->memory_breakdown();
 
@@ -774,6 +808,7 @@ bool llama_context::moe_cache_restore() {
         // after the reserve, which can move layers to the compute buffer
         if (!model.no_alloc()) {
             moe_cache->refill(moe_cache_snapshot);
+            moe_cache_warmup();
         }
         moe_cache_snapshot = {};
         return true;
@@ -796,7 +831,7 @@ void llama_context::moe_cache_load_file(const char * path) {
     llama_moe_cache_snapshot snap;
     std::string err;
     if (!llama_moe_cache_snapshot_read(path, moe_cache_file_model(), snap, err)) {
-        LLAMA_LOG_INFO("%s: '%s' is not used: %s, the MoE cache starts empty\n", __func__, path, err.c_str());
+        LLAMA_LOG_INFO("%s: '%s' is not used: %s, the MoE cache starts without it\n", __func__, path, err.c_str());
         return;
     }
     if (moe_cache) {
@@ -824,11 +859,10 @@ bool llama_context::moe_cache_save_file(const char * path) {
     }
 
     // an unused cache does not replace the file of a used one
-    size_t n_experts = 0;
-    for (const auto & list : snap.lists) {
-        n_experts += list.size();
-    }
-    if (n_experts == 0) {
+    // the clocks do not move in the warmup
+    const bool used   = std::any_of(snap.layers.begin(), snap.layers.end(), [](const auto & it) { return it.second.clock > 0; });
+    const bool filled = std::any_of(snap.lists.begin(), snap.lists.end(), [](const auto & list) { return !list.empty(); });
+    if (!used || !filled) {
         return false;
     }
 
@@ -925,7 +959,12 @@ bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint3
             // but is still wrong for cases like --no-kv-offload.
             ggml_backend_dev_t device_layer = model.dev_layer(node.il);
 
-            if (device_fused != device_layer) {
+            // ACCEL devices run ops of the CPU layers
+            const bool is_cpu_accel = device_fused && device_layer &&
+                ggml_backend_dev_type(device_fused) == GGML_BACKEND_DEVICE_TYPE_ACCEL &&
+                ggml_backend_dev_type(device_layer) == GGML_BACKEND_DEVICE_TYPE_CPU;
+
+            if (device_fused != device_layer && !is_cpu_accel) {
                 LLAMA_LOG_WARN("%s: layer %d is assigned to device %s but %s "
                         "is assigned to device %s (usually due to missing support)\n",
                         func, node.il,
@@ -988,6 +1027,11 @@ bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint3
     if (cparams.auto_fcdw) {
         resolve(llm_fused_op_conv_2d_dw_probe, cparams.fused_conv_2d_dw);
         cparams.auto_fcdw = false;
+    }
+
+    if (cparams.auto_fop) {
+        resolve(llm_fused_op_out_prod_probe, cparams.fused_out_prod);
+        cparams.auto_fop = false;
     }
 
     return fa_auto_disabled;
@@ -1966,8 +2010,24 @@ bool llama_context::supports_embd_row() const {
         return false;
     }
 
-    // one of our backends must be able to read the buffer, e.g. not a draft on another GPU than the target output
     ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(src->buffer);
+    for (const auto & dev : model.devices) {
+        if (ggml_backend_dev_supports_buft(dev.dev, buft)) {
+            return true;
+        }
+    }
+
+    if (backend_cpu && ggml_backend_supports_buft(backend_cpu, buft)) {
+        return true;
+    }
+
+    // backends also includes the devices added only for ctx_other, e.g. the target's GPU when the draft is on another GPU.
+    // On a simple device the rows are gathered there and only they are copied.
+    // A meta (tensor split) buffer would be copied whole before GET_ROWS, the host copies are faster then.
+    ggml_backend_dev_t src_dev = ggml_backend_buft_get_device(buft);
+    if (src_dev == nullptr || ggml_backend_dev_type(src_dev) == GGML_BACKEND_DEVICE_TYPE_META) {
+        return false;
+    }
     for (const auto & backend : backends) {
         if (ggml_backend_supports_buft(backend.get(), buft)) {
             return true;
@@ -2390,6 +2450,10 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         //const auto t_start_us = ggml_time_us();
 
         // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated
+        // the previous graph may still read the device input
+        if (ubatch.has_embd() && cparams.embeddings_input_dev) {
+            ggml_backend_sched_synchronize(sched.get());
+        }
         res->set_inputs(&ubatch);
 
         //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
@@ -2428,6 +2492,11 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
 
     // eagle3/DFlash: features as encoder input, and non-draft paths fall back to model's input dim
     const int64_t n_vocab = model.vocab.n_tokens();
+
+    if (!cparams.embeddings_input_dev && batch_inp.has_device_embd()) {
+        cparams.embeddings_input_dev = true;
+        sched_need_reserve = true;
+    }
 
     // note: during encode, we skip position continuity checks and output all tokens
     //       a decoder without memory (see decode()) outputs the marked tokens, unless it extracts embeddings
@@ -2738,6 +2807,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 }
             }
         }
+    }
+
+    if (!cparams.embeddings_input_dev && batch_inp.has_device_embd()) {
+        cparams.embeddings_input_dev = true;
+        sched_need_reserve = true;
     }
 
     if (!balloc->init(batch_inp, vocab, output_all)) {
@@ -5093,6 +5167,7 @@ llama_context_params llama_context_default_params() {
         /*.moe_cache_cpu_share         =*/ 0.0f,
         /*.moe_cache_split             =*/ nullptr,
         /*.moe_cache_file              =*/ nullptr,
+        /*.kv_offload_dir              =*/ nullptr,
         /*.abort_callback              =*/ nullptr,
         /*.abort_callback_data         =*/ nullptr,
         /*.embeddings                  =*/ false,
@@ -5159,6 +5234,7 @@ llama_context * llama_init_from_model(
             model->arch == LLM_ARCH_DEEPSEEK4 ||
             model->arch == LLM_ARCH_DEEPSEEK41 ||
             model->arch == LLM_ARCH_GLM_DSA ||
+            model->arch == LLM_ARCH_GLM_LOOP ||
             model->arch == LLM_ARCH_GLM5_NEXT ||
             model->arch == LLM_ARCH_DOTS3NOTE ||
             model->arch == LLM_ARCH_MISTRAL_LARGE4 ||

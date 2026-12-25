@@ -120,6 +120,9 @@ def main() -> None:
     parser.add_argument("--verbose",              action="store_true",            help="Increase output verbosity")
     args = parser.parse_args(None if len(sys.argv) > 2 else ["--help"])
 
+    if args.output.exists() and args.input.samefile(args.output):
+        parser.error("input and output must be different files")
+
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO)
 
     new_metadata = {}
@@ -160,11 +163,6 @@ def main() -> None:
             if response != 'YES':
                 logger.info("You didn't enter YES. Okay then, see ya!")
                 sys.exit(0)
-
-    # the output file is truncated while the tensor data is still read from the input file
-    if os.path.exists(args.output) and os.path.samefile(args.input, args.output):
-        logger.error('The input and output are the same file, please choose another output file')
-        sys.exit(1)
 
     logger.info(f'* Loading: {args.input}')
     reader = gguf.GGUFReader(args.input, 'r')
