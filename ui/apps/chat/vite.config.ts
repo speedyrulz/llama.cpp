@@ -171,6 +171,7 @@ export default defineConfig(({ mode }) => {
 			proxy: {
 				'/cors-proxy': toServer(),
 				'/models': toServer(),
+				'/moe-cache': toServer(),
 				'/props': toServer(),
 				'/slots': toServer(),
 				'/tokenize': toServer(),

@@ -11,7 +11,7 @@
 		SquarePen,
 		Trash2
 	} from '@lucide/svelte';
-	import { conversationsStore, deviceStore, uiStore } from '#lib/stores/index.ts';
+	import { conversationsStore, deviceStore, serverStore, uiStore } from '#lib/stores/index.ts';
 
 	interface Props {
 		/** A provider that cannot load or unload has no button to offer. */
@@ -112,7 +112,7 @@
 				</Button>
 			{/if}
 
-			{#if canToggleLoad}
+			{#if canToggleLoad && serverStore.isRouterMode}
 				<Button
 					class="flex-1 gap-1.5"
 					disabled={isLoading}

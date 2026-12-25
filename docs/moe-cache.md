@@ -42,9 +42,29 @@ Closer to the limit, the page cache still holds most of the experts used in deco
 
 ## Freeing the cache at runtime
 
-With `--endpoint-moe-cache`, `POST /moe-cache` of `llama-server` frees the device memory of the cache and allocates it again, without reloading the model or losing the KV cache. See the [server README](../tools/server/README.md#post-moe-cache-release-or-restore-the-moe-expert-cache-at-runtime). Applications that use the library call `llama_moe_cache_release()` and `llama_moe_cache_restore()`.
+With `--endpoint-moe-cache`, `POST /moe-cache` of `llama-server` frees the device memory of the cache and allocates it again, without reloading the model or losing the KV cache. See the [server README](../tools/server/README.md#post-moe-cache-release-restore-or-resize-the-moe-expert-cache-at-runtime). Applications that use the library call `llama_moe_cache_release()` and `llama_moe_cache_restore()`.
 
 While the cache is released, the experts are read from host memory, as without `--moe-cache-mib`. The part of the cache in the compute buffer is not returned to the system. A restored cache uses it again, unless the context or a draft context that shares the compute buffer was created while the cache was released.
+
+The action `resize` changes the size of the cache, for example to make room for another program without losing the whole cache. The cache is allocated again with the experts that it held, as far as they fit. If the new size does not work, the old one stays. The size is kept until the server stops or the model is unloaded. Applications that use the library call `llama_moe_cache_resize()` of `src/llama-ext.h`.
+
+`GET /moe-cache?stats=1` returns the hit rate and how full the cache is. A good size is one after which a larger cache does not raise the hit rate much. The counters start at zero after a resize, so generate some text before you compare.
+
+### The panel in the web UI
+
+The web UI shows the state, the size, the used slots and the hit rate of the cache in the details of a model. There you can also resize the cache, restore a released one, and save its file. The panel shows only for a loaded model of a server with `--endpoint-moe-cache` and a cache.
+
+- In router mode, right-click the model in the model selector and pick "Manage model".
+- With a single model, click "MoE cache" next to the name of the model in the message box. On a phone, open `/#/models` of the server, for example `http://localhost:9931/#/models`, and tap the model.
+
+The panel is only in a UI that is built from this repository. A default build downloads the UI of the upstream project, which does not have it. Building it needs Node.js with npm. The CI uses Node.js 24, and older versions can fail to install the packages:
+
+```bash
+cmake -B build -DLLAMA_BUILD_UI=ON -DLLAMA_USE_PREBUILT_UI=OFF
+cmake --build build --config Release --target llama-server
+```
+
+With `-DLLAMA_USE_PREBUILT_UI=OFF` a failed UI build does not fall back to the download. An existing `ui/apps/chat/dist` is used as it is, so delete an old one first.
 
 ## Keeping the experts for the next start
 

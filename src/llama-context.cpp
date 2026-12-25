@@ -713,7 +713,7 @@ llama_context::llama_context(
 
 std::unique_ptr<llama_moe_cache> llama_context::moe_cache_create(bool no_alloc) const {
     return std::make_unique<llama_moe_cache>(model, no_alloc, backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share,
-            moe_cache_split.empty() ? nullptr : moe_cache_split.data());
+            moe_cache_split.empty() ? nullptr : moe_cache_split.data(), moe_cache.get());
 }
 
 bool llama_context::moe_cache_release() {
@@ -766,6 +766,7 @@ void llama_context::moe_cache_warmup() {
 
 bool llama_context::moe_cache_fits() const {
     const auto need = moe_cache_create(true)->memory_breakdown();
+    const auto held = moe_cache ? moe_cache->memory_breakdown() : decltype(need){};
 
     for (size_t i = 0; i < backend_ptrs.size(); ++i) {
         ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
@@ -776,6 +777,9 @@ bool llama_context::moe_cache_fits() const {
         size_t free;
         size_t total;
         ggml_backend_dev_memory(dev, &free, &total);
+        if (const auto it_held = held.find(backend_buft[i]); it_held != held.end()) {
+            free += it_held->second;
+        }
         // some devices do not report their memory
         if (total > 0 && it->second > free) {
             LLAMA_LOG_WARN("%s: %s: the MoE cache needs %.2f MiB, but only %.2f MiB are free\n", __func__,
@@ -819,6 +823,47 @@ bool llama_context::moe_cache_restore() {
     moe_cache_borrow_again = false;
     if (moe_cache) {
         moe_cache_drop();
+    }
+    return false;
+}
+
+bool llama_context::moe_cache_resize(size_t size) {
+    // as for a release: the graph can need the cache for every ubatch
+    if (cparams.moe_cache_size == 0 || size == 0 || llama_moe_cache::required(model)) {
+        return false;
+    }
+    if (size == cparams.moe_cache_size) {
+        return true;
+    }
+
+    const size_t size_old = cparams.moe_cache_size;
+    cparams.moe_cache_size = size;
+
+    // find a size that cannot work while the old cache still runs
+    try {
+        const bool fits = model.no_alloc() || moe_cache_fits();
+        if (!moe_cache) {
+            return true; // the memory can be free at the restore
+        }
+        if (!fits) {
+            cparams.moe_cache_size = size_old;
+            return false;
+        }
+    } catch (const std::exception & err) {
+        LLAMA_LOG_WARN("%s: the MoE cache cannot have %.2f MiB: %s\n", __func__, size/1024.0/1024.0, err.what());
+        cparams.moe_cache_size = size_old;
+        return false;
+    }
+
+    moe_cache_release();
+    if (moe_cache_restore()) {
+        return true;
+    }
+
+    // a failed restore keeps the snapshot
+    cparams.moe_cache_size = size_old;
+    if (!moe_cache_restore()) {
+        LLAMA_LOG_WARN("%s: failed to restore the MoE cache with its old size, it stays released\n", __func__);
     }
     return false;
 }
@@ -5386,6 +5431,10 @@ size_t llama_moe_cache_size(const llama_context * ctx) {
 
 bool llama_get_moe_cache_stats(llama_context * ctx, llama_moe_cache_stats * stats) {
     return ctx->moe_cache_stats(*stats);
+}
+
+bool llama_moe_cache_resize(llama_context * ctx, size_t size) {
+    return ctx->moe_cache_resize(size);
 }
 
 void llama_free(llama_context * ctx) {

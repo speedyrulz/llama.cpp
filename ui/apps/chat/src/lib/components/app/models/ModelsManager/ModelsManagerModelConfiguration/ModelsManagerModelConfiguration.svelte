@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ModelsManagerMoeCache from '../ModelsManagerMoeCache.svelte';
 	import { downloadProgressFor } from '../utils';
 	import ModelsManagerModelConfigurationActions from './ModelsManagerModelConfigurationActions.svelte';
 	import ModelsManagerModelConfigurationHeader from './ModelsManagerModelConfigurationHeader.svelte';
@@ -10,7 +11,7 @@
 	import { DialogConfirmDownload } from '#lib/components/app/dialogs/index.ts';
 	import { ModelDownloadConfirmAction, ServerModelStatus } from '#lib/enums/index.ts';
 	import { HuggingFaceService } from '#lib/services/index.ts';
-	import { deviceStore, modelsStore, uiStore } from '#lib/stores/index.ts';
+	import { deviceStore, modelsStore, serverStore, uiStore } from '#lib/stores/index.ts';
 	import type { HfModelDetailInfo } from '#lib/types/huggingface.js';
 	import type { ModelOption } from '#lib/types/models.js';
 	import { repoOf } from '#lib/utils/index.ts';
@@ -32,12 +33,14 @@
 
 	// the props cache is a plain Map, so the read has to name its version to stay reactive
 	let serverProps = $derived.by(() => {
+		if (!serverStore.isRouterMode) return serverStore.props;
+
 		void modelsStore.props.cacheVersion;
 
 		return modelsStore.props.getModelProps(option.model);
 	});
 	let status = $derived(modelsStore.getModelStatus(option.model));
-	let isLoaded = $derived(modelsStore.isModelRunning(option.model));
+	let isLoaded = $derived(!serverStore.isRouterMode || modelsStore.isModelRunning(option.model));
 
 	// an in-flight download has no configuration: the pane shows its progress and
 	// the download actions, everything a loaded or downloaded model offers waits
@@ -130,9 +133,13 @@
 				{/if}
 			</div>
 		{:else}
+			<!-- first, a chat template can be many screens long -->
+			<ModelsManagerMoeCache model={option.model} />
+
 			<ModelsManagerModelConfigurationInformation hub={hubDetails} {option} {serverProps} />
 
-			<div class="mt-4 border-t border-divider pt-3 pb-2">
+			<!-- only a router can delete a model -->
+			<div class="mt-4 border-t border-divider pt-3 pb-2" hidden={!serverStore.isRouterMode}>
 				{#if removeBlockedReason}
 					<!-- a disabled button takes no pointer events, so the wrapper holds the hover -->
 					<Tooltip.Root>

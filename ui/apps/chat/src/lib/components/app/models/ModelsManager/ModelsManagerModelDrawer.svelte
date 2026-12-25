@@ -140,6 +140,7 @@
 			if (!open) uiStore.closeModelDetails();
 		}
 	}
+	autoFocus={!deviceStore.isMobile}
 	direction={deviceStore.isMobile ? 'bottom' : 'right'}
 	shouldScaleBackground={false}
 >

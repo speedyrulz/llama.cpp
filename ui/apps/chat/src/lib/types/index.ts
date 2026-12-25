@@ -113,6 +113,14 @@ export type {
 	ModalityCapabilities
 } from './models';
 
+// MoE cache types
+export type {
+	MoeCacheActionResult,
+	MoeCacheInfo,
+	MoeCacheStats,
+	MoeCacheStatus
+} from './moe-cache';
+
 // Models discover types
 export type {
 	ModelBitDepthRow,

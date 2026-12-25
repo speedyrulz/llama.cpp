@@ -84,6 +84,8 @@ export {
 	ServerModelsSseEventType
 } from './llama-server.enums';
 
+export { MoeCacheAction, MoeCacheState } from './moe-cache.enums';
+
 export {
 	ParameterSource,
 	SettingsFieldBlock,
