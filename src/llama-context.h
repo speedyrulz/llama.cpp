@@ -231,6 +231,8 @@ struct llama_context {
 
     llama_test_moe_cache_borrow_info moe_cache_borrow_info(ggml_backend_dev_t dev) const;
 
+    bool moe_cache_stats(llama_moe_cache_stats & stats);
+
     // release / restore the MoE expert cache while keeping this context (and its KV) alive
     bool moe_cache_release();
     bool moe_cache_restore();

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <fstream>
 #include <iterator>
 #include <map>
 #include <numeric>
@@ -26,6 +27,7 @@
 #include "fit.h"
 #include "ggml.h"
 #include "llama.h"
+#include "llama-bench-moe.h"
 #include "log.h"
 
 #ifdef _WIN32
@@ -35,6 +37,15 @@
 #    endif
 #    include <windows.h>
 #endif
+
+// options of the MoE cache, the lists are grid dimensions
+struct llama_bench_moe_params {
+    std::vector<int>   mib;
+    std::vector<float> cpu_share;
+    int                warmup = 512; // tokens
+    std::string        token_file;
+    bool               set = false;  // one of the options was given
+};
 
 // utils
 static uint64_t get_time_ns() {
@@ -376,6 +387,7 @@ struct cmd_params {
     bool                             no_warmup;
     output_formats                   output_format;
     output_formats                   output_format_stderr;
+    llama_bench_moe_params           moe;
 };
 
 static const cmd_params cmd_params_defaults = {
@@ -422,6 +434,7 @@ static const cmd_params cmd_params_defaults = {
     /* no_warmup            */ false,
     /* output_format        */ MARKDOWN,
     /* output_format_stderr */ NONE,
+    /* moe                  */ {},
 };
 
 static void print_usage(int /* argc */, char ** argv) {
@@ -486,6 +499,10 @@ static void print_usage(int /* argc */, char ** argv) {
     printf("  -nopo, --no-op-offload <0|1>                      (default: 0)\n");
     printf("  --no-host <0|1>                                   (default: %s)\n", join(cmd_params_defaults.no_host, ",").c_str());
     printf("  --repack <0|1>                                    (default: %s)\n", join(cmd_params_defaults.repack, ",").c_str());
+    printf("  --moe-cache-mib <n>                               MoE cache for the experts in host memory, see -ncmoe (default: 0, off)\n");
+    printf("  --moe-cache-cpu-share <0..1>                      share of the cache misses computed on the CPU (default: 0)\n");
+    printf("  --moe-cache-warmup <n>                            tokens generated to fill the MoE cache before a test (default: %d)\n", cmd_params_defaults.moe.warmup);
+    printf("  --token-file <path>                               text used as tokens (default: random tokens)\n");
     printf("\n");
     printf(
         "Multiple values can be given for each parameter by separating them with ','\n"
@@ -1009,6 +1026,40 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
                     break;
                 }
                 params.delay = std::stoi(argv[i]);
+            } else if (arg == "--moe-cache-mib") {
+                if (++i >= argc) {
+                    invalid_param = true;
+                    break;
+                }
+                auto p = parse_int_range(argv[i]);
+                params.moe.mib.insert(params.moe.mib.end(), p.begin(), p.end());
+                params.moe.set = true;
+            } else if (arg == "--moe-cache-cpu-share") {
+                if (++i >= argc) {
+                    invalid_param = true;
+                    break;
+                }
+                auto p = llama_bench_parse_shares(argv[i]);
+                params.moe.cpu_share.insert(params.moe.cpu_share.end(), p.begin(), p.end());
+                params.moe.set = true;
+            } else if (arg == "--moe-cache-warmup") {
+                if (++i >= argc) {
+                    invalid_param = true;
+                    break;
+                }
+                params.moe.warmup = std::stoi(argv[i]);
+                params.moe.set    = true;
+                if (params.moe.warmup < 0) {
+                    invalid_param = true;
+                    break;
+                }
+            } else if (arg == "--token-file") {
+                if (++i >= argc) {
+                    invalid_param = true;
+                    break;
+                }
+                params.moe.token_file = argv[i];
+                params.moe.set        = true;
             } else if (arg == "-o" || arg == "--output") {
                 if (++i >= argc) {
                     invalid_param = true;
@@ -1175,6 +1226,12 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
     if (params.fit_params_min_ctx.empty()) {
         params.fit_params_min_ctx = cmd_params_defaults.fit_params_min_ctx;
     }
+    if (params.moe.mib.empty()) {
+        params.moe.mib = { 0 };
+    }
+    if (params.moe.cpu_share.empty()) {
+        params.moe.cpu_share = { 0.0f };
+    }
 
     return params;
 }
@@ -1209,6 +1266,7 @@ struct cmd_params_instance {
     bool               repack;
     size_t             fit_target;
     uint32_t           fit_min_ctx;
+    llama_bench_moe    moe;
 
     llama_model_params to_llama_mparams() const {
         llama_model_params mparams = llama_model_default_params();
@@ -1286,6 +1344,8 @@ struct cmd_params_instance {
         cparams.embeddings      = embeddings;
         cparams.op_offload      = !no_op_offload;
         cparams.swa_full        = false;
+        cparams.moe_cache_size      = (size_t) moe.mib*1024*1024;
+        cparams.moe_cache_cpu_share = moe.cpu_share;
 
         return cparams;
     }
@@ -1318,6 +1378,8 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
     for (const auto & tv : params.type_v)
     for (const auto & nkvo : params.no_kv_offload)
     for (const auto & fa : params.flash_attn)
+    for (const auto & moe_mib : params.moe.mib)
+    for (const auto & moe_share : params.moe.cpu_share)
     for (const auto & nt : params.n_threads)
     for (const auto & cm : params.cpu_mask)
     for (const auto & cs : params.cpu_strict)
@@ -1357,6 +1419,7 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
                 /* .repack                = */ rpk,
                 /* .fit_target            = */ fpt,
                 /* .fit_min_ctx           = */ fpc,
+                /* .moe                   = */ { moe_mib, moe_share },
             };
             instances.push_back(instance);
         }
@@ -1395,6 +1458,7 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
                 /* .repack                = */ rpk,
                 /* .fit_target            = */ fpt,
                 /* .fit_min_ctx           = */ fpc,
+                /* .moe                   = */ { moe_mib, moe_share },
             };
             instances.push_back(instance);
         }
@@ -1433,6 +1497,7 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
                 /* .repack                = */ rpk,
                 /* .fit_target            = */ fpt,
                 /* .fit_min_ctx           = */ fpc,
+                /* .moe                   = */ { moe_mib, moe_share },
             };
             instances.push_back(instance);
         }
@@ -1482,6 +1547,13 @@ struct test {
     std::string              test_time;
     std::vector<uint64_t>    samples_ns;
 
+    // fields of the MoE cache options, only printed when one of them is given
+    static bool              moe_fields;
+    llama_bench_moe          moe;
+    int                      moe_warmup = 0;
+    std::string              token_source;
+    llama_bench_moe_stats    moe_stats;
+
     test(const cmd_params_instance & inst, const llama_model * lmodel, const llama_context * ctx) :
         cpu_info(get_cpu_info()),
         gpu_info(get_gpu_info()) {
@@ -1517,6 +1589,7 @@ struct test {
         repack         = inst.repack;
         fit_target     = inst.fit_target;
         fit_min_ctx    = inst.fit_min_ctx;
+        moe            = inst.moe;
         n_prompt       = inst.n_prompt;
         n_gen          = inst.n_gen;
         n_depth        = inst.n_depth;
@@ -1579,7 +1652,12 @@ struct test {
             "n_prompt",       "n_gen",          "n_depth",
             "test_time",      "avg_ns",         "stddev_ns",     "avg_ts",         "stddev_ts"
         };
-        return fields;
+        static const std::vector<std::string> fields_moe = [&]() {
+            std::vector<std::string> res = fields;
+            res.insert(res.end(), { "moe_cache_mib", "moe_cache_cpu_share", "moe_warmup", "token_source", "moe_hit_rate", "moe_upload_mib" });
+            return res;
+        }();
+        return moe_fields ? fields_moe : fields;
     }
 
     enum field_type { STRING, BOOL, INT, FLOAT };
@@ -1589,14 +1667,16 @@ struct test {
             field == "poll" || field == "model_size" || field == "model_n_params" || field == "n_gpu_layers" ||
             field == "main_gpu" || field == "n_prompt" || field == "n_gen" || field == "n_depth" || field == "avg_ns" ||
             field == "stddev_ns" || field == "no_op_offload" || field == "n_cpu_moe" ||
-            field == "fit_target" || field == "fit_min_ctx" || field == "flash_attn") {
+            field == "fit_target" || field == "fit_min_ctx" || field == "flash_attn" ||
+            field == "moe_cache_mib" || field == "moe_warmup") {
             return INT;
         }
         if (field == "f16_kv" || field == "no_kv_offload" || field == "cpu_strict" ||
             field == "embeddings" || field == "no_host" || field == "repack") {
             return BOOL;
         }
-        if (field == "avg_ts" || field == "stddev_ts") {
+        if (field == "avg_ts" || field == "stddev_ts" ||
+            field == "moe_cache_cpu_share" || field == "moe_hit_rate" || field == "moe_upload_mib") {
             return FLOAT;
         }
         if (field == "load_mode" || field == "lazy_mode") {
@@ -1684,6 +1764,16 @@ struct test {
                                             std::to_string(stdev_ns()),
                                             std::to_string(avg_ts()),
                                             std::to_string(stdev_ts()) };
+        if (moe_fields) {
+            values.insert(values.end(), {
+                std::to_string(moe.mib),
+                std::to_string(moe.cpu_share),
+                std::to_string(moe_warmup),
+                token_source,
+                std::to_string(moe_stats.hit_rate()),
+                std::to_string(moe_stats.upload_mib((int) samples_ns.size())),
+            });
+        }
         return values;
     }
 
@@ -1699,6 +1789,7 @@ struct test {
 
 const std::string test::build_commit = llama_commit();
 const int         test::build_number = llama_build_number();
+bool              test::moe_fields   = false;
 
 struct printer {
     virtual ~printer() {}
@@ -1870,6 +1961,15 @@ struct markdown_printer : public printer {
         if (field == "repack") {
             return 3;
         }
+        if (field == "moe_cache_mib") {
+            return 7;
+        }
+        if (field == "moe_cache_cpu_share") {
+            return 5;
+        }
+        if (field == "moe_hit_rate") {
+            return 6;
+        }
 
         int width = std::max((int) field.length(), 10);
 
@@ -1924,6 +2024,15 @@ struct markdown_printer : public printer {
         }
         if (field == "fit_min_ctx") {
             return "fitc";
+        }
+        if (field == "moe_cache_mib") {
+            return "moe mib";
+        }
+        if (field == "moe_cache_cpu_share") {
+            return "share";
+        }
+        if (field == "moe_hit_rate") {
+            return "hit%";
         }
         return field;
     }
@@ -2012,8 +2121,17 @@ struct markdown_printer : public printer {
         if (params.fit_params_min_ctx.size() > 1 || params.fit_params_min_ctx != cmd_params_defaults.fit_params_min_ctx) {
             fields.emplace_back("fit_min_ctx");
         }
+        if (params.moe.set) {
+            fields.emplace_back("moe_cache_mib");
+            if (params.moe.cpu_share.size() > 1 || params.moe.cpu_share[0] != 0.0f) {
+                fields.emplace_back("moe_cache_cpu_share");
+            }
+        }
         fields.emplace_back("test");
         fields.emplace_back("t/s");
+        if (params.moe.set) {
+            fields.emplace_back("moe_hit_rate");
+        }
 
         fprintf(fout, "|");
         for (const auto & field : fields) {
@@ -2069,6 +2187,13 @@ struct markdown_printer : public printer {
             } else if (field == "t/s") {
                 snprintf(buf, sizeof(buf), "%.2f ± %.2f", t.avg_ts(), t.stdev_ts());
                 value = buf;
+            } else if (field == "moe_cache_cpu_share") {
+                snprintf(buf, sizeof(buf), "%.2f", t.moe.cpu_share);
+                value = buf;
+            } else if (field == "moe_hit_rate") {
+                const double rate = t.moe_stats.hit_rate();
+                snprintf(buf, sizeof(buf), "%.1f", rate);
+                value = rate < 0 ? "-" : buf;
             } else if (vmap.find(field) != vmap.end()) {
                 value = vmap.at(field);
             } else {
@@ -2136,7 +2261,7 @@ struct ctx_state {
     std::vector<uint8_t> buf; // the llama_context state buffer
 };
 
-static bool test_prompt(llama_context * ctx, int n_prompt, int n_batch, int n_threads) {
+static bool test_prompt(llama_context * ctx, int n_prompt, int n_batch, int n_threads, llama_bench_tokens & src) {
     llama_set_n_threads(ctx, n_threads, n_threads);
 
     const llama_model * model   = llama_get_model(ctx);
@@ -2149,9 +2274,9 @@ static bool test_prompt(llama_context * ctx, int n_prompt, int n_batch, int n_th
 
     while (n_processed < n_prompt) {
         int n_tokens = std::min(n_prompt - n_processed, n_batch);
-        tokens[0]    = n_processed == 0 && llama_vocab_get_add_bos(vocab) ? llama_vocab_bos(vocab) : std::rand() % n_vocab;
+        tokens[0]    = n_processed == 0 && llama_vocab_get_add_bos(vocab) ? llama_vocab_bos(vocab) : src.next(n_vocab);
         for (int i = 1; i < n_tokens; i++) {
-            tokens[i] = std::rand() % n_vocab;
+            tokens[i] = src.next(n_vocab);
         }
         common_batch batch = common_batch_get_one(ctx, tokens.data(), n_tokens);
         int res = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
@@ -2166,14 +2291,14 @@ static bool test_prompt(llama_context * ctx, int n_prompt, int n_batch, int n_th
     return true;
 }
 
-static bool test_gen(llama_context * ctx, int n_gen, int n_threads) {
+static bool test_gen(llama_context * ctx, int n_gen, int n_threads, llama_bench_tokens & src) {
     llama_set_n_threads(ctx, n_threads, n_threads);
 
     const llama_model * model   = llama_get_model(ctx);
     const llama_vocab * vocab   = llama_model_get_vocab(model);
     const int32_t       n_vocab = llama_vocab_n_tokens(vocab);
 
-    llama_token token = llama_vocab_get_add_bos(vocab) ? llama_vocab_bos(vocab) : std::rand() % n_vocab;
+    llama_token token = llama_vocab_get_add_bos(vocab) ? llama_vocab_bos(vocab) : src.next(n_vocab);
 
     common_batch batch(ctx);
     llama_pos pos = llama_memory_seq_pos_max(llama_get_memory(ctx), 0) + 1;
@@ -2187,7 +2312,10 @@ static bool test_gen(llama_context * ctx, int n_gen, int n_threads) {
             return false;
         }
         llama_synchronize(ctx);
-        token = std::rand() % n_vocab;
+        // the last token is not decoded: it takes a random number as before, but no position
+        if (src.src == nullptr || i + 1 < n_gen) {
+            token = src.next(n_vocab);
+        }
     }
     return true;
 }
@@ -2263,6 +2391,21 @@ int llama_bench(int argc, char ** argv) {
         fprintf(stderr, "%s: error: failed to set process priority\n", __func__);
         return 1;
     }
+
+    test::moe_fields = params.moe.set;
+
+    std::string token_text;
+    if (!params.moe.token_file.empty()) {
+        std::ifstream file(params.moe.token_file, std::ios::binary);
+        token_text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        if (!file || token_text.empty()) {
+            fprintf(stderr, "%s: error: failed to read token file '%s'\n", __func__, params.moe.token_file.c_str());
+            return 1;
+        }
+    } else if (*std::max_element(params.moe.mib.begin(), params.moe.mib.end()) > 0) {
+        fprintf(stderr, "%s: warning: random tokens do not use the experts as text does, see --token-file\n", __func__);
+    }
+    llama_bench_token_source token_source;
 
     // initialize printer
     std::unique_ptr<printer> p     = create_printer(params.output_format);
@@ -2344,7 +2487,31 @@ int llama_bench(int argc, char ** argv) {
                 return 1;
             }
             prev_inst = &inst;
+
+            if (params.moe.set) {
+                const llama_vocab * vocab = llama_model_get_vocab(lmodel);
+                token_source.n_vocab = llama_vocab_n_tokens(vocab);
+                if (!token_text.empty()) {
+                    token_source.file = common_tokenize(vocab, token_text, false, false);
+                }
+            }
         }
+
+        const llama_bench_token_layout layout = {
+            (size_t) inst.n_depth, (size_t) params.moe.warmup, (size_t) inst.n_prompt + inst.n_gen };
+        if (!token_text.empty() && token_source.file.size() < layout.total(params.reps)) {
+            fprintf(stderr, "%s: error: token file '%s' has %zu tokens, the test needs %zu\n", __func__,
+                    params.moe.token_file.c_str(), token_source.file.size(), layout.total(params.reps));
+            llama_model_free(lmodel);
+            return 1;
+        }
+        // without the MoE options, all tokens come from std::rand()
+        auto tokens_at = [&](size_t begin) {
+            llama_bench_tokens res;
+            res.src   = params.moe.set ? &token_source : nullptr;
+            res.begin = begin;
+            return res;
+        };
 
         llama_context * ctx = llama_init_from_model(lmodel, cparams);
 
@@ -2370,6 +2537,9 @@ int llama_bench(int argc, char ** argv) {
             t.n_batch  = n_tokens_max;
             t.n_ubatch = n_tokens_max;
         }
+
+        t.moe_warmup   = inst.moe.mib > 0 && llama_get_memory(ctx) ? params.moe.warmup : 0;
+        t.token_source = llama_bench_token_source_name(params.moe.token_file);
 
         llama_memory_clear(llama_get_memory(ctx), false);
 
@@ -2400,13 +2570,16 @@ int llama_bench(int argc, char ** argv) {
         llama_attach_threadpool(ctx, threadpool, NULL);
 
         // warmup run
+        // with the MoE options it takes its tokens from the positions of the MoE cache warmup, not from those of the repetitions
+        llama_bench_tokens warmup_tokens = tokens_at(layout.warmup());
+        warmup_tokens.size = std::max<size_t>(1, layout.n_warmup);
         if (!params.no_warmup) {
             if (t.n_prompt > 0) {
                 if (params.progress) {
                     fprintf(stderr, "llama-bench: benchmark %d/%zu: warmup prompt run\n", params_idx, params_count);
                 }
                 //test_prompt(ctx, std::min(t.n_batch, std::min(t.n_prompt, 32)), 0, t.n_batch, t.n_threads);
-                bool res = test_prompt(ctx, t.n_prompt, t.n_batch, t.n_threads);
+                bool res = test_prompt(ctx, t.n_prompt, t.n_batch, t.n_threads, warmup_tokens);
                 if (!res) {
                     fprintf(stderr, "%s: error: failed to run prompt warmup\n", __func__);
                     llama_free(ctx);
@@ -2418,7 +2591,7 @@ int llama_bench(int argc, char ** argv) {
                 if (params.progress) {
                     fprintf(stderr, "llama-bench: benchmark %d/%zu: warmup generation run\n", params_idx, params_count);
                 }
-                bool res = test_gen(ctx, 1, t.n_threads);
+                bool res = test_gen(ctx, 1, t.n_threads, warmup_tokens);
                 if (!res) {
                     fprintf(stderr, "%s: error: failed to run gen warmup\n", __func__);
                     llama_free(ctx);
@@ -2426,6 +2599,29 @@ int llama_bench(int argc, char ** argv) {
                     exit(1);
                 }
             }
+        }
+
+        // MoE cache warmup: generation is what fills the cache
+        if (t.moe_warmup > 0) {
+            if (params.progress) {
+                fprintf(stderr, "llama-bench: benchmark %d/%zu: MoE cache warmup run\n", params_idx, params_count);
+            }
+            llama_bench_tokens moe_tokens = tokens_at(layout.warmup());
+            for (int done = 0; done < t.moe_warmup;) {
+                llama_memory_clear(llama_get_memory(ctx), false);
+                const int n = std::min<int>(t.moe_warmup - done, llama_n_ctx_seq(ctx));
+                if (!test_gen(ctx, n, t.n_threads, moe_tokens)) {
+                    fprintf(stderr, "%s: error: failed to run MoE cache warmup\n", __func__);
+                    llama_free(ctx);
+                    llama_model_free(lmodel);
+                    exit(1);
+                }
+                done += n;
+            }
+        }
+        // a depth state of an earlier test would leave its experts out of this cache
+        if (inst.moe.mib > 0) {
+            cstate.depth = 0;
         }
 
         for (int i = 0; i < params.reps; i++) {
@@ -2448,7 +2644,8 @@ int llama_bench(int argc, char ** argv) {
                         fprintf(stderr, "llama-bench: benchmark %d/%zu: depth run %d/%d\n", params_idx, params_count,
                                 i + 1, params.reps);
                     }
-                    bool res = test_prompt(ctx, t.n_depth, t.n_batch, t.n_threads);
+                    llama_bench_tokens depth_tokens = tokens_at(layout.depth());
+                    bool res = test_prompt(ctx, t.n_depth, t.n_batch, t.n_threads, depth_tokens);
                     if (!res) {
                         fprintf(stderr, "%s: error: failed to run depth\n", __func__);
                         llama_free(ctx);
@@ -2468,6 +2665,10 @@ int llama_bench(int argc, char ** argv) {
                 }
             }
 
+            llama_moe_cache_stats moe_before;
+            const bool has_moe_stats = params.moe.set && llama_get_moe_cache_stats(ctx, &moe_before);
+            llama_bench_tokens rep_tokens = tokens_at(layout.rep(i));
+
             uint64_t t_start = get_time_ns();
 
             if (t.n_prompt > 0) {
@@ -2475,7 +2676,7 @@ int llama_bench(int argc, char ** argv) {
                     fprintf(stderr, "llama-bench: benchmark %d/%zu: prompt run %d/%d\n", params_idx, params_count,
                             i + 1, params.reps);
                 }
-                bool res = test_prompt(ctx, t.n_prompt, t.n_batch, t.n_threads);
+                bool res = test_prompt(ctx, t.n_prompt, t.n_batch, t.n_threads, rep_tokens);
                 if (!res) {
                     fprintf(stderr, "%s: error: failed to run prompt\n", __func__);
                     llama_free(ctx);
@@ -2488,7 +2689,11 @@ int llama_bench(int argc, char ** argv) {
                     fprintf(stderr, "llama-bench: benchmark %d/%zu: generation run %d/%d\n", params_idx, params_count,
                             i + 1, params.reps);
                 }
-                bool res = test_gen(ctx, t.n_gen, t.n_threads);
+                // the generated tokens have their own positions after those of the prompt
+                if (params.moe.set) {
+                    rep_tokens = tokens_at(layout.rep(i) + t.n_prompt);
+                }
+                bool res = test_gen(ctx, t.n_gen, t.n_threads, rep_tokens);
                 if (!res) {
                     fprintf(stderr, "%s: error: failed to run gen\n", __func__);
                     llama_free(ctx);
@@ -2499,6 +2704,11 @@ int llama_bench(int argc, char ** argv) {
 
             uint64_t t_ns = get_time_ns() - t_start;
             t.samples_ns.push_back(t_ns);
+
+            llama_moe_cache_stats moe_after;
+            if (has_moe_stats && llama_get_moe_cache_stats(ctx, &moe_after)) {
+                t.moe_stats.add(moe_before, moe_after);
+            }
         }
 
         if (p) {

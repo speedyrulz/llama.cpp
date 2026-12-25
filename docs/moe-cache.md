@@ -117,6 +117,32 @@ not picked, it stays 0 unless you give it: whether the CPU helps with the misses
 
 </details>
 
+## Benchmarking
+
+`llama-bench` compares cache sizes and CPU shares, and reports the hit rate of the timed repetitions. Put the experts in host memory with `-ncmoe` or `-ot`, without them there is nothing to cache.
+
+```bash
+build/bin/llama-bench -m model.gguf -ncmoe 999 -p 0 -n 128 --moe-cache-mib 4096,8192 --moe-cache-cpu-share 0,0.5 --token-file text.txt
+```
+
+| Argument | Effect |
+|---|---|
+| `--moe-cache-mib <list>` | cache sizes to test, 0 is off |
+| `--moe-cache-cpu-share <list>` | CPU shares to test, each in 0..1 |
+| `--moe-cache-warmup <n>` | tokens generated one at a time before the repetitions of a test with a cache (default: 512), `--no-warmup` does not skip them |
+| `--token-file <path>` | a text file whose tokens are the input, generation follows the text too; without it the tokens are random |
+
+With one of these arguments:
+
+- Each test starts with a new cache. The repetitions do not reset it, and each one reads new tokens: they measure the steady state. All tests get the same tokens at the same positions.
+- The hit rate and the upload size cover the timed repetitions only. Ubatches of more than 32 tokens do not look up host experts, so they have no hit rate (`-` in Markdown, -1 in the other formats) and do not fill the cache.
+- With a large cache, 512 tokens can be too few: raise `--moe-cache-warmup` until the hit rate stops changing.
+- A token file that is too short for the depth, the warmup and the repetitions is an error.
+- Use `--token-file` for results that compare to real use. Random tokens, and `LLAMA_MOE_RANDOM_ROUTING=1`, select experts that no text would select.
+- Use `-lm none` when the host experts should be pinned.
+- The counters do not include the experts that the cache copies for large ubatches. Where the cache also uses the compute buffer (see above), it can hold more than `--moe-cache-mib`.
+- The output has the extra fields `moe_cache_mib`, `moe_cache_cpu_share`, `moe_warmup`, `token_source`, `moe_hit_rate` (percent) and `moe_upload_mib` (mean of a repetition). `-o sql` cannot add such results to a SQLite table that a run without these arguments created: use a new database.
+
 ## Environment variables
 
 | Variable | Default | Effect |

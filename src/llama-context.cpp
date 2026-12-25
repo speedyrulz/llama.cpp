@@ -4893,6 +4893,15 @@ llama_test_moe_cache_borrow_info llama_context::moe_cache_borrow_info(ggml_backe
     return moe_cache ? moe_cache->borrow_info(dev) : llama_test_moe_cache_borrow_info{};
 }
 
+bool llama_context::moe_cache_stats(llama_moe_cache_stats & stats) {
+    if (!moe_cache) {
+        return false;
+    }
+    synchronize();
+    moe_cache->get_stats(stats);
+    return true;
+}
+
 size_t llama_context::moe_cache_borrow_size(ggml_backend_dev_t dev) const {
     return moe_cache ? moe_cache->borrow_size(dev) : 0;
 }
@@ -5353,6 +5362,10 @@ enum llama_moe_cache_state llama_moe_cache_get_state(const llama_context * ctx) 
 
 size_t llama_moe_cache_size(const llama_context * ctx) {
     return ctx->moe_cache_size_bytes();
+}
+
+bool llama_get_moe_cache_stats(llama_context * ctx, llama_moe_cache_stats * stats) {
+    return ctx->moe_cache_stats(*stats);
 }
 
 void llama_free(llama_context * ctx) {

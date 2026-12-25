@@ -2300,6 +2300,58 @@ struct llama_moe_cache::impl {
         g.dev.dev_newer = true;
     }
 
+    // unlike save(), does not call download(): after it, copy_experts() can read a cache that it did not read before
+    void get_stats(llama_moe_cache_stats & res) const {
+        res = {};
+        res.hits             = stats_small.hits;
+        res.misses           = stats_small.misses;
+        res.cpu_misses       = stats_small.cpu;
+        res.upload_bytes     = stats_small.bytes;
+        res.hits_large       = stats_large.hits;
+        res.misses_large     = stats_large.misses;
+        res.cpu_misses_large = stats_large.cpu;
+        res.upload_bytes_large = stats_large.bytes;
+        res.copy_hits        = stats_copy.hits;
+        res.copy_bytes       = stats_copy.bytes;
+
+        for (const group & g : groups) {
+            if (g.n_slots == 0) {
+                continue;
+            }
+            res.n_slots += g.n_slots;
+            if (!g.dev.dev_newer) {
+                res.n_slots_used += g.lru.n_filled;
+                continue;
+            }
+            // the device looked up within the graph: add what download() has not added yet
+            ggml_backend_synchronize(devices[g.id].backend);
+
+            int64_t counts[2];
+            int32_t n_filled;
+            ggml_backend_tensor_get(g.dev.clock, counts, g.lru.clock.size()*sizeof(int64_t), sizeof(counts));
+            // after key_of, prev, next, list_of, head and tail (see upload)
+            ggml_backend_tensor_get(g.dev.lru, &n_filled, (4*g.n_slots + 2*moe_cache_lru::n_class)*sizeof(int32_t), sizeof(n_filled));
+
+            res.hits         += counts[0] - g.dev.counts[0];
+            res.misses       += counts[1] - g.dev.counts[1];
+            res.upload_bytes += (counts[1] - g.dev.counts[1])*expert_bytes(g);
+            res.n_slots_used += n_filled;
+        }
+
+        const size_t n_cpu = hp.n_cpu.load();
+        res.misses     += n_cpu;
+        res.cpu_misses += n_cpu;
+    }
+
+    // bytes of one expert of a group, without its scales
+    static size_t expert_bytes(const group & g) {
+        size_t res = 0;
+        for (const ggml_tensor * t : g.ref) {
+            res += t->nb[2];
+        }
+        return res;
+    }
+
     // copy the state of the cache of group g from the device to the host, if the device changed it
     void download(group & g) {
         if (!g.dev.dev_newer) {
@@ -2348,13 +2400,9 @@ struct llama_moe_cache::impl {
         }
 
         // the lookups within the graph are of small ubatches
-        size_t expert_bytes = 0;
-        for (const ggml_tensor * t : g.ref) {
-            expert_bytes += t->nb[2];
-        }
         stats_small.hits   += counts[0] - g.dev.counts[0];
         stats_small.misses += counts[1] - g.dev.counts[1];
-        stats_small.bytes  += (counts[1] - g.dev.counts[1])*expert_bytes;
+        stats_small.bytes  += (counts[1] - g.dev.counts[1])*expert_bytes(g);
 
         // the device counts the misses that it copied, the host part the others
         const size_t n_cpu = hp.n_cpu.exchange(0);
@@ -3626,6 +3674,10 @@ bool llama_moe_cache_snapshot_read(const std::string & path, const llama_moe_cac
     err.clear();
     snap = std::move(res);
     return true;
+}
+
+void llama_moe_cache::get_stats(llama_moe_cache_stats & res) const {
+    pimpl->get_stats(res);
 }
 
 llama_moe_cache_snapshot llama_moe_cache::save() {
