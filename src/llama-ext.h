@@ -172,6 +172,32 @@ struct llama_test_moe_cache_borrow_info {
 
 LLAMA_API llama_test_moe_cache_borrow_info llama_test_get_moe_cache_borrow_info(const struct llama_context * ctx, ggml_backend_dev_t dev);
 
+// expert lookups of the MoE cache since it was created (also by a restore), and the slots it has now
+struct llama_moe_cache_stats {
+    // ubatches of up to 8 tokens
+    uint64_t hits;
+    uint64_t misses;
+    uint64_t cpu_misses; // part of misses, computed on the CPU
+    uint64_t upload_bytes;
+
+    // larger ubatches that look up the cache
+    uint64_t hits_large;
+    uint64_t misses_large;
+    uint64_t cpu_misses_large;
+    uint64_t upload_bytes_large;
+
+    // experts copied from the cache for the ubatches that do not look them up
+    uint64_t copy_hits;
+    uint64_t copy_bytes;
+
+    uint32_t n_slots; // experts that the cache has room for, on all devices
+    uint32_t n_slots_used;
+};
+
+// waits for the context, then reads the counters, the cache does not change
+// returns false if the context has no active MoE cache
+LLAMA_API bool llama_get_moe_cache_stats(struct llama_context * ctx, struct llama_moe_cache_stats * stats);
+
 LLAMA_API std::vector<ggml_tensor *> llama_memory_get_tensors(const llama_memory_t mem);
 
 // the backend buffers that a state write of this memory would touch - empty caches report none

@@ -77,6 +77,10 @@ test parameters:
   -nopo, --no-op-offload <0|1>              (default: 0)
   --no-host <0|1>                           (default: 0)
   --repack <0|1>                            (default: 1)
+  --moe-cache-mib <n>                       MoE cache for the experts in host memory, see -ncmoe (default: 0, off)
+  --moe-cache-cpu-share <0..1>              share of the cache misses computed on the CPU (default: 0)
+  --moe-cache-warmup <n>                    tokens generated to fill the MoE cache before a test (default: 512)
+  --token-file <path>                       text used as tokens (default: random tokens)
 
 Multiple values can be given for each parameter by separating them with ','
 or by specifying the parameter multiple times. Ranges can be given as
@@ -94,6 +98,8 @@ With the exception of `-r`, `-o` and `-v`, all options can be specified multiple
 Each test is repeated the number of times given by `-r`, and the results are averaged. The results are given in average tokens per second (t/s) and standard deviation. Some output formats (e.g. json) also include the individual results of each repetition.
 
 Using the `-d <n>` option, each test can be run at a specified context depth, prefilling the KV cache with `<n>` tokens.
+
+The `--moe-cache-*` options and `--token-file` add the hit rate of the MoE cache and more fields to the output, see [Benchmarking](../../docs/moe-cache.md#benchmarking).
 
 For a description of the other options, see the [completion example](../completion/README.md).
 

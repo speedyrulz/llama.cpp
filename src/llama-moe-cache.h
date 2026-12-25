@@ -9,6 +9,7 @@
 
 struct llama_model;
 struct llm_graph_context;
+struct llama_moe_cache_stats;
 struct llama_test_moe_cache_borrow_info;
 
 // the experts of a MoE layer, as llm_graph_context::build_moe_ffn passes them to the MoE cache
@@ -139,6 +140,9 @@ public:
     void flush_uploads(ggml_backend_t backend);
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
+
+    // the counters and slots, reads them from the devices without a change to the cache
+    void get_stats(llama_moe_cache_stats & res) const;
 
     // the cached experts and the use statistics, gets them from the devices first
     llama_moe_cache_snapshot save();

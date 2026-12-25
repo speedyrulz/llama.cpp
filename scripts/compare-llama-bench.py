@@ -30,7 +30,8 @@ LLAMA_BENCH_DB_FIELDS = [
     "split_mode",   "main_gpu",     "no_kv_offload",  "flash_attn", "tensor_split", "tensor_buft_overrides",
     "load_mode",    "embeddings",   "no_op_offload",  "n_prompt",   "n_gen",        "n_depth",
     "test_time",    "avg_ns",       "stddev_ns",      "avg_ts",     "stddev_ts",    "n_cpu_moe",
-    "fit_target",   "fit_min_ctx"
+    "fit_target",   "fit_min_ctx",
+    "moe_cache_mib", "moe_cache_cpu_share", "moe_warmup", "token_source", "moe_hit_rate", "moe_upload_mib"
 ]
 
 LLAMA_BENCH_DB_TYPES = [
@@ -40,8 +41,15 @@ LLAMA_BENCH_DB_TYPES = [
     "TEXT",    "INTEGER", "INTEGER", "INTEGER", "TEXT",    "TEXT",
     "TEXT", "INTEGER", "INTEGER", "INTEGER", "INTEGER", "INTEGER",
     "TEXT",    "INTEGER", "INTEGER", "REAL",    "REAL",    "INTEGER",
-    "INTEGER", "INTEGER"
+    "INTEGER", "INTEGER",
+    "INTEGER", "REAL", "INTEGER", "TEXT", "REAL", "REAL"
 ]
+
+# llama-bench only writes these fields with its MoE cache options, without them the data has these values:
+LLAMA_BENCH_DB_DEFAULTS = {
+    "moe_cache_mib": "0", "moe_cache_cpu_share": "0", "moe_warmup": "0", "token_source": "'random'",
+    "moe_hit_rate": "-1", "moe_upload_mib": "0",
+}
 
 # All test-backend-ops SQL fields
 TEST_BACKEND_OPS_DB_FIELDS = [
@@ -64,7 +72,7 @@ LLAMA_BENCH_KEY_PROPERTIES = [
     "cpu_info", "gpu_info", "backends", "n_gpu_layers", "n_cpu_moe", "tensor_buft_overrides", "model_filename", "model_type",
     "n_batch", "n_ubatch", "embeddings", "cpu_mask", "cpu_strict", "poll", "n_threads", "type_k", "type_v",
     "load_mode", "no_kv_offload", "split_mode", "main_gpu", "tensor_split", "flash_attn", "n_prompt", "n_gen", "n_depth",
-    "fit_target", "fit_min_ctx"
+    "fit_target", "fit_min_ctx", "moe_cache_mib", "moe_cache_cpu_share", "moe_warmup", "token_source"
 ]
 
 # Properties that can be passed to --show for llama-bench, the test itself (n_prompt, n_gen, n_depth) is always shown:
@@ -86,7 +94,8 @@ LLAMA_BENCH_PRETTY_NAMES = {
     "model_n_params": "Num. of par.", "n_batch": "Batch size", "n_ubatch": "Microbatch size", "embeddings": "Embeddings",
     "cpu_mask": "CPU mask", "cpu_strict": "CPU strict", "poll": "Poll", "n_threads": "Threads", "type_k": "K type", "type_v": "V type",
     "load_mode": "Load mode", "no_kv_offload": "NKVO", "split_mode": "Split mode", "main_gpu": "Main GPU", "tensor_split": "Tensor split",
-    "flash_attn": "FlashAttention",
+    "flash_attn": "FlashAttention", "moe_cache_mib": "MoE cache [MiB]", "moe_cache_cpu_share": "MoE CPU share",
+    "moe_warmup": "MoE warmup", "token_source": "Tokens",
 }
 
 # Header names for the table (test-backend-ops):
@@ -233,7 +242,7 @@ class LlamaBenchData:
 
         # Set schema-specific properties based on tool
         if self.tool == "llama-bench":
-            self.check_keys = set(LLAMA_BENCH_KEY_PROPERTIES + ["build_commit", "test_time", "avg_ts"])
+            self.check_keys = set(LLAMA_BENCH_KEY_PROPERTIES + ["build_commit", "test_time", "avg_ts"]) - set(LLAMA_BENCH_DB_DEFAULTS)
         elif self.tool == "test-backend-ops":
             self.check_keys = set(TEST_BACKEND_OPS_KEY_PROPERTIES + ["build_commit", "test_time"])
         else:
@@ -347,6 +356,7 @@ class LlamaBenchDataSQLite3(LlamaBenchData):
     connection: Optional[sqlite3.Connection] = None
     cursor: sqlite3.Cursor
     table_name: str
+    query_table: str  # what the results are read from: the table or a view of it
 
     def __init__(self, tool: str = "llama-bench"):
         super().__init__(tool)
@@ -358,7 +368,8 @@ class LlamaBenchDataSQLite3(LlamaBenchData):
             if self.tool == "llama-bench":
                 self.table_name = "llama_bench"
                 db_fields = LLAMA_BENCH_DB_FIELDS
-                db_types = LLAMA_BENCH_DB_TYPES
+                db_types = [f"{t} DEFAULT {LLAMA_BENCH_DB_DEFAULTS[f]}" if f in LLAMA_BENCH_DB_DEFAULTS else t
+                            for f, t in zip(db_fields, LLAMA_BENCH_DB_TYPES)]
             elif self.tool == "test-backend-ops":
                 self.table_name = "test_backend_ops"
                 db_fields = TEST_BACKEND_OPS_DB_FIELDS
@@ -367,6 +378,7 @@ class LlamaBenchDataSQLite3(LlamaBenchData):
                 assert False
 
             self.cursor.execute(f"CREATE TABLE {self.table_name}({', '.join(' '.join(x) for x in zip(db_fields, db_types))});")
+        self.query_table = self.table_name
 
     def _builds_init(self):
         if self.connection:
@@ -403,7 +415,7 @@ class LlamaBenchDataSQLite3(LlamaBenchData):
                 f"tb.build_commit = '{hexsha8_baseline}'", f"tc.build_commit = '{hexsha8_compare}'"]
         )
         group_order_string = ", ".join([f"tb.{p}" for p in properties] + ["tb.n_gen", "tb.n_prompt", "tb.n_depth"])
-        query = (f"SELECT {select_string} FROM {self.table_name} tb JOIN {self.table_name} tc ON {equal_string} "
+        query = (f"SELECT {select_string} FROM {self.query_table} tb JOIN {self.query_table} tc ON {equal_string} "
                  f"GROUP BY {group_order_string} ORDER BY {group_order_string};")
         return self.cursor.execute(query).fetchall()
 
@@ -420,7 +432,7 @@ class LlamaBenchDataSQLite3(LlamaBenchData):
                 "tb.supported = 1", "tc.supported = 1", "tb.passed = 1", "tc.passed = 1"]  # Only compare successful tests
         )
         group_order_string = ", ".join([f"tb.{p}" for p in properties])
-        query = (f"SELECT {select_string} FROM {self.table_name} tb JOIN {self.table_name} tc ON {equal_string} "
+        query = (f"SELECT {select_string} FROM {self.query_table} tb JOIN {self.query_table} tc ON {equal_string} "
                  f"GROUP BY {group_order_string} ORDER BY {group_order_string};")
         return self.cursor.execute(query).fetchall()
 
@@ -460,7 +472,18 @@ class LlamaBenchDataSQLite3File(LlamaBenchDataSQLite3):
             raise RuntimeError(f"Unknown tool: {tool}")
 
         super().__init__(tool)
+        if tool == "llama-bench":
+            self._add_default_columns()
         self._builds_init()
+
+    def _add_default_columns(self):
+        """Read the table through a temporary view that has all optional columns, the file does not change."""
+        columns = [row[1] for row in self.cursor.execute(f"PRAGMA table_info({self.table_name});").fetchall()]
+        select = [c for c in columns if c not in LLAMA_BENCH_DB_DEFAULTS]
+        for field, default in LLAMA_BENCH_DB_DEFAULTS.items():
+            select.append(f"COALESCE({field}, {default}) AS {field}" if field in columns else f"{default} AS {field}")
+        self.query_table = f"{self.table_name}_defaults"
+        self.cursor.execute(f"CREATE TEMP VIEW {self.query_table} AS SELECT {', '.join(select)} FROM {self.table_name};")
 
     @staticmethod
     def valid_format(data_file: str) -> bool:
