@@ -148,6 +148,10 @@ public:
     // if it fails, the cache is left empty
     void refill(const llama_moe_cache_snapshot & snapshot);
 
+    // fill every empty group with whole layers, front to back, until the group is full, once, after borrowing and refill
+    // LLAMA_MOE_CACHE_WARMUP=0 disables it
+    void warmup();
+
     // borrowing: each device caches its last layers in the part of its compute buffer that only the large ubatches use
     // the graphs of small ubatches have the banks as their first tensors, the large ubatches overwrite them
 

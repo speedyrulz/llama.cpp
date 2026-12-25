@@ -168,7 +168,7 @@ std::string llama_rope_section_order_name(llama_rope_section_order rope_section_
 
 // Map a GGUF activation-name string to llm_ffn_op_type. Returns `fallback` if
 // the string is empty or not recognized.
-llm_ffn_op_type llm_ffn_op_type_from_string(const std::string & name, llm_ffn_op_type fallback);
+llm_ffn_op_type llm_ffn_op_type_from_string(const std::string & name, llm_ffn_op_type fallback, bool force_gated = true);
 
 struct llama_layer_posnet {
     // resnet
@@ -528,6 +528,11 @@ struct llama_layer {
 
     // openai-moe
     struct ggml_tensor * attn_sinks = nullptr;
+
+    // quark
+    struct ggml_tensor * attn_value_res_z      = nullptr;
+    struct ggml_tensor * attn_value_res_lambda = nullptr;
+    struct ggml_tensor * local_mix             = nullptr;
 
     // DeepSeek-V4
     struct ggml_tensor * attn_kv_norm = nullptr;
@@ -986,6 +991,9 @@ struct llama_model {
 
     std::vector<llama_layer> layers;
 
+    // Trailing KV slots share the weights and device of these layers.
+    std::vector<uint32_t> layer_reuse;
+
     //Dense linear projections for SentenceTransformers models like embeddinggemma
     // For Sentence Transformers models structure see
     // https://sbert.net/docs/sentence_transformer/usage/custom_models.html#structure-of-sentence-transformer-models
@@ -1041,7 +1049,7 @@ struct llama_model {
     const float * tensor_split() const;
 
     uint32_t n_gpu_layers() const;
-    virtual uint32_t n_layer_physical() const { return hparams.n_layer_all; }
+    virtual uint32_t n_layer_physical() const { return hparams.n_layer_all - layer_reuse.size(); }
     virtual int layer_to_physical(int il) const { return il; }
     llama_split_mode split_mode() const;
     llama_load_mode  load_mode()  const;

@@ -1100,6 +1100,7 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 				// Reset streaming state for new message
 				streamedContent = '';
 				streamedReasoningContent = '';
+				completionIdRecorded = false;
 
 				const msg = await DatabaseService.createMessageBranch(
 					{

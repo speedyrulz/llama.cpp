@@ -151,3 +151,28 @@ def test_decensor_map_follows_template(tmp_path, monkeypatch):
         maps = sorted((tmp_path / "maps").glob("*.gguf"), key=lambda p: p.stat().st_mtime)
         assert len(maps) == i + 1
         assert any(maps[-1].read_bytes()[-256:])
+
+
+@pytest.mark.parametrize("server_prompt_hints,default_enabled", [
+    (None, True),
+    ("off", False),
+])
+def test_prompt_hints(server_prompt_hints: Literal['off'] | None, default_enabled: bool, monkeypatch):
+    global server
+    monkeypatch.delenv("LLAMA_ARG_PROMPT_HINTS", raising=False)
+    server.jinja = True
+    server.chat_template_file = "../../../models/templates/Qwen-Qwen3-0.6B.jinja"
+    server.prompt_hints = server_prompt_hints
+    server.start()
+
+    request = {
+        "messages": [{"role": "user", "content": "Say hello."}],
+        "tools": [TEST_TOOL],
+        "tool_choice": "none",
+    }
+    hint = "Tool calling is disabled for this response."
+    for overrides, expected in [({}, default_enabled), ({"prompt_hints": not default_enabled}, not default_enabled)]:
+        res = server.make_request("POST", "/apply-template", data={**request, **overrides})
+        assert res.status_code == 200, res.body
+        prompt = res.body["prompt"]
+        assert (hint in prompt) == expected, prompt

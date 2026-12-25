@@ -359,6 +359,9 @@ private:
 
     llama_moe_cache_file_model moe_cache_file_model() const;
 
+    // fill the groups that are still empty, after borrowing and after a snapshot is loaded
+    void moe_cache_warmup();
+
     // drop the MoE cache and the graphs that use it
     void moe_cache_drop();
 

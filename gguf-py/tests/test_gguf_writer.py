@@ -41,7 +41,7 @@ def test_new_metadata_keeps_input_file(tmp_path):
     command = [sys.executable, "-m", "gguf.scripts.gguf_new_metadata", "--general-name", "x", "--force", str(path)]
     for output in (path, link):
         process = subprocess.run([*command, str(output)], capture_output=True, text=True)
-        assert process.returncode == 1 and "same file" in process.stderr
+        assert process.returncode == 2 and "must be different files" in process.stderr
         assert path.read_bytes() == data
     output = tmp_path / "output.gguf"
     for _ in range(2):

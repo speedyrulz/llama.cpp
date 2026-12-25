@@ -43,14 +43,14 @@ While the cache is released, the experts are read from host memory, as without `
 
 ## Keeping the experts for the next start
 
-A new cache is empty: the first requests upload every expert that they use. With `--moe-cache-file FNAME`, `llama-server` writes which experts the cache holds, and how often and how recently each expert was used, to a file, and the next start loads these experts before the first request. The file has no weights, it is a few hundred KiB at most.
+A new cache holds whole layers, front to back (see `LLAMA_MOE_CACHE_WARMUP` below), not the experts that your requests use most: the first requests upload those. With `--moe-cache-file FNAME`, `llama-server` writes which experts the cache holds, and how often and how recently each expert was used, to a file, and the next start loads these experts before the first request. The file has no weights, it is a few hundred KiB at most.
 
 - The file is written when the server stops or [sleeps](../tools/server/README.md#sleeping-on-idle), and by `POST /moe-cache` with the action `save` (needs `--endpoint-moe-cache`). A server that is killed does not write it, so an application that kills the server sends `save` first.
 - The start reads the experts from the model files, so it takes longer: about the time to read the size of the cache from the disk, less if the files are in the page cache.
-- A file of another model is not used, and neither is a damaged one. The cache then starts empty and the next write replaces the file. The model is told apart by its number of layers, experts and parameters and the size of its files.
+- A file of another model is not used, and neither is a damaged one. The cache then starts as without a file and the next write replaces the file. The model is told apart by its number of layers, experts and parameters and the size of its files.
 - The cache can have another size or split than at the write. A smaller cache gets the experts that it would keep the longest.
 - Layers that the cache keeps in the compute buffer get their statistics only. Their experts are uploaded during generation, as after a restore.
-- A cache that never held an expert does not replace the file.
+- A cache that was not used does not replace the file.
 - Each model needs its own file. In router mode, set `moe-cache-file` in the preset of each model.
 
 Applications that use the library set `llama_context_params::moe_cache_file` and call `llama_moe_cache_save_file()`.
@@ -66,7 +66,7 @@ build/bin/llama-server -m model.gguf --moe-cache-fit
 | Argument | Choice |
 |---|---|
 | experts in host memory | none and no cache, when the model fits in the free device memory with the margin of `--fit-target`; all of them (as `-cmoe`) otherwise |
-| `--ubatch-size`, `--batch-size` | A prompt uploads the experts that it uses once per ubatch, so a larger ubatch is faster, and its compute buffers take memory from the cache. Where the cache keeps experts in the compute buffers while only small ubatches run (CUDA and HIP, up to 31 sequences), that memory is not lost during generation: the largest of 8192, 4096, 2048 and 1024 whose larger compute buffers take at most half of the memory left for the cache, and `--batch-size` is raised to it. A given `--batch-size` is kept and limits the ubatch. On other devices: `--batch-size` (at most 2048), when they take at most a quarter; else 1024 by the same test. With a given `--moe-cache-mib`: the largest of these that leaves the margin of `--fit-target` on every device with that cache in place |
+| `--ubatch-size`, `--batch-size` | A prompt uploads the experts that it uses once per ubatch, so a larger ubatch is faster, and its compute buffers take memory from the cache. Where the cache keeps experts in the compute buffers while only small ubatches run (CUDA and HIP, up to 31 sequences), that memory is not lost during generation: the largest of 8192, 4096, 2048 and 1024 whose larger compute buffers take at most half of the memory left for the cache, and `--batch-size` is raised to it. A given `--batch-size` is kept and limits the ubatch. On other devices: `--batch-size` (at most 2048), when they take at most a quarter; else 1024 by the same test. With a given `--moe-cache-mib`: the largest of these that leaves the margin of `--fit-target` on every device with that cache in place. The ubatch of a draft or MTP context does not grow with it, unless `--spec-draft-n-ubatch` is given: that context has no MoE cache, so it uploads no experts per ubatch, and its larger compute buffers would take memory from the cache of the main context |
 | `--load-mode` | `none`, with the CUDA backend and when the host weights and 4 GiB more fit in the available RAM (on Windows also in half of the RAM minus 4 GiB, divided among the GPUs): the host experts are in pinned memory, which the lookup within the graph needs. `dio` when the RAM cannot hold the file in the page cache next to the pinned copy. Tensors that are read on demand (`--lazy-mode`) are not loaded and do not count |
 | `--moe-cache-cpu-share` | not picked, it stays 0 unless you give it: whether the CPU helps with the misses depends on the machine. While the cache holds less than half of the host experts during generation, with the compute buffers that it uses, the log names the script below, which measures it. Not on an integrated GPU, not when the host experts do not fit in the available RAM, and not with pinned host experts and a cache on more than one GPU, where a share keeps all the GPUs from the lookup within the graph |
 | `--threads`, `--threads-batch` | lowered to the number of CPUs minus 2, if they are higher, a `--moe-cache-cpu-share` is given and it can run within the graph |
@@ -88,3 +88,12 @@ From these runs it fits the upload and CPU speeds of the machine, then replays t
 - **Server command:** keep your own arguments (`-t`, `-c`, expert placement, load mode); the speeds and the free device memory depend on them.
 - **`--max-mib N`:** tunes a smaller cache than what fits on the device. The runs in `--out` are reused while the command stays the same, so trying another value is instant.
 - **`--markdown`:** prints Markdown tables to paste in a PR.
+
+## Environment variables
+
+| Variable | Default | Effect |
+|---|---|---|
+| `LLAMA_MOE_CACHE_WARMUP` | on | `0`: do not fill the cache with whole layers, front to back, when the context is created or its cache is restored. The experts of a `--moe-cache-file` or of the released cache are loaded first, and only the groups of layers that got none of them are filled |
+| `LLAMA_MOE_CACHE_IN_GRAPH` | on, where it applies (see above) | `0`: look up the cache on the host for all ubatches |
+| `LLAMA_MOE_CACHE_DIRECT_IO` | by the model size, see [Models larger than the RAM](#models-larger-than-the-ram) | `0`: always read through mmap; `1`: always use direct I/O for the unpinned experts |
+| `LLAMA_MOE_CACHE_TRACE` | unset | `<file>`: write the routing trace that `scripts/moe-cache-tune.py` replays; turns off the lookup within the graph |

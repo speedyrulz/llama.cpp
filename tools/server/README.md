@@ -247,6 +247,7 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `--service-sock PATH` | for router server, UNIX socket (ending in .sock) of the service API used by 'llama service' (default: disabled)<br/>(env: LLAMA_ARG_SERVICE_SOCK) |
 | `--models-autoload, --no-models-autoload` | for router server, whether to automatically load models (default: enabled)<br/>(env: LLAMA_ARG_MODELS_AUTOLOAD) |
 | `--jinja, --no-jinja` | whether to use jinja template engine for chat (default: enabled)<br/>(env: LLAMA_ARG_JINJA) |
+| `--prompt-hints [on\|off]` | add tool-choice hints to chat prompts ('on' or 'off', default: 'on')<br/>(env: LLAMA_ARG_PROMPT_HINTS) |
 | `--reasoning-format FORMAT` | controls whether thought tags are allowed and/or extracted from the response, and in which format they're returned; one of:<br/>- none: leaves thoughts unparsed in `message.content`<br/>- deepseek: puts thoughts in `message.reasoning_content`<br/>- deepseek-legacy: keeps `<think>` tags in `message.content` while also populating `message.reasoning_content`<br/>(default: auto)<br/>(env: LLAMA_ARG_THINK) |
 | `-rea, --reasoning [on\|off\|auto]` | Use reasoning/thinking in the chat ('on', 'off', or 'auto', default: 'auto' (detect from template))<br/>(env: LLAMA_ARG_REASONING) |
 | `--reasoning-effort LEVEL` | reasoning effort level given to the chat template: 'default' to keep the template default,<br/>or a level such as 'minimal', 'low', 'medium', 'high', 'xhigh' or 'max' (default: default)<br/>(env: LLAMA_ARG_REASONING_EFFORT) |
@@ -441,6 +442,15 @@ The child process runs with the same privileges as the server, so only declare c
 Note: `--ui-mcp-proxy` is unrelated, it only lets Llama Chat reach public MCP servers that do not send CORS headers. By default it refuses local and private addresses (loopback, LAN, link-local); either connect to those from Llama Chat directly (the MCP server must send CORS headers), or add `--ui-mcp-proxy-allow-private-urls`.
 
 Any server written against the [MCP specification](https://modelcontextprotocol.io) works as is, whether it uses an official SDK or not: the transport is one JSON-RPC message per line on stdio, so a script wrapping an existing program is a valid server too.
+
+### Llama Chat's settings in ui.json
+
+Llama Chat keeps its settings in `${XDG_CONFIG_HOME:-~/.config}/llama/ui.json` (`%APPDATA%\llama\ui.json` on Windows), so every browser that opens the server starts with the same ones. The file is a flat object of the settings that differ from their defaults, the shape `--ui-config-file` takes, and never holds the API key or the MCP servers. Sending with Enter and the MCP switch also stay in each browser, as their defaults depend on it.
+
+- `GET /storage/settings`: `{"writable", "path", "settings"}`, with `settings` null until the file exists.
+- `POST /storage/settings` with the settings object: replaces the file.
+
+The file is read and written only with `--cors-origins` other than `*` and on a loopback address or with `--api-key`. Elsewhere `GET` answers `{"writable": false}` and the settings stay in each browser.
 
 ### CORS
 
@@ -822,6 +832,21 @@ This endpoint also supports multimodal embeddings. See the documentation for the
   >2: P-Norm
 ```
 
+`pool_groups`: Return one pooled embedding per group of ranges, instead of one per input. Each group is a list of `[start, end)` ranges. The ranges of a group can be disjoint, and can overlap other groups. Requires `--pooling mean`, `cls` or `last`, and exactly one text input. After the ranges are cut at every bound, a request can have at most 64 pieces. With `cls` or `last` pooling, the output of a group is its first or last token.
+
+`pool_unit`: Unit of the `pool_groups` ranges, `token` (default) or `byte`. With `token`, the positions are the ones returned by `/tokenize` with `add_special: true`. With `byte`, the positions are byte offsets in `content` (a string), and a range covers every token that it overlaps. If the tokenizer changes the text (for example, WordPiece removes accents), `byte` returns an error and `token` must be used.
+
+Example:
+
+```json
+{
+  "content": "Paris is the capital of France.",
+  "pool_groups": [[[1, 2]], [[4, 5], [6, 7]], [[1, 7]]]
+}
+```
+
+The response has the same shape as without `pool_groups`, with one row in `embedding` per group.
+
 ### POST `/reranking`: Rerank documents according to a given query
 
 > [!IMPORTANT]
@@ -1132,13 +1157,13 @@ curl http://localhost:8080/moe-cache -H 'Content-Type: application/json' -d '{"a
 - `ok`: `true` if the cache is now in the requested state, also if it was before the request. Check it, the HTTP status is 200 in both cases
 - `applied`: `false` only for a `restore` while the server sleeps. The request is accepted (`ok` is `true`), the state stays `released` and the cache comes back when the server wakes up
 
-`release` fails if some experts are not in host memory, because only the cache can read them. `restore` fails if the cache does not fit in the free device memory. The server then continues without the cache, and you can try again later. A restored cache loads the experts that it held at the release, so the request takes longer than a release. Layers that the cache keeps in the compute buffer, and a cache that comes back when the server wakes up, start empty and fill during generation.
+`release` fails if some experts are not in host memory, because only the cache can read them. `restore` fails if the cache does not fit in the free device memory. The server then continues without the cache, and you can try again later. A restored cache loads the experts that it held at the release, so the request takes longer than a release. Layers that the cache keeps in the compute buffer start empty and fill during generation. A cache that comes back when the server wakes up starts as after a server start.
 
 A release stays in effect when the server sleeps and wakes up: the server then loads the model without the cache. `--fit` uses the context size and the placement of the last load with the cache again, or smaller ones if these do not fit anymore. It does not reserve the memory of the cache, so a later `restore` can fail if another program uses it. Without a release, a wake-up allocates the cache again and needs its device memory.
 
 The compute buffers are not freed. With several GPUs and no `--tensor-split`, a restore splits the cache by the memory that is free at that time.
 
-`save` writes the file of `--moe-cache-file`, so that the next start loads the same experts (see [Keeping the experts for the next start](../../docs/moe-cache.md#keeping-the-experts-for-the-next-start)). The cache stays as it is. Without `--moe-cache-file` the request fails with status 501. `ok` is `false` if the cache holds no experts yet or the file cannot be written, an existing file is then kept. While the server sleeps, `ok` tells whether the file was written before it went to sleep. The server also writes the file when it stops or sleeps.
+`save` writes the file of `--moe-cache-file`, so that the next start loads the same experts (see [Keeping the experts for the next start](../../docs/moe-cache.md#keeping-the-experts-for-the-next-start)). The cache stays as it is. Without `--moe-cache-file` the request fails with status 501. `ok` is `false` if the cache was not used yet or the file cannot be written, an existing file is then kept. While the server sleeps, `ok` tells whether the file was written before it went to sleep. The server also writes the file when it stops or sleeps.
 
 In router mode, name the model: `"model"` in the POST body, or the `model` query parameter of `GET /moe-cache`.
 
@@ -1566,6 +1591,8 @@ See [OpenAI Chat Completions API documentation](https://platform.openai.com/docs
 The `response_format` parameter supports both plain JSON output (e.g. `{"type": "json_object"}`) and schema-constrained JSON (e.g. `{"type": "json_object", "schema": {"type": "string", "minLength": 10, "maxLength": 100}}` or `{"type": "json_schema", "schema": {"properties": { "name": { "title": "Name",  "type": "string" }, "date": { "title": "Date",  "type": "string" }, "participants": { "items": {"type: "string" }, "title": "Participants",  "type": "string" } } } }`), similar to other OpenAI-inspired API providers. The OpenAI wrapper form `{"type": "json_schema", "json_schema": {"name": ..., "strict": ..., "schema": {...}}}` is also accepted.
 
 `chat_template_kwargs`: Allows sending additional parameters to the json templating system. For example: `{"enable_thinking": false}`
+
+`prompt_hints`: Boolean override for the `--prompt-hints` server default (on by default). When enabled, the server can append a hint to the last user message to improve response. Plain `auto` and `required` leave the prompt unchanged.
 
 `reasoning_effort`: If `none`, reasoning/thinking is disabled. Otherwise, the value is made available to the jinja template.
 
@@ -2078,7 +2105,7 @@ Image input needs a model that supports it (for example: openjev, clef, cloudfla
 
 Images can be given in two ways, and both can be used in the same request:
 
-- The `files` field, or its aliases `images` and `audio`.
+- The `files` field, or its aliases `images`, `audio` and `videos` (`videos` only for vllm-d3).
 - A `state` made of chat messages, either an array of messages or an object with a `messages` array. An `image_url` part in the `content` of a message is taken as an image, in the same format as chat completions. Only data URLs are accepted. For lfm2-d1-omni, an `input_audio` part is taken as an audio clip, as base64 data.
 
 All the images are placed before the state in the prompt, the ones from `files`, `images` and `audio` first. The image parts are removed from the state.
@@ -2086,6 +2113,8 @@ All the images are placed before the state in the prompt, the ones from `files`,
 For lfm3-d1 and lfm3-d1-omni, the media are prepared as the reference does: an image above 1638400 pixels is first downscaled to it (with a multimodal projector converted with `image_input_max_pixels`), audio at another sample rate is resampled with a windowed sinc, and the frames of a video keep their stored size, without the pixel aspect ratio.
 
 For clef and cloudflare-clef-omni, the files are grouped by kind, as the models were trained: images, then audio clips, then videos. A video is rejected by cloudflare-clef-omni.
+
+vllm-d3 also reads videos (data URLs `data:video/...;base64,...`, in `videos`, `files` or as `video_url` parts of chat messages), placed after its images, as the reference does: 2 frames per second, at least 4 and at most 32 frames spread over the whole video, each frame kept at its stored size before it is resized to at most 200704 pixels. Video input needs a build with `MTMD_VIDEO` and `ffmpeg` in `PATH`. The frames of a video take many tokens (about 196 for every two frames at the largest size), they must fit in `--ubatch-size` with the rest of the prompt.
 
 *Response:*
 
@@ -2778,12 +2807,12 @@ For systemd or launchd, use `llama service run` to keep the router in the foregr
 
 ### Service socket and endpoints
 
-`llama service` talks to the router over a UNIX socket. Run `llama service status` to see its path. By default, `service.sock` is in `~/.config/llama.cpp` on Linux and macOS or `%APPDATA%\llama.cpp` on Windows. The same directory contains `service.json` (PID, address and startup arguments) and `service.log` (background output).
+`llama service` talks to the router over a UNIX socket. Run `llama service status` to see its path. By default, `service.sock` is in `~/.llama` on Linux and macOS or `%LOCALAPPDATA%\llama` on Windows, or in `$LLAMA_HOME` when it is set. The same directory contains `service.json` (PID, address and startup arguments) and `service.log` (background output). A service started by an older build keeps its files in `~/.config/llama.cpp` (`%APPDATA%\llama.cpp` on Windows), where `llama service` finds it until it stops.
 
 **Anyone with access to the socket can use the entire router API without an API key**, even when `--api-key` is set on the HTTP listener. Keep the socket and its directory private.
 
 ```sh
-curl --unix-socket "$HOME/.config/llama.cpp/service.sock" http://localhost/service/status
+curl --unix-socket "$HOME/.llama/service.sock" http://localhost/service/status
 ```
 
 To expose the same API on a standalone router, run `llama-server --service-sock PATH` without a model. The path must end in `.sock`. Unlike `--host PATH.sock`, `--service-sock` adds these endpoints, available only on the service socket:
