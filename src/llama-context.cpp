@@ -1380,6 +1380,9 @@ void llama_context::sched_reserve() {
         ggml_cgraph * gf = nullptr;
         switch (model.arch) {
             case LLM_ARCH_KIMI_LINEAR:
+                // a split KV cache needs one stream per sequence
+                gf = graph_reserve(n_tokens, cparams.kv_unified ? 1 : n_seqs, n_outputs_pp, mctx.get(), model.no_alloc());
+                break;
             case LLM_ARCH_MINIMAX_01:
                 // [TAG_RESERVE_DIAG_DECAY]
                 // the `inp_diag_decay` tensor size scales with `n_seq_tokens^2` which

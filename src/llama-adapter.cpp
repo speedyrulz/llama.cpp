@@ -408,10 +408,16 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
 
         auto get_kv_str = [&](const std::string & key) -> std::string {
             int id = gguf_find_key(gguf_ctx, key.c_str());
+            if (id >= 0 && gguf_get_kv_type(gguf_ctx, id) != GGUF_TYPE_STRING) {
+                throw std::runtime_error("invalid gguf type for " + key);
+            }
             return id < 0 ? "" : std::string(gguf_get_val_str(gguf_ctx, id));
         };
         auto get_kv_f32 = [&](const std::string & key) -> float {
             int id = gguf_find_key(gguf_ctx, key.c_str());
+            if (id >= 0 && gguf_get_kv_type(gguf_ctx, id) != GGUF_TYPE_FLOAT32) {
+                throw std::runtime_error("invalid gguf type for " + key);
+            }
             return id < 0 ? 0.0f : gguf_get_val_f32(gguf_ctx, id);
         };
         LLM_KV llm_kv = LLM_KV(LLM_ARCH_UNKNOWN);

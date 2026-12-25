@@ -3164,6 +3164,9 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
     }
 
     const uint32_t n_tokens = gguf_get_arr_n(ctx, token_idx);
+    if (n_tokens == 0) {
+        throw std::runtime_error("the tokenizer vocab in the model file is empty");
+    }
 
     const float * scores = nullptr;
     const int * iscores = nullptr;
@@ -4013,6 +4016,7 @@ void llama_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buffer
         }
 
         // for each text fragment
+        auto prev = buffer.before_begin();
         std::forward_list<fragment_buffer_variant>::iterator it = buffer.begin();
         while (it != buffer.end()) {
             auto & fragment = (*it);
@@ -4038,7 +4042,6 @@ void llama_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buffer
 #ifdef PRETOKENIZERDEBUG
                     LLAMA_LOG_WARN("FF: (%ld %ld %ld) '%s'\n", raw_text->length(), raw_text_base_offset, raw_text_base_length, raw_text->substr(raw_text_base_offset, raw_text_base_length).c_str());
 #endif
-                    auto source = std::distance(buffer.begin(), it);
 
                     // if match is further than base offset
                     //  then we have some text to the left of it
@@ -4066,6 +4069,7 @@ void llama_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buffer
                     // special token
                     buffer.emplace_after(it, special_id);
                     it++;
+                    const auto special_it = it;
 
                     // right
                     if (match + text.length() < raw_text_base_offset + raw_text_base_length) {
@@ -4088,11 +4092,8 @@ void llama_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buffer
                         LLAMA_LOG_WARN("FR: (%ld %ld) '%s'\n", right_reminder_offset, right_reminder_length, raw_text->substr(right_reminder_offset, right_reminder_length).c_str());
 #endif
 
-                        if (source == 0) {
-                            buffer.erase_after(buffer.before_begin());
-                        } else {
-                            buffer.erase_after(std::next(buffer.begin(), (source - 1)));
-                        }
+                        buffer.erase_after(prev);
+                        prev = special_it;
 
                         // repeat for the right side
                         raw_text_base_offset = right_reminder_offset;
@@ -4102,15 +4103,12 @@ void llama_vocab::impl::tokenizer_st_partition(std::forward_list<fragment_buffer
                         LLAMA_LOG_WARN("RR: (%ld %ld) '%s'\n", raw_text_base_offset, raw_text_base_length, raw_text->substr(raw_text_base_offset, raw_text_base_length).c_str());
 #endif
                     } else {
-                        if (source == 0) {
-                            buffer.erase_after(buffer.before_begin());
-                        } else {
-                            buffer.erase_after(std::next(buffer.begin(), (source - 1)));
-                        }
+                        buffer.erase_after(prev);
                         break;
                     }
                 }
             }
+            prev = it;
             it++;
         }
     }

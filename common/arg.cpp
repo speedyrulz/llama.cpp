@@ -1739,6 +1739,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"-b", "--batch-size"}, "N",
         string_format("logical maximum batch size (default: %d)", params.n_batch),
         [](common_params & params, int value) {
+            if (value < 1) {
+                throw std::invalid_argument("the batch size must be at least 1");
+            }
             params.n_batch = value;
             params.moe_cache_fit_keep.n_batch = true;
         }
@@ -2341,6 +2344,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         string_format("use Mirostat sampling.\nTop K, Nucleus and Locally Typical samplers are ignored if used.\n"
         "(default: %d, 0 = disabled, 1 = Mirostat, 2 = Mirostat 2.0)", params.sampling.mirostat),
         [](common_params & params, int value) {
+            if (value < 0 || value > 2) {
+                throw std::invalid_argument("mirostat must be 0, 1 or 2");
+            }
             params.sampling.mirostat = value;
             params.sampling.user_sampling_config |= common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT;
         }

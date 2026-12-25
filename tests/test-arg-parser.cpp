@@ -662,6 +662,13 @@ static void test(void) {
     assert(params.cpuparams.n_threads == 1010);
 #endif // _WIN32
 
+    printf("test-arg-parser: test invalid values\n\n");
+    for (const auto & bad : std::vector<std::vector<std::string>>{ { "--mirostat", "7" }, { "-b", "0" } }) {
+        common_params bad_params;
+        argv = {"binary_name", "-m", "model_file.gguf", bad[0], bad[1]};
+        assert(false == common_params_parse(argv.size(), list_str_to_char(argv).data(), bad_params, LLAMA_EXAMPLE_COMPLETION));
+    }
+
     printf("test-arg-parser: test download functions\n\n");
     const char * GOOD_URL = "http://ggml.ai/";
     const char * BAD_URL  = "http://ggml.ai/404";
