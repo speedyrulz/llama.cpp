@@ -55,6 +55,35 @@ If an extra shard holds only `per_layer_token_embd.weight`, it replaces the PLE 
 python3 convert_hf_to_gguf.py /path/to/model --outfile model.gguf
 ```
 
+### Single ComfyUI text encoder file
+
+A ComfyUI text encoder is one `.safetensors` file without config or tokenizer. Give the file in place of a model folder:
+
+```sh
+python3 convert_hf_to_gguf.py qwen_3_4b.safetensors
+```
+
+The converter identifies the text encoder from its tensor names and shapes. Then it downloads the config and tokenizer files (not the weights) of the base model from Hugging Face, and checks them against the file. The log shows the repository before the download. The output is `<file name>-{ftype}.gguf` next to the input file, and the default model name is the file name.
+
+| Text encoder | Base repository |
+| --- | --- |
+| Qwen3 0.6B, 4B, 8B | `Qwen/Qwen3-0.6B`, `Qwen/Qwen3-4B`, `Qwen/Qwen3-8B` |
+| Qwen2.5-VL 7B | `Qwen/Qwen2.5-VL-7B-Instruct` |
+| Gemma 3 4B, 12B | `google/gemma-3-4b-it`, `google/gemma-3-12b-it` (gated: accept the licence and set `HF_TOKEN`) |
+
+Use `--base-model <folder or repository>` to work offline, to use the config and tokenizer of another model, or for a text encoder that is not in the table. Such a model must use the usual Hugging Face tensor names. A finetune with the same shapes as a model in the table gets the tokenizer of that model, so give its own with `--base-model` if it is different.
+
+The file can have BF16, F16, FP8 E4M3 or ComfyUI INT8 weights. This includes FP8 weights without a scale and the older `scaled_fp8` layout. Only the text model is converted: vision tensors are skipped, and an embedded tokenizer (`spiece_model` and similar) is ignored.
+
+Not supported:
+
+- Diffusion models, VAE, LoRA, CLIP-L, CLIP-G, and checkpoints that contain a diffusion model and text encoders.
+- The NVFP4 and FP4 formats of ComfyUI. Some files with `fp8_mixed` or `fpmixed` in the name also have such layers. Use the BF16 file in that case.
+- Pruned text encoders, such as the Mistral 3 Small encoder of FLUX.2.
+- Models in more than one file, and `--mmproj`.
+
+### Quantized weights
+
 ComfyUI INT8 (`int8_tensorwise`):
 
 - Each quantized layer has an int8 `.weight`, a `.weight_scale` (one scale per tensor or per row) and a `.comfy_quant` tensor with a JSON config. Other formats of `.comfy_quant` stop the conversion with an error.
@@ -63,6 +92,7 @@ ComfyUI INT8 (`int8_tensorwise`):
 
 FP8:
 
+- ComfyUI FP8 E4M3 layers (a `.comfy_quant` config, the `_quantization_metadata` header entry of a single file, or the older `.scale_weight` of a single file) follow the same rules.
 - With `--outtype auto`, FP8 E4M3 weights with a per-tensor or per-output-channel scale are stored as `F8_E4M3` with their scales.
 - `--fp8-as-q8` dequantizes the FP8 weights and stores them as Q8_0 instead of BF16 or F16. Block and group scale layouts stop the conversion with an error that suggests `--fp8-as-q8`.
 - With another `--outtype`, the weights are dequantized to that type.
@@ -72,4 +102,5 @@ Conversion needs the packages of `requirements/requirements-convert_hf_to_gguf.t
 ```sh
 python3 -m unittest discover -s tests -p 'test_conversion_comfy_int8.py' -v
 python3 -m unittest discover -s tests -p 'test_conversion_fp8.py' -v
+python3 -m unittest discover -s tests -p 'test_conversion_comfy_file.py' -v
 ```

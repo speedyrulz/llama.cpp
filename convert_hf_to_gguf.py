@@ -15,6 +15,7 @@ if 'NO_LOCAL_GGUF' not in os.environ:
     sys.path.insert(1, str(Path(__file__).parent / 'gguf-py'))
 import gguf
 
+from conversion import comfy
 from conversion import (
     ModelBase,
     ModelType,
@@ -66,8 +67,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "model", type=str,
-        help="directory containing model file or huggingface repository ID (if --remote)",
+        help="directory containing model file, a single ComfyUI text encoder .safetensors file, or huggingface repository ID (if --remote)",
         nargs="?",
+    )
+    parser.add_argument(
+        "--base-model", type=str, default=None,
+        help="only for a single ComfyUI text encoder file: folder or Hugging Face repository ID to take config and tokenizer from; default: detected from the file",
     )
     parser.add_argument(
         "--use-temp-file", action="store_true",
@@ -202,10 +207,30 @@ def main() -> None:
     else:
         logging.basicConfig(level=logging.INFO)
 
-    if args.remote:
+    allowed_patterns = ["LICENSE", "*.jinja", "*.json", "*.jsonl", "*.md", "*.txt", "*.model", "*.tiktoken"]
+    comfy_file = None
+    if args.model.lower().endswith(".safetensors") and (args.remote or Path(args.model).is_file()):
+        if args.remote or args.mmproj or args.mistral_format:
+            logger.error("Error: a single .safetensors file cannot be used with --remote, --mmproj or --mistral-format")
+            sys.exit(1)
+        try:
+            comfy_file = comfy.prepare(Path(args.model), args.base_model, allowed_patterns)
+        except ValueError as e:
+            logger.error(f"Error: {e}")
+            sys.exit(1)
+    elif args.model.lower().endswith(".safetensors") and not Path(args.model).exists():
+        logger.error(f"Error: {args.model} was not found")
+        sys.exit(1)
+    elif args.base_model:
+        logger.error("Error: --base-model is only for a single .safetensors file")
+        sys.exit(1)
+
+    if comfy_file:
+        hf_repo_id = None
+        dir_model = comfy_file.dir_model
+    elif args.remote:
         hf_repo_id = args.model
         from huggingface_hub import snapshot_download
-        allowed_patterns = ["LICENSE", "*.jinja", "*.json", "*.jsonl", "*.md", "*.txt", "*.model", "*.tiktoken"]
         if args.sentence_transformers_dense_modules:
             # include sentence-transformers dense modules safetensors files
             allowed_patterns.append("*.safetensors")
@@ -242,10 +267,16 @@ def main() -> None:
     elif hf_repo_id:
         # if remote, use the model ID as the output file name
         fname_out = Path("./" + hf_repo_id.replace("/", "-") + "-{ftype}.gguf")
+    elif comfy_file:
+        fname_out = comfy_file.weights_file.with_name(comfy_file.weights_file.stem.replace("{", "{{").replace("}", "}}") + "-{ftype}.gguf")
     else:
         fname_out = dir_model
 
-    logger.info(f"Loading model: {dir_model.name}")
+    model_name = args.model_name
+    if comfy_file and model_name is None:
+        model_name = comfy_file.weights_file.stem
+
+    logger.info(f"Loading model: {comfy_file.weights_file.name if comfy_file else dir_model.name}")
 
     is_mistral_format = args.mistral_format
     if is_mistral_format and not _mistral_common_installed:
@@ -255,7 +286,7 @@ def main() -> None:
     with torch.inference_mode():
         output_type = ftype_map[args.outtype]
         model_type = ModelType.MMPROJ if args.mmproj else ModelType.TEXT
-        hparams = ModelBase.load_hparams(dir_model, is_mistral_format)
+        hparams = comfy_file.hparams if comfy_file else ModelBase.load_hparams(dir_model, is_mistral_format)
         if not is_mistral_format:
             model_architecture = get_model_architecture(hparams, model_type)
             logger.info(f"Model architecture: {model_architecture}")
@@ -314,10 +345,18 @@ def main() -> None:
             if args.mtp:
                 model_class.mtp_only = True
 
+        if comfy_file:
+            model_class.weights_file = comfy_file.weights_file
+            encoder = comfy_file.encoder
+            logger.info(f"ComfyUI text encoder: family={encoder.family or 'unknown'}, quant={'+'.join(encoder.quant) or 'none'}, base={comfy_file.base}, outtype={args.outtype}")
+            if encoder.has_vision:
+                logger.info("The vision tensors of this file are not converted")
+
         model_instance = model_class(dir_model, output_type, fname_out,
                                      is_big_endian=args.bigendian, use_temp_file=args.use_temp_file,
                                      eager=args.no_lazy,
-                                     metadata_override=args.metadata, model_name=args.model_name,
+                                     metadata_override=args.metadata, model_name=model_name,
+                                     hparams=dict(comfy_file.hparams) if comfy_file else None,
                                      split_max_tensors=args.split_max_tensors,
                                      split_max_size=split_str_to_n_bytes(args.split_max_size), dry_run=args.dry_run,
                                      small_first_shard=args.no_tensor_first_split,
@@ -329,6 +368,11 @@ def main() -> None:
                                      fuse_qkv=args.fuse_qkv,
                                      ple_only=args.ple_only, no_ple=args.no_ple,
                                      )
+
+        # a class which reads its own files would take the weights from the base model
+        if comfy_file and not model_instance.weights_file_indexed:
+            logger.error(f"Error: {model_architecture} cannot be converted from a single file")
+            sys.exit(1)
 
         if args.vocab_only:
             logger.info("Exporting model vocab...")
