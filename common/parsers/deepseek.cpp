@@ -311,7 +311,7 @@ common_chat_params deepseek_dialect::init(
             return generation_prompt + reasoning + p.content(p.rest()) + end;
         }
 
-        auto content_before_tools = p.negate(p.literal(THINK_START)) +
+        auto content_before_tools = (extract_reasoning ? p.negate(p.literal(THINK_START)) : p.eps()) +
             p.content(p.until_one_of({ TC_SEPARATOR + FC_START, FC_START })) +
             p.space();
         return allow_reasoning_with_tc ? generation_prompt + (reasoning_with_tc | (reasoning + content_before_tools + tool_calls)) + end :

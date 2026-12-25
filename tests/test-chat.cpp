@@ -5985,6 +5985,17 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
     }
 
+    // DeepSeek V3.2 and V4 accept a think block with tools, also when it is not extracted
+    for (const char * tmpl : { "models/templates/deepseek-ai-DeepSeek-V3.2.jinja", "models/templates/deepseek-ai-DeepSeek-V4.jinja" }) {
+        peg_tester(tmpl, detailed_debug)
+            .test("I'm\nthinking</think>Hello")
+            .enable_thinking(true)
+            .reasoning_format(COMMON_REASONING_FORMAT_NONE)
+            .tools({ special_function_tool })
+            .expect_content("<think>I'm\nthinking</think>Hello")
+            .run();
+    }
+
     // DeepSeek V3.2 and V4 consume the think block before a JSON answer, also when it is not extracted
     for (const char * tmpl : { "models/templates/deepseek-ai-DeepSeek-V3.2.jinja", "models/templates/deepseek-ai-DeepSeek-V4.jinja" }) {
         for (bool thinking : { true, false }) {
@@ -7449,6 +7460,13 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     // CohereForAI-c4ai-command-r7b (uses START_RESPONSE/END_RESPONSE, START_THINKING/END_THINKING, START_ACTION/END_ACTION)
     {
         auto tst = peg_tester("models/templates/CohereForAI-c4ai-command-r7b-12-2024-tool_use.jinja", detailed_debug);
+
+        // the think block stays in the content when it is not extracted
+        tst.test("<|START_THINKING|>I'm\nthinking<|END_THINKING|><|START_RESPONSE|>Hello<|END_RESPONSE|>")
+            .reasoning_format(COMMON_REASONING_FORMAT_NONE)
+            .tools({ special_function_tool })
+            .expect_content("<|START_THINKING|>I'm\nthinking<|END_THINKING|>Hello")
+            .run();
         tst.test("<|START_RESPONSE|>Hello, world!\nWhat's up?<|END_RESPONSE|>").expect(message_assist).run();
         tst.test(
                "<|START_THINKING|>I'm\nthinking<|END_THINKING|>"
@@ -7876,6 +7894,16 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
     // Mistral Small 3.2 - FUNC_BRACKET_TAG format: [TOOL_CALLS]func_name[CALL_ID]id[ARGS]{...}
     {
         auto tst = peg_tester("models/templates/Mistral-Small-3.2-24B-Instruct-2506.jinja", detailed_debug);
+
+        // a real EOS token must not make the parser require [ARGS] twice
+        auto tst_eos = peg_tester("Mistral-Small-3.2 with EOS", common_chat_templates_ptr(common_chat_templates_init(/* model= */ nullptr, read_file("models/templates/Mistral-Small-3.2-24B-Instruct-2506.jinja"), "<s>", "</s>")), detailed_debug);
+        for (const char * id : { "", "[CALL_ID]123456789" }) {
+            tst_eos.test(std::string("[TOOL_CALLS]special_function") + id + "[ARGS]{\"arg1\": 1}")
+                .tools({ special_function_tool })
+                .expect(simple_assist_msg("", "", "special_function", "{\"arg1\": 1}", *id ? "123456789" : ""))
+                .run();
+        }
+
         tst.test("Hello, world!\nWhat's up?").expect(message_assist).expect_reconstruction().run();
         tst.test("[TOOL_CALLS]special_function[CALL_ID]123456789[ARGS]{\"arg1\": 1}")
             .tools({ special_function_tool })

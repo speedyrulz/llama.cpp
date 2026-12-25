@@ -192,7 +192,17 @@ common_peg_parser analyze_content::build_optional_wrapped(parser_build_context &
     auto & p = ctx.p;
 
     if (is_always_wrapped()) {
-        return p.optional(start + p.content(p.until(end)) + end);
+        auto wrapped = p.optional(start + p.content(p.until(end)) + end);
+        const auto & r = *ctx.reasoning;
+        if (!ctx.extracting_reasoning && r.mode != reasoning_mode::NONE && !r.start.empty() && !r.end.empty()) {
+            // reasoning that is not extracted stays in the content
+            const auto r_start = trim_whitespace(r.start);
+            const auto r_end   = trim_whitespace(r.end);
+            // the wrapper can share a prefix with the start tag, wait for the full tag
+            auto thinking = p.peek(p.literal(r_start)) + p.content(p.literal(r_start) + p.until(r_end) + p.literal(r_end));
+            return p.optional(thinking) + p.space() + wrapped;
+        }
+        return wrapped;
     }
     return p.eps();
 }

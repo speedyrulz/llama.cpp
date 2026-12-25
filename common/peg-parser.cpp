@@ -826,7 +826,21 @@ struct parser_executor {
         size_t last_valid_pos = start_pos;
         std::vector<common_peg_invalid_utf8> invalid_utf8;
 
+        // ASCII bytes that can start a delimiter, all others are skipped without a trie lookup
+        bool first[128] = {};
+        for (const auto & [sym, child] : matcher.nodes[0].children) {
+            if (!sym.is_token() && sym.value < 128) {
+                first[sym.value] = true;
+            }
+        }
+
         while (pos < ctx.input.size()) {
+            const auto c = (unsigned char) ctx.input[pos];
+            if (c < 128 && !first[c] && (matcher.tokens.empty() || pos >= ctx.tokens.size() || ctx.tokens[pos] < 0)) {
+                last_valid_pos = ++pos;
+                continue;
+            }
+
             auto step = matcher.next(ctx.input, ctx.tokens, pos);
 
             if (step.status == utf8_parse_result::INCOMPLETE && ctx.is_lenient()) {
