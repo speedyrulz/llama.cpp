@@ -554,6 +554,7 @@ struct server_prompt_cache_disk_stats {
     uint64_t n_evictions  = 0; // files removed to stay under the size limit
 
     uint64_t n_skips_lora       = 0;
+    uint64_t n_skips_decensor   = 0;
     uint64_t n_skips_min_tokens = 0;
     uint64_t n_skips_quota      = 0;
     uint64_t size_saved   = 0; // in bytes

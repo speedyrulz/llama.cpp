@@ -39,6 +39,15 @@ struct llama_adapter_cvec {
             enum llama_cvec_mode mode,
             float scale);
 
+    // changes only the strength of a loaded projection, the graph stays the same
+    // no graph that reads the tensors may be running
+    void set_scale(float new_scale);
+
+    float get_scale() const { return scale; }
+
+    // true if a projection is loaded
+    bool is_project() const { return mode != LLAMA_CVEC_MODE_ADD && layer_end >= 0; }
+
     uint64_t get_version() const { return version; }
 
     uint32_t get_n_nodes() const;
@@ -75,6 +84,7 @@ private:
     std::vector<ggml_tensor *> tensors;      // per layer: [n_embd] (ADD) or [n_embd, n_dir] (PROJECT)
     std::vector<ggml_tensor *> tensors_t;    // per layer: [n_dir, n_embd] scaled transpose (PROJECT only)
     std::vector<uint8_t>       layer_active; // non-zero data present for layer il
+    std::vector<std::vector<float>> dirs_t;  // per layer: host copy of tensors_t without the scale, empty if not active
 };
 
 using llama_adapter_cvec_ptr = std::shared_ptr<llama_adapter_cvec>;

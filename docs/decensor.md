@@ -49,6 +49,25 @@ llama-cli -m model.gguf --decensor off
 
 The cache file of a map is named from a hash of the model (its sizes, parts of its metadata, the file size and the first MiB of the file), so another quant of the same model gets its own map. A chat template override gives its own file too.
 
+## Strength per request
+
+A request to `llama-server` can set its own strength, without a restart:
+
+```sh
+curl http://localhost:8080/v1/chat/completions -d '{
+    "messages": [{"role": "user", "content": "Hello"}],
+    "decensor_strength": 0.5
+}'
+```
+
+- The field works for the completion, chat completion and infill endpoints. The value is a number from 0 to 2, and 0 gives the output of the model without a map. A request without the field (or with `null`) uses `--decensor-strength`.
+- The server must have an active map: start it with `--decensor`. Without one, and for a value out of the range, the request fails with error 400.
+- All slots share one map in the model context, so only requests with the same strength run in the same batch. Requests with other strengths take turns, which is slower than one batch for all. With `--no-cont-batching` they wait for each other instead.
+- The strength changes the hidden states of the whole prompt. A prompt that was processed with another strength is not reused from the slot, from the prompt cache or from another slot: it is processed again.
+- `--cache-disk` and the slot files (`/slots/{id_slot}?action=save`) only keep states made with the strength of the server. Saving a slot with another strength fails.
+
+In the C API, `llama_set_adapter_cvec_scale()` changes the strength of a loaded map.
+
 ## Limits
 
 - The extraction uses the context that is already loaded: no extra memory. A prompt longer than the ubatch size (or the context) is cut, and the end is kept.

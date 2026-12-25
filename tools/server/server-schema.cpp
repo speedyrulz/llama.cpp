@@ -239,6 +239,18 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
             ctx.params.lora = parse_lora_request(lora);
         }));
 
+    add((new field_json("decensor_strength"))
+        ->set_desc("Strength of the `--decensor` map for this request, from 0 (no effect) to 2. Default: `--decensor-strength`. An error if the server has no active map")
+        ->set_handler([&](field_eval_context & ctx, const json & data) {
+            const auto & strength = data.at("decensor_strength");
+            // a bool converts to a number without an error, NaN fails the comparison
+            const double val = strength.is_number() ? strength.get<double>() : -1.0;
+            if (!(val >= 0.0 && val <= 2.0)) {
+                throw std::invalid_argument("must be a number between 0 and 2");
+            }
+            ctx.params.decensor_strength = (float) val;
+        }));
+
     // sequence breakers for DRY
     // Currently, this is not compatible with TextGen WebUI, Koboldcpp and SillyTavern format
     // Ref: https://github.com/oobabooga/text-generation-webui/blob/d1af7a41ade7bd3c3a463bfa640725edb818ebaf/extensions/openai/typing.py#L39

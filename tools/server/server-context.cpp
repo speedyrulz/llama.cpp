@@ -470,8 +470,8 @@ struct server_slot {
         return true;
     }
 
-    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::vector<common_adapter_lora_info> & lora_new) {
-        bool res = prompt_cache.load(prompt, tokens, lora_new, ctx_tgt, ctx_dft, id, n_ctx);
+    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::vector<common_adapter_lora_info> & lora_new, std::optional<float> decensor_new) {
+        bool res = prompt_cache.load(prompt, tokens, lora_new, decensor_new, ctx_tgt, ctx_dft, id, n_ctx);
         if (!res) {
             SLT_WRN(*this, "%s", "failed to load prompt from cache\n");
         }
@@ -675,6 +675,7 @@ struct server_slot {
 
         return task->type == other_slot.task->type
             && inp_embd.size() == other_slot.inp_embd.size()
+            && prompt.decensor_strength == other_slot.prompt.decensor_strength
             && are_lora_equal(lora, other_slot.lora);
     }
 
@@ -1277,6 +1278,10 @@ private:
     json json_ui_settings = json::object();
 
     server_slot_sched slot_sched;
+
+    // see next_decensor_strength()
+    int id_slot_decensor = 0;
+    std::optional<float> decensor_turn;
 
     std::string model_name; // name of the loaded model, to be used by API
     std::set<std::string> model_aliases; // additional names for the model
@@ -2173,6 +2178,7 @@ private:
 
         // the state is only valid for the same adapters, see launch_slot_with_task()
         const auto task_loras = get_task_lora(task);
+        const auto task_decensor = get_task_decensor(task);
         if (lora_all_alora(task_loras)) {
             return {};
         }
@@ -2183,14 +2189,15 @@ private:
             infos[i].can_donate = other.is_processing()
                 && other.task->type == task.type
                 && can_share_task(*other.task)
+                && other.prompt.decensor_strength == task_decensor
                 && are_lora_equal(other.lora, task_loras);
 
             const bool is_started = other.state != SLOT_STATE_IDLE && other.state != SLOT_STATE_WAIT_OTHER && other.state != SLOT_STATE_STARTED;
             infos[i].n_task_done = is_started ? other.prompt.n_tokens() : -1;
         }
 
-        // the cached tokens are kept only if the adapters do not change
-        const int32_t n_have = are_lora_equal(slot.lora, task_loras) ? slot.prompt.get_shareable_prefix(task.tokens, share_prompt_exact) : 0;
+        // the cached tokens are kept only if the adapters and the --decensor strength do not change
+        const int32_t n_have = are_lora_equal(slot.lora, task_loras) && slot.prompt.decensor_strength == task_decensor ? slot.prompt.get_shareable_prefix(task.tokens, share_prompt_exact) : 0;
 
         return slot_sched.select_donor(infos, task, slot.id, n_have);
     }
@@ -2213,7 +2220,7 @@ private:
             const bool is_pending = same_task &&
                 (donor.state == SLOT_STATE_WAIT_OTHER || donor.state == SLOT_STATE_STARTED || donor.state == SLOT_STATE_PROCESSING_PROMPT);
 
-            const int32_t n_donor = same_task && are_lora_equal(donor.lora, slot.lora)
+            const int32_t n_donor = same_task && are_lora_equal(donor.lora, slot.lora) && donor.prompt.decensor_strength == slot.prompt.decensor_strength
                 ? donor.prompt.get_shareable_prefix(slot.task->tokens, share_prompt_exact) : 0;
 
             const bool past_split = donor.state == SLOT_STATE_PROCESSING_PROMPT && donor.prompt.n_tokens() > slot.n_tokens_donor;
@@ -2276,8 +2283,9 @@ private:
         slot.prompt_save(*prompt_cache);
 
         const auto lora = get_task_lora(task);
+        const auto decensor = get_task_decensor(task);
 
-        if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
+        if (!slot.prompt_load(*prompt_cache, task.tokens, lora, decensor)) {
             slot.prompt_clear();
 
             // with a unified KV cache, the restore can fail because idle slots still hold the cells it needs
@@ -2287,7 +2295,7 @@ private:
 
                 SLT_INF(slot, "%s", "retrying prompt restore after clearing idle slots\n");
 
-                if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
+                if (!slot.prompt_load(*prompt_cache, task.tokens, lora, decensor)) {
                     slot.prompt_clear();
                 }
             }
@@ -2348,6 +2356,36 @@ private:
         return task.params.lora.empty() ? params_base.lora_adapters : construct_lora_list(task.params.lora);
     }
 
+    // per-request --decensor strength, not set if it is the one at startup
+    std::optional<float> get_task_decensor(const server_task & task) const {
+        return task.params.decensor_strength == params_base.decensor_strength ? std::nullopt : task.params.decensor_strength;
+    }
+
+    // call before each decode of the target context, does nothing if the strength does not change
+    void set_decensor_strength(std::optional<float> strength) {
+        if (params_base.decensor_id.empty()) {
+            return;
+        }
+        const int32_t ret = llama_set_adapter_cvec_scale(ctx_tgt, strength.value_or(params_base.decensor_strength));
+        GGML_ASSERT(ret == 0);
+    }
+
+    // slots with another --decensor strength cannot share a batch: the strengths take turns, so that a request does not wait for the end of the others
+    // returns the strength of the next batch
+    std::optional<float> next_decensor_strength() {
+        for (size_t i = 1; i <= slots.size(); i++) {
+            const auto & slot = slots[(id_slot_decensor + i) % slots.size()];
+            const bool has_work = slot.is_processing() && slot.state != SLOT_STATE_WAIT_OTHER && !slot.audio_wait
+                && slot.task->type != SERVER_TASK_TYPE_TTS && slot.task->type != SERVER_TASK_TYPE_REALTIME;
+            if (has_work && slot.prompt.decensor_strength != decensor_turn) {
+                id_slot_decensor = slot.id;
+                decensor_turn    = slot.prompt.decensor_strength;
+                break;
+            }
+        }
+        return decensor_turn;
+    }
+
     bool launch_slot_with_task(server_slot & slot, server_task && task) {
         auto task_loras = get_task_lora(task);
 
@@ -2362,6 +2400,13 @@ private:
             }
         }
         slot.lora = task_loras;
+
+        const auto task_decensor = get_task_decensor(task);
+        if (slot.prompt.decensor_strength != task_decensor) {
+            SLT_TRC(slot, "%s", "clearing cache for decensor strength change\n");
+            slot.prompt_clear();
+            slot.prompt.decensor_strength = task_decensor;
+        }
 
         // if using alora, make sure it's only a single one requested and active
         size_t alora_invocation_start = task.tokens.size();
@@ -2436,6 +2481,7 @@ private:
             }
             // mtmd_helper always re-eval the whole prompt
             slot.prompt_clear();
+            set_decensor_strength(slot.prompt.decensor_strength); // some models decode in set_input()
             task.tts_inp.data.seq_id = slot.id;
             const int32_t ret = slot.tts.ctx.set_input(task.tts_inp.get());
             if (ret == 2) {
@@ -3502,7 +3548,12 @@ private:
                         break;
                     }
 
-                    const auto plan = slot_sched.select(get_slot_infos(), task, get_task_lora(task), prompt_cache.get());
+                    if (task.params.decensor_strength && params_base.decensor_id.empty()) {
+                        send_error(task, "Field 'decensor_strength': the server has no active --decensor map", ERROR_TYPE_INVALID_REQUEST);
+                        break;
+                    }
+
+                    const auto plan = slot_sched.select(get_slot_infos(), task, get_task_lora(task), get_task_decensor(task), prompt_cache.get());
 
                     server_slot * slot = plan.id_slot == -1 ? nullptr : get_slot_by_id(plan.id_slot);
 
@@ -3712,6 +3763,12 @@ private:
                         break;
                     }
 
+                    // the file does not store the strength, a restored state counts as made with the one at startup
+                    if (slot->prompt.decensor_strength && slot->prompt.n_tokens() > 0) {
+                        send_error(task, "Unable to save slot: its state was made with another 'decensor_strength' than the one of the server", ERROR_TYPE_NOT_SUPPORTED);
+                        break;
+                    }
+
                     const int64_t t_start = ggml_time_us();
 
                     std::string filename = task.slot_action.filename;
@@ -3805,6 +3862,7 @@ private:
 
                         slot->prompt.clear();
                         slot->prompt.tokens = std::move(restored);
+                        slot->prompt.decensor_strength.reset();
                     } catch (const std::exception & err) {
                         slot->prompt_clear();
                         send_error(task, std::string("Unable to restore slot: ") + err.what(), ERROR_TYPE_INVALID_REQUEST);
@@ -4119,6 +4177,7 @@ private:
             // TODO @ngxson : alora handling is too messy, need to refactor it to be more clear and maintainable
             // apply lora, only need to do it once per batch
             common_set_adapter_lora(ctx_tgt, slot_batched->lora);
+            set_decensor_strength(slot_batched->prompt.decensor_strength);
 
             // if the lora is temporarily disabled for an alora, re-enable it
             // for next time
@@ -4177,6 +4236,7 @@ private:
             if (!slot.is_processing() || !slot.rt) {
                 return;
             }
+            set_decensor_strength(slot.prompt.decensor_strength);
             if (!slot.rt->update()) {
                 send_error(slot, slot.rt->error, slot.rt->error_type);
                 slot.release();
@@ -4192,6 +4252,7 @@ private:
                 return;
             }
 
+            set_decensor_strength(slot.prompt.decensor_strength);
             llama_set_embeddings(ctx_tgt, true);
 
             if (slot.state == SLOT_STATE_PROCESSING_PROMPT) {
@@ -4359,12 +4420,22 @@ private:
         // track if given slot can be batched with slots already in the batch
         auto & slot_batched = batch.slot_batched;
 
+        const auto decensor_batch = next_decensor_strength();
+        // without continuous batching a prompt must wait for the running generations
+        const auto is_decensor_turn = [&](const server_slot & slot) {
+            return !params_base.cont_batching || slot.prompt.decensor_strength == decensor_batch;
+        };
+
         std::vector<server_slot *> generating;
         std::vector<server_slot *> drafting;
 
         // determine which slots are generating and drafting
         iterate(slots, [&](server_slot & slot) {
             if (slot.state != SLOT_STATE_GENERATING || slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
+                return;
+            }
+
+            if (!is_decensor_turn(slot)) {
                 return;
             }
 
@@ -4516,7 +4587,7 @@ private:
                 }
 
                 // check if we can batch this slot with the previous one
-                if (slot_batched && !slot_batched->can_batch_with(slot)) {
+                if (!is_decensor_turn(slot) || (slot_batched && !slot_batched->can_batch_with(slot))) {
                     return;
                 }
 
@@ -4981,6 +5052,9 @@ private:
                         // note: it submits its own decode, potentially be async
                         //       so the timing is queued and flushed on the next sync
                         metrics_pre_decode();
+
+                        // this decode runs before the one of the batch
+                        set_decensor_strength(slot.prompt.decensor_strength);
 
                         // encode on the worker thread, so we can still handle metrics tasks
                         size_t n_tokens_out = 0;

@@ -572,6 +572,97 @@ static void test_server_prompt_cache_disk(testing & t) {
     fs::remove_all(dir);
 }
 
+// a state made with another --decensor strength must not be used
+static void test_server_prompt_decensor(testing & t) {
+    namespace fs = std::filesystem;
+
+    const size_t n_tok = 138;
+    const int    n_ctx = 1000;
+
+    auto make_state = [&](std::optional<float> strength) {
+        auto res = make_cache_state(n_tok, 1, 1000);
+        res.prompt.decensor_strength = strength;
+        return res;
+    };
+
+    const auto state_def  = make_state(std::nullopt);
+    const auto state_half = make_state(0.5f);
+    const auto & tokens = state_def.prompt.tokens;
+
+    t.assert_true("clone", state_half.prompt.clone().decensor_strength == 0.5f);
+    {
+        auto prompt = state_half.prompt.clone();
+        prompt.clear();
+        t.assert_true("clear keeps the strength of the running task", prompt.decensor_strength == 0.5f);
+    }
+
+    t.test("ram", [&](testing & t) {
+        const server_prompt empty;
+        server_prompt_cache cache(0, 0);
+
+        t.assert_true("alloc", cache.alloc(state_half.prompt, 10, 0) != nullptr);
+        t.assert_true("alloc again", cache.alloc(state_half.prompt, 10, 0) == nullptr);
+
+        int   lcp;
+        float f_keep;
+        t.assert_true("same strength", cache.find_better(empty, tokens, {}, 0.5f, lcp, f_keep) != cache.states.cend());
+        t.assert_true("startup strength", cache.find_better(empty, tokens, {}, std::nullopt, lcp, f_keep) == cache.states.cend());
+        t.assert_true("no effect is not the startup strength", cache.find_better(empty, tokens, {}, 0.0f, lcp, f_keep) == cache.states.cend());
+        t.assert_true("has_better, same strength", cache.has_better(empty, tokens, {}, 0.5f, n_ctx));
+        t.assert_true("has_better, startup strength", !cache.has_better(empty, tokens, {}, std::nullopt, n_ctx));
+
+        // the tokens in the slot are only a start for the same strength
+        t.assert_true("slot with the same strength", !cache.has_better(state_half.prompt, tokens, {}, 0.5f, n_ctx));
+        t.assert_true("slot with the startup strength", cache.has_better(state_def.prompt, tokens, {}, 0.5f, n_ctx));
+
+        // the same tokens with another strength are another state
+        t.assert_true("alloc, startup strength", cache.alloc(state_def.prompt, 10, 0) != nullptr);
+        t.assert_equal("both states are kept", (size_t) 2, cache.states.size());
+    });
+
+    t.test("disk", [&](testing & t) {
+        const fs::path dir = fs::temp_directory_path() / ("test-server-cache-decensor-" + std::to_string(std::random_device{}()));
+        fs::create_directories(dir);
+        {
+            const server_prompt empty;
+            server_prompt_cache cache(0, 0);
+            cache.disk = std::make_unique<server_prompt_cache_disk>(dir.string(), "0123456789abcdef", 0, false);
+
+            t.assert_true("other strength not saved", !cache.disk->save(state_half));
+            t.assert_equal("skip counted", (uint64_t) 1, cache.disk->get_stats().n_skips_decensor);
+            t.assert_true("startup strength saved", cache.disk->save(state_def));
+
+            t.assert_true("startup strength", cache.has_better(empty, tokens, {}, std::nullopt, n_ctx));
+            t.assert_true("other strength", !cache.has_better(empty, tokens, {}, 0.5f, n_ctx));
+
+            // no state is found, so the contexts are not used
+            server_prompt prompt;
+            t.assert_true("load, other strength", cache.load(prompt, tokens, {}, 0.5f, nullptr, nullptr, 0, n_ctx));
+            t.assert_equal("nothing loaded", 0, prompt.n_tokens());
+        }
+        fs::remove_all(dir);
+    });
+
+    t.test("slot selection", [&](testing & t) {
+        std::vector<server_slot_info> slots(2);
+        slots[0].id = 0;
+        slots[0].prompt = &state_half.prompt;
+        slots[0].t_last_used = 2;
+        slots[1].id = 1;
+        slots[1].prompt = &state_def.prompt;
+        slots[1].t_last_used = 1;
+
+        server_task task(SERVER_TASK_TYPE_COMPLETION);
+        task.tokens = tokens.clone();
+
+        server_slot_sched sched;
+        sched.slot_prompt_similarity = 0.1f;
+        t.assert_equal("same strength", 0, sched.select(slots, task, {}, 0.5f, nullptr).id_slot);
+        t.assert_equal("startup strength", 1, sched.select(slots, task, {}, std::nullopt, nullptr).id_slot);
+        t.assert_equal("no match, least recently used", 1, sched.select(slots, task, {}, 1.5f, nullptr).id_slot);
+    });
+}
+
 static void test_server_tokens(testing & t) {
     t.test("basic",         test_server_tokens_basic);
     t.test("pos",           test_server_tokens_pos);
@@ -1534,6 +1625,30 @@ static void test_dry_sequence_breakers(testing & t) {
     }
 }
 
+static void test_decensor_strength(testing & t) {
+    common_params params_base;
+
+    const auto eval = [&](const json & value) {
+        return server_schema::eval_llama_cmpl_schema(nullptr, params_base, {}, {{"decensor_strength", value}}).decensor_strength;
+    };
+
+    t.assert_true("absent", !server_schema::eval_llama_cmpl_schema(nullptr, params_base, {}, json::object()).decensor_strength);
+    t.assert_true("null",   !eval(nullptr));
+    t.assert_true("0",      eval(0)   == 0.0f);
+    t.assert_true("0.7",    eval(0.7) == 0.7f);
+    t.assert_true("2",      eval(2)   == 2.0f);
+
+    for (const json & value : { json(-0.1), json(2.01), json(1e300), json(NAN), json(INFINITY), json(-INFINITY), json("1"), json(true), json::array({1}) }) {
+        bool thrown = false;
+        try {
+            eval(value);
+        } catch (const std::invalid_argument &) {
+            thrown = true;
+        }
+        t.assert_true("rejected: " + value.dump(), thrown);
+    }
+}
+
 static void test_stop_strings(testing & t) {
     common_params params_base;
 
@@ -1870,20 +1985,20 @@ static void test_server_slot_sched_paused(testing & t) {
     server_task task(SERVER_TASK_TYPE_COMPLETION);
 
     t.test("idle slot", [&](testing & t) {
-        t.assert_equal("a new request takes the idle slot", 0, sched.select(slots, task, {}, nullptr).id_slot);
+        t.assert_equal("a new request takes the idle slot", 0, sched.select(slots, task, {}, std::nullopt, nullptr).id_slot);
     });
 
     // a new request would take the cells that the paused request needs to resume
     t.test("paused request", [&](testing & t) {
         slots[2].is_paused = true;
-        t.assert_equal("a new request waits", -1, sched.select(slots, task, {}, nullptr).id_slot);
+        t.assert_equal("a new request waits", -1, sched.select(slots, task, {}, std::nullopt, nullptr).id_slot);
 
         task.id_slot = 0;
-        t.assert_equal("a new request for a given slot waits", -1, sched.select(slots, task, {}, nullptr).id_slot);
+        t.assert_equal("a new request for a given slot waits", -1, sched.select(slots, task, {}, std::nullopt, nullptr).id_slot);
         task.id_slot = -1;
 
         slots[2].is_paused = false;
-        t.assert_equal("the request resumed, a new request takes the idle slot", 0, sched.select(slots, task, {}, nullptr).id_slot);
+        t.assert_equal("the request resumed, a new request takes the idle slot", 0, sched.select(slots, task, {}, std::nullopt, nullptr).id_slot);
     });
 }
 
@@ -2010,6 +2125,7 @@ int main(int argc, char ** argv) {
     t.test("stream_start_events",             test_stream_start_events);
     t.test("server_slot_sched",               test_server_slot_sched);
     t.test("server_prompt_cache_disk",        test_server_prompt_cache_disk);
+    t.test("server_prompt_decensor",          test_server_prompt_decensor);
     t.test("utf8",                            test_utf8);
     t.test("sse",                             test_sse);
     t.test("json_helpers",                    test_json_helpers);
@@ -2031,6 +2147,7 @@ int main(int argc, char ** argv) {
     t.test("glob_match",                      test_glob_match);
     t.test("dry_sequence_breakers",           test_dry_sequence_breakers);
     t.test("stop_strings",                    test_stop_strings);
+    t.test("decensor_strength",               test_decensor_strength);
     t.test("speech_convert",                  test_speech_convert);
     t.test("anthropic_text_content",          test_anthropic_text_content);
     t.test("pcm_f32_to_s16",                  test_pcm_f32_to_s16);

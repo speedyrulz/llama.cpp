@@ -124,6 +124,8 @@ class ServerProcess:
     models_preset: str | None = None
     no_models_autoload: bool | None = None
     lora_files: List[str] | None = None
+    decensor: str | None = None
+    decensor_strength: float | None = None
     enable_ctx_shift: int | None = False
     spec_type: str | None = None
     spec_draft_n_min: int | None = None
@@ -357,6 +359,10 @@ class ServerProcess:
             server_args.append("--no-mmproj")
         if self.media_path:
             server_args.extend(["--media-path", self.media_path])
+        if self.decensor:
+            server_args.extend(["--decensor", self.decensor])
+        if self.decensor_strength is not None:
+            server_args.extend(["--decensor-strength", self.decensor_strength])
         if self.sleep_idle_seconds is not None:
             server_args.extend(["--sleep-idle-seconds", self.sleep_idle_seconds])
         if self.cache_ram is not None:
