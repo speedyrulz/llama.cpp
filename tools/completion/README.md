@@ -115,6 +115,7 @@ llama-completion.exe -m models\gemma-1.1-7b-it.Q4_K_M.gguf --ignore-eos -n -1
 | `-ub, --ubatch-size N` | physical maximum batch size (default: 512)<br/>(env: LLAMA_ARG_UBATCH) |
 | `--keep N` | number of tokens to keep from the initial prompt (default: 0, -1 = all) |
 | `--swa-full` | use full-size SWA cache (default: false)<br/>[(more info)](https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)<br/>(env: LLAMA_ARG_SWA_FULL) |
+| `--kv-offload-dir DIR` | keep the K/V of sparse attention layers in a file in DIR, mapped to host memory (errors on unsupported models; Linux and macOS only, default: off)<br/>(env: LLAMA_ARG_KV_OFFLOAD_DIR) |
 | `-fa, --flash-attn [on\|off\|auto]` | set Flash Attention use ('on', 'off', or 'auto', default: 'auto')<br/>(env: LLAMA_ARG_FLASH_ATTN) |
 | `-p, --prompt PROMPT` | prompt to start generation with; for system message, use -sys |
 | `--perf, --no-perf` | whether to enable internal libllama performance timings (default: false)<br/>(env: LLAMA_ARG_PERF) |
@@ -165,6 +166,11 @@ llama-completion.exe -m models\gemma-1.1-7b-it.Q4_K_M.gguf --ignore-eos -n -1
 | `--control-vector FNAME` | add a control vector<br/>note: use comma-separated values to add multiple control vectors |
 | `--control-vector-scaled FNAME:SCALE,...` | add a control vector with user defined scaling SCALE<br/>note: use comma-separated values (format: FNAME:SCALE,...) |
 | `--control-vector-layer-range START END` | layer range to apply the control vector(s) to, start and end inclusive |
+| `--cvec-mode, --control-vector-mode {add,project,project-pos}` | control vector application mode: add (default, x <- x + v), project (orthogonal projection, x <- x - s * sum_j (x.d_j) d_j), or project-pos (positive half-space projection, x <- x - s * sum_j max(0, x.d_j) d_j) |
+| `--decensor, --auto-decensor [auto\|off\|pull[:FAMILY]\|hf:REPO:FILE\|PATH.gguf]` | runtime orthogonal-projection refusal removal (default: off; bare --decensor = auto, extracts once & caches to disk)<br/>(env: LLAMA_ARG_DECENSOR) |
+| `--decensor-dir, --auto-decensor-dir DIR` | directory for cached --decensor maps (default: platform cache dir or LLAMA_DECENSOR_CACHE) |
+| `--decensor-repo REPO` | Hugging Face repo (owner/repo) for --decensor pull (default: LLAMA_DECENSOR_REPO)<br/>(env: LLAMA_DECENSOR_REPO) |
+| `--decensor-strength, --auto-decensor-strength SCALE` | linear projection strength for --decensor (default: 1.0) |
 | `-m, --model FNAME` | model path to load<br/>(env: LLAMA_ARG_MODEL) |
 | `--ple, --shard FNAME,...` | extra GGUF shards for the model, comma separated; may be given more than once<br/>paths may live anywhere, including on different drives; --ple is an alias for --shard<br/>(env: LLAMA_ARG_SHARD) |
 | `-mu, --model-url MODEL_URL` | model download url (default: unused)<br/>(env: LLAMA_ARG_MODEL_URL) |
@@ -564,7 +570,7 @@ These options help improve the performance and memory usage of the LLaMA models.
 
 ### Quantization
 
-For information about 4-bit quantization, which can significantly improve performance and reduce memory usage, please refer to llama.cpp's primary [README](../../README.md#prepare-and-quantize).
+For information about 4-bit quantization, which can significantly improve performance and reduce memory usage, please refer to llama.cpp's primary [README](../../docs/models.md).
 
 ## LoRA (Low-Rank Adaptation) adapters
 

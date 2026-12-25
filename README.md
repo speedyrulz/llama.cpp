@@ -86,6 +86,15 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 - [Models](docs/models.md)
 - [Release process](docs/release.md)
 
+#### In this fork
+
+- [MoE expert cache](docs/moe-cache.md): keep the most used experts in device memory (`--moe-cache-mib`, `--moe-cache-fit`, `--moe-cache-file`, `POST /moe-cache`)
+- [n-gram suffix speculative decoding](docs/speculative.md#n-gram-suffix-ngram-suffix)
+- [Runtime decensoring](docs/decensor.md) (`--decensor`) and the `--cvec-mode` control vector modes
+- [Converting ComfyUI INT8 and FP8 checkpoints](docs/models.md#converting-comfyui-int8-and-fp8-checkpoints)
+- [PTQ1_0 quantization](tools/quantize/README.md#group-128-ternary-weights-ptq1_0)
+- [Dory 2.0 models](docs/models.md)
+
 ## Contributing
 
 - Contributors can open PRs
