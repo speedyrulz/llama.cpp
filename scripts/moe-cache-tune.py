@@ -3,6 +3,7 @@
 #   python3 scripts/moe-cache-tune.py [--max-mib N] -- llama-server -m model.gguf -cmoe [args]
 # Runs the server at 2 cache sizes x 3 CPU shares, fits the time per token, and replays the recorded
 # routing through a copy of the cache logic (src/llama-moe-cache.cpp) to predict other sizes and shares.
+# --keep-within PCT picks a smaller cache that leaves device memory free, and runs the server again to check it.
 
 import argparse
 import csv
@@ -515,10 +516,10 @@ def device_room(log):
     return host, m.group(1), free[m.group(1)], used
 
 
-def run_server(cmd, out, mib, share, n_predict, seed, label, warm):
+def run_server(cmd, out, mib, share, n_predict, seed, label, warm, trace=True):
     """two generations with the cache, reused if already in out"""
-    base = os.path.join(out, f"run-{mib}-{share:g}")
-    if os.path.isfile(base + ".json") and os.path.isfile(base + ".trace"):
+    base = os.path.join(out, f"run-{mib}-{share:g}" if trace else f"run-verify-{mib}-{share:g}")
+    if os.path.isfile(base + ".json") and (not trace or os.path.isfile(base + ".trace")):
         r = json.load(open(base + ".json"))
     else:
         warm()
@@ -527,10 +528,12 @@ def run_server(cmd, out, mib, share, n_predict, seed, label, warm):
             port = sock.getsockname()[1]
         args = cmd + ["--host", "127.0.0.1", "--port", str(port), "-lv", "4", "--moe-cache-mib", str(mib), "--moe-cache-cpu-share", str(share)]
         timings: list = []
+        env = {k: v for k, v in os.environ.items() if k != "LLAMA_MOE_CACHE_TRACE"}  # the trace turns off the lookup within the graph
+        if trace:
+            env["LLAMA_MOE_CACHE_TRACE"] = base + ".trace"
         for attempt in range(2):
             with open(base + ".log", "w") as log:
-                proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, LLAMA_MOE_CACHE_TRACE=base + ".trace"),
-                                        creationflags=NEW_GROUP)
+                proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=env, creationflags=NEW_GROUP)
             try:
                 while True:
                     if proc.poll() is not None:
@@ -557,14 +560,23 @@ def run_server(cmd, out, mib, share, n_predict, seed, label, warm):
                 break
             logger.info("  slower second generation, machine busy? running again")
         r = cache_stats(open(base + ".log", errors="replace").read())
-        r.update(mib=mib, share=share, ms=sum(t["predicted_ms"] for t in timings), tokens=sum(t["predicted_n"] for t in timings))
+        r.update(mib=mib, share=share, ms=sum(t["predicted_ms"] for t in timings), tokens=sum(t["predicted_n"] for t in timings),
+                 warm_tps=timings[1]["predicted_per_second"])
         json.dump(r, open(base + ".json", "w"))
         logger.info(f"{label} {mib} MiB, share {share:g}: {1000 * r['tokens'] / r['ms']:.1f} t/s")
     r["hit"] = 100 * r["hits"] / max(r["hits"] + r["misses"], 1)
     return r
 
 
-def tune(cmd, out, max_mib):
+def choose(pick, keep_within=None):
+    """pick is {MiB: (share, t/s, t/s with share 0)}: the largest size, or the smallest one within keep_within percent of the fastest"""
+    if keep_within is None:
+        return max(pick)
+    fastest = max(p[1] for p in pick.values())
+    return min(mib for mib, p in pick.items() if p[1] >= fastest * (1 - keep_within / 100))
+
+
+def tune(cmd, out, max_mib, keep_within=None, verify=False):
     model = next((cmd[i + 1] for i, a in enumerate(cmd[:-1]) if a in ("-m", "--model")), None)
     if model is None:
         sys.exit("the server command needs -m")
@@ -614,6 +626,8 @@ def tune(cmd, out, max_mib):
     full = full_mib(trace, max(SHARES))
     top = min(cap, full)
     sizes = sorted({rnd(min(f * host, top)) for f in (0.05, 0.10, 0.20, 0.30, 0.40, 0.50)} | {small, large, full if cap >= full else rnd(top)})
+    if keep_within is not None:
+        sizes = sorted(set(sizes) | {rnd(top * i / 10) for i in range(1, 10)})  # finer steps to find a smaller cache
     skip = trace_tokens(trace) // 2  # warm-up
     rows, pick = [], {}
     for mib in [s for s in sizes if s <= top]:
@@ -636,15 +650,46 @@ def tune(cmd, out, max_mib):
         sys.exit(f"the runs do not fit the time model, was the machine busy? delete {out} and run again")
     if cap >= full:
         say(f"all experts fit on {dev} ({full} MiB): drop {code('-cmoe')}, or tune a smaller cache with {code('--max-mib')}")
+        if keep_within is None:
+            return
+    mib = choose(pick, keep_within)
+    share, tps, tps0 = pick[mib]
+    say(f"recommended: {code(f'--moe-cache-mib {mib} --moe-cache-cpu-share {share:g}')} ({tps:.1f} t/s" + (f", {tps0:.1f} with share 0)" if share > 0 else ")"))
+    if keep_within is not None:
+        fastest = max(pick, key=lambda s: pick[s][1])
+        say(f"smallest size in the table within {keep_within:g}% of the fastest predicted one ({fastest} MiB, {pick[fastest][1]:.1f} t/s)")
+    if not verify:
         return
-    share, tps, tps0 = pick[max(pick)]
-    say(f"recommended: {code(f'--moe-cache-mib {max(pick)} --moe-cache-cpu-share {share:g}')} ({tps:.1f} t/s" + (f", {tps0:.1f} with share 0)" if share > 0 else ")"))
+
+    predicted = {share: tps, 0.0: tps0}
+    measured = {}
+    for i, s in enumerate(predicted):
+        r = run_server(cmd, out, mib, s, N_FIRST, 101, f"verify {i + 1}/{len(predicted)}", warm, trace=False)
+        measured[s] = r["warm_tps"]
+    say()
+    say("check without the trace, second generation:")
+    say(table(["cache MiB", "share", "predicted t/s", "measured t/s"], [[mib, f"{s:g}", f"{predicted[s]:.1f}", f"{measured[s]:.1f}"] for s in measured]))
+    if measured[0.0] > measured[share]:
+        say(f"share 0 measured faster, use: {code(f'--moe-cache-mib {mib} --moe-cache-cpu-share 0')}")
+
+
+def percent(text):
+    x = float(text)
+    if not 0 <= x < 100:
+        raise argparse.ArgumentTypeError("must be at least 0 and below 100")
+    return x
 
 
 def main():
     ap = argparse.ArgumentParser(description="picks --moe-cache-mib and --moe-cache-cpu-share for a llama-server command",
-                                 usage="%(prog)s [--max-mib N] [--out DIR] [--markdown] -- llama-server -m model.gguf -cmoe [args]")
+                                 usage="%(prog)s [--max-mib N] [--keep-within PCT] [--verify | --no-verify] [--out DIR] [--markdown] -- llama-server -m model.gguf -cmoe [args]")
     ap.add_argument("--max-mib", type=int, help="largest cache in MiB (default: what fits)")
+    ap.add_argument("--keep-within", type=percent, metavar="PCT",
+                    help="recommend the smallest cache predicted within PCT percent of the fastest, to leave device memory free (default: the largest)")
+    check = ap.add_mutually_exclusive_group()
+    check.add_argument("--verify", action="store_true", default=None,
+                       help="run the server again at the recommendation, without the trace (default: only with --keep-within)")
+    check.add_argument("--no-verify", action="store_false", dest="verify", help="skip these runs")
     ap.add_argument("--out", default="moe-cache-tune", help="run directory, reused for the same command (default: moe-cache-tune)")
     ap.add_argument("--markdown", action="store_true", help="Markdown tables")
     ap.add_argument("cmd", nargs=argparse.REMAINDER, help="llama-server command")
@@ -655,7 +700,8 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     FMT["markdown"] = args.markdown
     FMT["tty"] = sys.stdout.isatty() and not args.markdown
-    tune(cmd, args.out, args.max_mib)
+    verify = args.keep_within is not None if args.verify is None else args.verify
+    tune(cmd, args.out, args.max_mib, args.keep_within, verify)
 
 
 if __name__ == "__main__":
