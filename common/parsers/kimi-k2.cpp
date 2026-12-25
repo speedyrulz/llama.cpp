@@ -82,8 +82,9 @@ common_chat_params kimi_k2_dialect::init(
         auto generation_prompt = p.literal(GEN_PROMPT);
 
         if (has_response_format) {
-            // Close the optional reasoning block before the required JSON answer.
-            auto thinking = extract_reasoning ? p.optional(THINK_START + p.reasoning(p.until(THINK_END)) + THINK_END) : p.eps();
+            // The answer must be bare JSON, so the think block is consumed even when it is not extracted
+            auto thoughts = extract_reasoning ? p.reasoning(p.until(THINK_END)) : p.until(THINK_END);
+            auto thinking = p.optional(THINK_START + thoughts + THINK_END);
             auto answer = p.content(p.schema(p.json(), "response-format-schema", inputs.json_schema));
             return generation_prompt + thinking + p.space() + answer + p.space() + end;
         }

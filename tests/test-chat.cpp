@@ -6504,6 +6504,28 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
     }
 
+    // Kimi-K2.5 tests - same dialect, but the generation prompt opens or closes the think block
+    {
+        auto tst = peg_tester("models/templates/moonshotai-Kimi-K2.5.jinja", detailed_debug);
+
+        const std::string answer = R"({"amount": 123.45, "date": "2025-12-03"})";
+
+        for (auto format : { COMMON_REASONING_FORMAT_NONE, COMMON_REASONING_FORMAT_AUTO }) {
+            tst.test("I'm\nthinking</think>" + answer)
+                .reasoning_format(format)
+                .json_schema(invoice_schema)
+                .expect_reasoning(format == COMMON_REASONING_FORMAT_NONE ? "" : "I'm\nthinking")
+                .expect_content(answer)
+                .run();
+            tst.test(answer)
+                .chat_template_kwargs({ { "thinking", "false" } })
+                .reasoning_format(format)
+                .json_schema(invoice_schema)
+                .expect_content(answer)
+                .run();
+        }
+    }
+
     {
         auto kimi_id_special_func_tool_call =
             simple_assist_msg("", "", "special_function", "{\"arg1\": 1}", "functions.special_function:0");
