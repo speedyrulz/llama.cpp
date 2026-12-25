@@ -249,6 +249,7 @@ class ModelBase:
         self._comfy_int8: set[str] = set() # int8 weights that can go to Q8_0 without a second rounding
         self._comfy_int8_written = False
         self._comfy_fp8: set[str] = set() # FP8 weights with a ComfyUI config, their scale is in ".weight_scale"
+        self._comfy_nvfp4: set[str] = set() # ComfyUI nvfp4 weights which stay NVFP4
         self._convrot_manifest: dict[str, Any] | None = None
 
         # Apply heuristics to figure out typical tensor encoding based on first tensor's dtype
@@ -294,8 +295,8 @@ class ModelBase:
 
     def _filter_source_tensor(self, name: str, data_gen: Callable[[], Tensor]) -> tuple[str, Callable[[], Tensor]] | None:
         titem = self.filter_tensors((name, data_gen))
-        if titem is None and name.endswith((".comfy_quant", ".weight_scale")):
-            # a filter that keeps only some weights by name must not lose their int8 config and scale
+        if titem is None and name.endswith((".comfy_quant", ".weight_scale", ".weight_scale_2")):
+            # a filter that keeps only some weights by name must not lose their quant config and scales
             base_name, _, suffix = name.rpartition(".")
             weight = self.filter_tensors((base_name + ".weight", data_gen))
             if weight is not None:
@@ -792,7 +793,7 @@ class ModelBase:
             return (w.reshape(w.shape[0], w.shape[1] // gs, gs)[:, :, to_lazy(perm)] * to_lazy(signs)).reshape(w.shape)
 
         for name in [n for n in self._comfy_filtered if n.endswith(".comfy_quant")]:
-            for n in (name, name.removesuffix(".comfy_quant") + ".weight_scale"):
+            for n in (name, *(name.removesuffix("comfy_quant") + s for s in ("weight_scale", "weight_scale_2"))):
                 if n in self._comfy_filtered:
                     self.model_tensors.setdefault(n, self._comfy_filtered[n])
 
@@ -816,6 +817,10 @@ class ModelBase:
                     raise ValueError(f"ComfyUI FP8 weight {weight_name!r} has dtype {dtype}, shape {list(shape)} and scale shape {list(scale_shape)}")
                 self.model_tensors.pop(base_name + ".input_scale", None)
                 self._comfy_fp8.add(weight_name)
+                continue
+            if config.get("format") == "nvfp4":
+                from .comfy import prepare_nvfp4
+                prepare_nvfp4(self, base_name)
                 continue
             if config.get("format") != "int8_tensorwise":
                 raise NotImplementedError(f"ComfyUI quant format of {weight_name!r} is not yet supported: {config.get('format')!r}")
@@ -1761,6 +1766,10 @@ class ModelBase:
         # e.g. MXFP8 dense weights with compressed-tensors NVFP4 experts
         nvfp4_compressed_tensors |= quantization_config.get("moe_quant_format") == "nvfp4-pack-quantized"
 
+        if self._comfy_nvfp4:
+            # ComfyUI runs text encoders without 4-bit activations
+            quant_algo = "W4A16_NVFP4"
+
         self._nvfp4_global_algo = quant_algo
 
         if quant_algo != "NVFP4":
@@ -1984,7 +1993,8 @@ class ModelBase:
             self.metadata.name = self.dir_model.name
 
         if self.ftype in (gguf.LlamaFileType.ALL_F32, gguf.LlamaFileType.MOSTLY_F16, gguf.LlamaFileType.MOSTLY_BF16):
-            if self._is_nvfp4:
+            # a ComfyUI file can have more FP8 weights than NVFP4 weights
+            if self._is_nvfp4 and not 0 < len(self._comfy_nvfp4) < len(self._fp8_e4m3_preserved):
                 self.ftype = gguf.LlamaFileType.MOSTLY_NVFP4
             elif self._is_mxfp4:
                 self.ftype = gguf.LlamaFileType.MOSTLY_MXFP4_MOE

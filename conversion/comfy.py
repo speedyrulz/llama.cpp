@@ -21,7 +21,7 @@ logger = logging.getLogger("hf-to-gguf")
 
 # entries that are not model weights
 NOT_WEIGHTS = ("spiece_model", "tekken_model", "tokenizer_json", "scaled_fp8")
-QUANT_FORMATS = ("int8_tensorwise", "float8_e4m3fn")
+QUANT_FORMATS = ("int8_tensorwise", "float8_e4m3fn", "nvfp4")
 VISION_PREFIXES = ("visual.", "model.visual.", "vision_model.", "vision_tower.", "multi_modal_projector.")
 DIFFUSION_MARKERS = ("model.diffusion_model.", "double_blocks.", "single_blocks.", "joint_blocks.", "transformer_blocks.", "noise_refiner.")
 BUNDLED_ENCODER_PREFIXES = ("text_encoders.", "cond_stage_model.", "conditioner.embedders.")
@@ -102,7 +102,7 @@ def _quant_formats(path: Path, header: dict[str, Any], metadata: dict[str, str],
     for fmt, layer in formats.items():
         if fmt not in QUANT_FORMATS:
             raise ValueError(f"{path.name}: ComfyUI quant format {fmt!r} (layer {layer!r}) is not supported yet. "
-                             "Use the bf16 file, or a file which has only fp8 or int8 layers.")
+                             "Use the bf16 file, or a file which has only fp8, nvfp4 or int8 layers.")
     return sorted(formats)
 
 
@@ -152,6 +152,8 @@ def inspect(path: Path) -> TextEncoder:
     shapes = {name.replace("language_model.", ""): info["shape"] for name, info in header.items()}
     layers = len({m.group(1) for name in shapes if (m := re.match(r"model\.layers\.(\d+)\.", name))})
     vocab, hidden = shapes.get("model.embed_tokens.weight", (0, 0))
+    if any(name.endswith("embed_tokens.weight") and info["dtype"] == "U8" for name, info in header.items()):
+        hidden *= 2 # nvfp4 has two values in each byte
     family, repo = _detect_family(shapes, layers, hidden)
 
     return TextEncoder(layers=layers, hidden=hidden, vocab=vocab, family=family, repo=repo,
@@ -250,3 +252,82 @@ def index_weights(model: ModelBase) -> dict[str, Callable[[], Tensor]]:
         if titem:
             tensors[titem[0]] = titem[1]
     return tensors
+
+
+# ComfyUI has the first value of each byte in the high bits, and the block scales in the tiled order of cuBLAS (128 x 4 tiles, as 32 x 4 x 4)
+# the ModelOpt layout has the first value in the low bits, and one row of scales for each row of the weight
+def nvfp4_to_modelopt(weight: Tensor, scale: Tensor) -> tuple[Tensor, Tensor]:
+    return (weight << 4) | (weight >> 4), untile_nvfp4_scale(scale, weight.shape[0], weight.shape[1] // 8)
+
+
+def untile_nvfp4_scale(scale: Tensor, rows: int, blocks: int) -> Tensor:
+    import torch
+
+    row_tiles, col_tiles = (rows + 127) // 128, (blocks + 3) // 4
+    tiles = scale.view(torch.uint8).reshape(row_tiles, col_tiles, 32, 4, 4)
+    return tiles.permute(0, 3, 2, 1, 4).reshape(row_tiles * 128, col_tiles * 4)[:rows, :blocks]
+
+
+# the two values of each packed byte
+def nvfp4_values() -> Tensor:
+    import torch
+
+    values = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6], dtype=torch.float32)
+    values = torch.cat((values, -values))
+    return torch.stack((values.repeat_interleave(16), values.repeat(16)), dim=-1)
+
+
+def dequant_nvfp4(weight: Tensor, scale: Tensor, scale2: Tensor, values: Tensor) -> Tensor:
+    import torch
+
+    rows, blocks = weight.shape[0], weight.shape[1] // 8
+    scale = untile_nvfp4_scale(scale, rows, blocks).contiguous().view(torch.float8_e4m3fn).float() * scale2.float().reshape(1, 1)
+    return (values[weight.int()].reshape(rows, blocks, 16) * scale.unsqueeze(-1)).reshape(rows, blocks * 16)
+
+
+# the NVFP4 path does not call modify_tensors, so a model class which changes the order of the rows must be known to handle it there
+def _can_keep_nvfp4(model: ModelBase, name: str, rows: int) -> bool:
+    import torch
+
+    from .base import gguf
+
+    arch = gguf.MODEL_ARCH
+    return model.model_arch in (arch.QWEN2, arch.QWEN2VL, arch.QWEN3, arch.GEMMA2, arch.GEMMA3) \
+        or model._transform_fp8_scale(name, torch.ones(rows, 1)) is not None
+
+
+# keep the values of an nvfp4 layer for the NVFP4 path of ModelBase, or dequantize the layer
+def prepare_nvfp4(model: ModelBase, base_name: str):
+    import torch
+
+    from .base import LazyTorchTensor, gguf
+
+    name = base_name + ".weight"
+    w = model.model_tensors[name]
+    s, s2 = (model.model_tensors.pop(name + suffix, None) for suffix in ("_scale", "_scale_2"))
+    model.model_tensors.pop(base_name + ".input_scale", None)
+    if s is None or s2 is None:
+        raise ValueError(f"ComfyUI nvfp4 weight {name!r} has no {'weight_scale' if s is None else 'weight_scale_2'}")
+
+    weight, scale, scale2 = w(), s(), s2()
+    rows, blocks = weight.shape[0], weight.shape[-1] // 8
+    if weight.dtype != torch.uint8 or weight.ndim != 2 or weight.shape[1] % 8 != 0 or scale.dtype not in (torch.uint8, torch.float8_e4m3fn) \
+            or scale.numel() != (rows + 127) // 128 * 128 * ((blocks + 3) // 4 * 4) or scale2.numel() != 1:
+        raise ValueError(f"ComfyUI nvfp4 weight {name!r} has dtype {weight.dtype}, shape {list(weight.shape)}, "
+                         f"block scale dtype {scale.dtype}, shape {list(scale.shape)} and scale shape {list(scale2.shape)}")
+
+    mapped = model.tensor_map.get_type_and_name(name, try_suffixes=(".weight",))
+    keep_types = (gguf.MODEL_TENSOR.ATTN_Q, gguf.MODEL_TENSOR.ATTN_K, gguf.MODEL_TENSOR.ATTN_V, gguf.MODEL_TENSOR.ATTN_OUT,
+                  gguf.MODEL_TENSOR.FFN_GATE, gguf.MODEL_TENSOR.FFN_UP, gguf.MODEL_TENSOR.FFN_DOWN)
+    # a ggml NVFP4 block has 4 blocks of 16 values
+    if model._preserve_fp8 and mapped is not None and mapped[0] in keep_types and blocks % 4 == 0 and _can_keep_nvfp4(model, name, rows):
+        model.model_tensors[name] = lambda: nvfp4_to_modelopt(w(), s())[0]
+        model.model_tensors[name + "_scale"] = lambda: nvfp4_to_modelopt(w(), s())[1]
+        model.model_tensors[name + "_scale_2"] = s2
+        model._comfy_nvfp4.add(name)
+        return
+
+    values = LazyTorchTensor.from_eager(nvfp4_values()) if model.lazy else nvfp4_values()
+    model.model_tensors[name] = lambda: dequant_nvfp4(w(), s(), s2(), values)
+    if model._fp8_as_q8:
+        model._fp8_dequantized.add(name)

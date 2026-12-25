@@ -32,9 +32,11 @@ Q8_0 = gguf.GGMLQuantizationType.Q8_0
 F16 = gguf.GGMLQuantizationType.F16
 BF16 = gguf.GGMLQuantizationType.BF16
 F8 = gguf.GGMLQuantizationType.F8_E4M3
+NVFP4 = gguf.GGMLQuantizationType.NVFP4
 
 Q_PROJ = "model.layers.0.self_attn.q_proj"
 DOWN = "model.layers.0.mlp.down_proj"
+GATE = "model.layers.0.mlp.gate_proj"
 NORM = "model.norm.weight"
 
 HPARAMS = {
@@ -87,6 +89,31 @@ def fp8_layer(name, weight, scale: float | list[float]):
     }
 
 
+# random nvfp4 values in the layout of ComfyUI, and the weight that they stand for
+def nvfp4_layer(name, rows, cols, scale_2=0.25, seed=0):
+    rng = np.random.default_rng(seed)
+    codes = rng.integers(0, 16, (rows, cols), dtype=np.uint8)
+    scales = rng.integers(1, 0x7F, (rows, cols // 16), dtype=np.uint8)
+    values = np.array([0, 0.5, 1, 1.5, 2, 3, 4, 6], dtype=np.float32)
+    values = np.concatenate([values, -values])
+
+    padded_rows, padded_cols = -(-rows // 128) * 128, -(-(cols // 16) // 4) * 4
+    stored = np.zeros(padded_rows * padded_cols, dtype=np.uint8)
+    for r in range(rows):
+        for c in range(cols // 16):
+            tile = r // 128 * (padded_cols // 4) + c // 4
+            stored[tile * 512 + r % 32 * 16 + r % 128 // 32 * 4 + c % 4] = scales[r, c]
+
+    tensors = {
+        name + ".weight": torch.from_numpy(codes[:, ::2] << 4 | codes[:, 1::2]),
+        name + ".weight_scale": torch.from_numpy(stored.reshape(padded_rows, padded_cols)).view(torch.float8_e4m3fn),
+        name + ".weight_scale_2": torch.tensor(scale_2),
+        name + ".comfy_quant": config_tensor(format="nvfp4"),
+    }
+    scales = torch.from_numpy(scales).view(torch.float8_e4m3fn).float().numpy() * scale_2
+    return tensors, values[codes] * np.repeat(scales, 16, axis=1)
+
+
 def write_header(path, shapes):
     header = {name: {"dtype": "BF16", "shape": shape, "data_offsets": [0, 0]} for name, shape in shapes.items()}
     data = json.dumps(header).encode("utf-8")
@@ -107,6 +134,7 @@ GEMMA = QK_NORM + ("post_feedforward_layernorm.weight",)
 
 class Converted:
     def __init__(self, model):
+        self.model = model
         tensors = {name: info for shard in model.gguf_writer.tensors for name, info in shard.items()}
         self.types = {name: info.dtype for name, info in tensors.items()}
         self.data = {name: np.array(gguf.LazyNumpyTensor.to_eager(info.tensor)) for name, info in tensors.items()}
@@ -205,14 +233,14 @@ class TestInspect(TempDirTest):
                          "Pass --base-model <HF repo or folder with config.json and tokenizer>.", comfy.prepare, self.file, None, [])
 
     def test_unsupported_quant_format(self):
-        for fmt in ("nvfp4", "float8_e5m2"):
+        for fmt in ("mxfp8", "float8_e5m2"):
             with self.subTest(fmt):
                 self.save({**llama_tensors(), DOWN + ".comfy_quant": config_tensor(format=fmt)})
                 self.check_error(f"encoder.safetensors: ComfyUI quant format '{fmt}' (layer '{DOWN}') is not supported yet. "
-                                 "Use the bf16 file, or a file which has only fp8 or int8 layers.", comfy.inspect, self.file)
+                                 "Use the bf16 file, or a file which has only fp8, nvfp4 or int8 layers.", comfy.inspect, self.file)
 
     def test_unsupported_format_of_vision_layer_is_ignored(self):
-        self.save({**llama_tensors(), "vision_model.a.comfy_quant": config_tensor(format="nvfp4")})
+        self.save({**llama_tensors(), "vision_model.a.comfy_quant": config_tensor(format="mxfp8")})
         self.assertEqual(comfy.inspect(self.file).quant, [])
 
     def test_base_config_mismatch(self):
@@ -397,6 +425,121 @@ class TestConversion(TempDirTest):
                            Q_PROJ + ".comfy_quant": config_tensor(**config)})
                 self.assertEqual(comfy.inspect(self.file).quant, ["int8_tensorwise"])
                 self.assertEqual(self.convert().types["blk.0.attn_q.weight"], Q8_0)
+
+    def nvfp4_tensors(self):
+        q, q_expected = nvfp4_layer(Q_PROJ, 64, 64)
+        gate, gate_expected = nvfp4_layer(GATE, 96, 64, scale_2=0.5, seed=1)
+        fp8 = fp8_layer("model.layers.0.mlp.up_proj", fp8_weight(96, 64), 0.25)
+        return {**llama_tensors(), **q, **gate, **fp8}, {"blk.0.attn_q.weight": q_expected, "blk.0.ffn_gate.weight": gate_expected}
+
+    def check_nvfp4(self, result, expected):
+        # llama.cpp has another order of the Q rows
+        q = expected["blk.0.attn_q.weight"]
+        expected = {**expected, "blk.0.attn_q.weight": q.reshape(4, 2, 8, 64).swapaxes(1, 2).reshape(64, 64)}
+        for name, scale in (("blk.0.attn_q", 0.25), ("blk.0.ffn_gate", 0.5)):
+            self.assertEqual(result.types[name + ".weight"], NVFP4)
+            np.testing.assert_array_equal(result.data[name + ".scale"], np.array([scale], dtype=np.float32))
+            np.testing.assert_array_equal(result.weight(name + ".weight") * scale, expected[name + ".weight"])
+        self.assertEqual(result.types["blk.0.ffn_up.weight"], F8)
+        np.testing.assert_array_equal(result.weight("blk.0.ffn_up.weight"), fp8_weight(96, 64).float().numpy())
+        self.assertEqual(result.types["blk.0.attn_k.weight"], BF16)
+
+    def test_nvfp4_is_kept(self):
+        tensors, expected = self.nvfp4_tensors()
+        self.save(tensors)
+        self.assertEqual(comfy.inspect(self.file).quant, ["float8_e4m3fn", "nvfp4"])
+        for eager in (False, True):
+            with self.subTest(eager=eager):
+                self.check_nvfp4(self.convert(eager=eager), expected)
+        self.check_nvfp4(self.convert_folder(tensors), expected)
+
+        # a model class whose filter keeps only weights
+        base_filter = LlamaModel.filter_tensors
+        with patch.object(LlamaModel, "filter_tensors", lambda self, item: base_filter(item) if item[0].endswith(".weight") else None):
+            self.check_nvfp4(self.convert(), expected)
+
+        # block scales as uint8, and an input scale which ComfyUI does not use for a text encoder
+        scale_name = GATE + ".weight_scale"
+        self.save({**tensors, scale_name: tensors[scale_name].view(torch.uint8), GATE + ".input_scale": torch.tensor(2.0)})
+        result = self.convert()
+        self.check_nvfp4(result, expected)
+        self.assertNotIn("blk.0.ffn_gate.input_scale", result.types)
+
+        layers = {name.removesuffix(".comfy_quant"): json.loads(bytes(t.tolist())) for name, t in tensors.items() if name.endswith(".comfy_quant")}
+        self.save({name: t for name, t in tensors.items() if not name.endswith(".comfy_quant")},
+                  metadata={"_quantization_metadata": json.dumps({"layers": layers})})
+        self.check_nvfp4(self.convert(), expected)
+
+    def test_nvfp4_is_dequantized(self):
+        tensors, expected = self.nvfp4_tensors()
+        self.save(tensors)
+        gate = expected["blk.0.ffn_gate.weight"]
+        for ftype, fp8_as_q8, qtype, rtol in ((FileType.ALL_F32, False, gguf.GGMLQuantizationType.F32, 0), (FileType.MOSTLY_BF16, False, BF16, 0),
+                                              (FileType.MOSTLY_F16, False, F16, 0), (FileType.MOSTLY_Q8_0, False, Q8_0, 5e-3), (FileType.GUESSED, True, Q8_0, 5e-3)):
+            for eager in (False, True):
+                with self.subTest(ftype=ftype, eager=eager):
+                    result = self.convert(ftype, eager=eager, fp8_as_q8=fp8_as_q8)
+                    self.assertNotIn("blk.0.ffn_gate.scale", result.types)
+                    self.assertEqual({result.types[f"blk.0.{name}.weight"] for name in ("attn_q", "ffn_gate", "ffn_up")}, {qtype})
+                    # each value has at most 6 bits of mantissa
+                    np.testing.assert_allclose(result.weight("blk.0.ffn_gate.weight"), gate, rtol=0, atol=rtol * np.abs(gate).max())
+
+    def test_nvfp4_which_cannot_stay_is_dequantized(self):
+        # 6 blocks in a row, and an embedding
+        down, down_expected = nvfp4_layer(DOWN, 64, 96)
+        embed, embed_expected = nvfp4_layer("model.embed_tokens", 16, 64)
+        self.write_config({**HPARAMS, "vocab_size": 16})
+        self.save({**llama_tensors(), **down, **embed})
+        for eager in (False, True):
+            with self.subTest(eager=eager):
+                result = self.convert(eager=eager)
+                for name, expected in (("blk.0.ffn_down.weight", down_expected), ("token_embd.weight", embed_expected)):
+                    self.assertEqual(result.types[name], BF16)
+                    np.testing.assert_array_equal(result.weight(name), expected)
+
+    def test_nvfp4_is_dequantized_for_a_class_with_its_own_row_order(self):
+        tensors, expected = self.nvfp4_tensors()
+        self.save(tensors)
+        with patch.object(LlamaModel, "_repack_nvfp4", ModelBase._repack_nvfp4), \
+                patch.object(LlamaModel, "_transform_fp8_scale", ModelBase._transform_fp8_scale):
+            result = self.convert()
+        self.assertEqual(result.types["blk.0.attn_q.weight"], BF16)
+        q = expected["blk.0.attn_q.weight"]
+        np.testing.assert_array_equal(result.weight("blk.0.attn_q.weight"), q.reshape(4, 2, 8, 64).swapaxes(1, 2).reshape(64, 64))
+
+    def test_nvfp4_scale_tiles(self):
+        tensors, expected = nvfp4_layer("a", 272, 192)
+        weight = comfy.dequant_nvfp4(tensors["a.weight"], tensors["a.weight_scale"], tensors["a.weight_scale_2"], comfy.nvfp4_values())
+        np.testing.assert_array_equal(weight.numpy(), expected)
+
+    @patch.object(LlamaModel, "set_vocab", lambda self: None)
+    def test_nvfp4_file_type(self):
+        tensors, _ = self.nvfp4_tensors()
+        fp8 = {name: t for p in "kvo" for name, t in fp8_layer(f"model.layers.0.self_attn.{p}_proj", fp8_weight(64, 64), 0.25).items()}
+        for extra, ftype in (({}, FileType.MOSTLY_NVFP4), (fp8, FileType.MOSTLY_F8_E4M3)):
+            with self.subTest(ftype=ftype):
+                self.save({**tensors, **extra})
+                model = self.convert().model
+                model.prepare_metadata(vocab_only=False)
+                self.assertEqual(model.ftype, ftype)
+                # like ComfyUI, no 4-bit activations
+                self.assertEqual(model._prec_a4, {"blk.0.attn_q.weight": False, "blk.0.ffn_gate.weight": False})
+
+    def test_nvfp4_errors(self):
+        tensors, _ = self.nvfp4_tensors()
+        for message, change in (
+            ("has no weight_scale$", {GATE + ".weight_scale": None}),
+            ("has no weight_scale_2$", {GATE + ".weight_scale_2": None}),
+            (r"block scale dtype torch.float8_e4m3fn, shape \[96, 4\]", {GATE + ".weight_scale": torch.zeros(96, 4).to(torch.float8_e4m3fn)}),
+            (r"scale shape \[96\]", {GATE + ".weight_scale_2": torch.ones(96)}),
+            (r"block scale dtype torch.float32", {GATE + ".weight_scale": torch.ones(128, 4)}),
+            (r"dtype torch.bfloat16, shape \[96, 64\]", {GATE + ".weight": torch.zeros(96, 64, dtype=torch.bfloat16)}),
+            (r"shape \[96, 36\]", {GATE + ".weight": torch.zeros(96, 36, dtype=torch.uint8)}),
+        ):
+            with self.subTest(message):
+                self.save({name: t for name, t in {**tensors, **change}.items() if t is not None})
+                with self.assertRaisesRegex(ValueError, f"ComfyUI nvfp4 weight '{GATE}.weight' .*{message}"):
+                    self.convert()
 
     def test_qwen3_fp8(self):
         qk = {f"model.layers.0.self_attn.{p}_norm.weight": torch.ones(16, dtype=torch.bfloat16) for p in "qk"}
