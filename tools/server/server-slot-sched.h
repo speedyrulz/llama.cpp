@@ -31,6 +31,10 @@ struct server_prompt {
     // TODO: slot files do not store it
     std::vector<common_adapter_lora_info> lora;
 
+    // same for the --decensor strength, not set: the one at startup
+    // clear() keeps it, a running slot can clear its tokens and go on
+    std::optional<float> decensor_strength;
+
     // tokens before the first user message (the system prompt), -1 if not known
     // the disk cache keeps a checkpoint there, other prompts with the same system prompt can use it
     int32_t n_system = -1;
@@ -52,6 +56,7 @@ struct server_prompt {
             tokens.clone(),
             checkpoints,
             lora,
+            decensor_strength,
             n_system,
             last_user_pos,
         };
@@ -120,7 +125,7 @@ struct server_prompt_cache_disk {
     // shorter prompts are not saved, and a file is not read to gain fewer tokens than this
     int32_t min_tokens = 0;
 
-    // the lora config at startup, the disk only holds the states made with it
+    // the lora config at startup, the disk only holds the states made with it (and with the --decensor strength at startup)
     std::vector<common_adapter_lora_info> lora;
 
     // removes the saved prompts that are a prefix of this one, then the oldest files if over the limit
@@ -193,15 +198,15 @@ struct server_prompt_cache {
 
     // the cached state that is a better starting point than `prompt` for `tokens_new`, states.end() if none
     // lcp: the common prefix of that state with `tokens_new`
-    // lora_new: the lora config of the new prompt, the states made with another config are skipped
-    std::list<server_prompt_cache_state>::const_iterator find_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, int & lcp, float & f_keep_best) const;
+    // lora_new, decensor_new: the lora config and --decensor strength of the new prompt, the states made with other ones are skipped
+    std::list<server_prompt_cache_state>::const_iterator find_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, std::optional<float> decensor_new, int & lcp, float & f_keep_best) const;
 
     // true if load() can find a better starting point than `prompt`, in the RAM or on disk
-    bool has_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, int32_t n_ctx_slot) const;
+    bool has_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, std::optional<float> decensor_new, int32_t n_ctx_slot) const;
 
     // restore the result of find_better into the slot `id_slot`
     // n_ctx_slot: longer prompts are not loaded from the disk
-    bool load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot);
+    bool load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, std::optional<float> decensor_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot);
 
     void update();
 
@@ -270,10 +275,10 @@ struct server_slot_sched {
     // idle slots that lose the least by being reused: empty slots first, then the least recently used ones
     std::vector<int> get_free_slots(const std::vector<server_slot_info> & slots, size_t n_slots_needed, int exclude_id_slot) const;
 
-    // lora: the lora config of the task
+    // lora, decensor: the lora config and --decensor strength of the task
     // prompt_cache: nullptr if disabled
     // no slot while a request is paused
-    server_slot_plan select(const std::vector<server_slot_info> & slots, const server_task & task, const std::vector<common_adapter_lora_info> & lora, const server_prompt_cache * prompt_cache) const;
+    server_slot_plan select(const std::vector<server_slot_info> & slots, const server_task & task, const std::vector<common_adapter_lora_info> & lora, std::optional<float> decensor, const server_prompt_cache * prompt_cache) const;
 
     // id_slot: the slot of the task
     // n_have: tokens of the task that its slot already has

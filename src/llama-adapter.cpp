@@ -160,6 +160,7 @@ bool llama_adapter_cvec::init(const llama_model & model, int32_t new_n_dir, enum
     tensors.clear();
     tensors_t.clear();
     layer_active.clear();
+    dirs_t.clear();
     bufs.clear();
     ctxs.clear();
 
@@ -324,7 +325,8 @@ bool llama_adapter_cvec::apply_ex(
         }
     } else {
         std::vector<float> ortho(layer_stride, 0.0f);
-        std::vector<float> ortho_t(layer_stride, 0.0f);
+
+        dirs_t.assign(hparams.n_layer(), {});
 
         for (size_t il = 1; il < hparams.n_layer(); il++) {
             assert(tensors[il] != nullptr && tensors_t[il] != nullptr);
@@ -334,19 +336,39 @@ bool llama_adapter_cvec::apply_ex(
                 continue;
             }
 
+            std::vector<float> ortho_t(layer_stride, 0.0f);
             const int32_t n_valid = orthonormalize_layer(
-                    data + off, n_embd, new_n_dir, new_scale, ortho.data(), ortho_t.data());
+                    data + off, n_embd, new_n_dir, 1.0f, ortho.data(), ortho_t.data());
 
-            if (n_valid > 0 && new_scale != 0.0f) {
-                ggml_backend_tensor_set(tensors[il],   ortho.data(),   0, layer_stride * sizeof(float));
-                ggml_backend_tensor_set(tensors_t[il], ortho_t.data(), 0, layer_stride * sizeof(float));
+            // active also with a scale of 0, so that set_scale() never changes the graph
+            if (n_valid > 0) {
+                ggml_backend_tensor_set(tensors[il], ortho.data(), 0, layer_stride * sizeof(float));
+                dirs_t[il] = std::move(ortho_t);
                 layer_active[il] = 1;
             }
         }
+
+        set_scale(new_scale);
     }
 
     version++;
     return true;
+}
+
+void llama_adapter_cvec::set_scale(float new_scale) {
+    scale = new_scale;
+
+    std::vector<float> scaled;
+    for (size_t il = 0; il < dirs_t.size(); il++) {
+        if (dirs_t[il].empty()) {
+            continue;
+        }
+        scaled.resize(dirs_t[il].size());
+        for (size_t i = 0; i < scaled.size(); i++) {
+            scaled[i] = new_scale * dirs_t[il][i];
+        }
+        ggml_backend_tensor_set(tensors_t[il], scaled.data(), 0, scaled.size() * sizeof(float));
+    }
 }
 
 // lora

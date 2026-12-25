@@ -40,6 +40,8 @@ json task_params::to_json(bool only_metrics) const {
         lora.push_back({{"id", it.first}, {"scale", it.second}});
     }
 
+    const json decensor = decensor_strength ? json(*decensor_strength) : json(nullptr);
+
     if (only_metrics) {
         return json {
             {"seed",                      sampling.seed},
@@ -84,6 +86,7 @@ json task_params::to_json(bool only_metrics) const {
             {"post_sampling_probs",       post_sampling_probs},
             {"backend_sampling",          sampling.backend_sampling},
             {"lora",                      lora},
+            {"decensor_strength",         decensor},
         };
     }
 
@@ -143,6 +146,7 @@ json task_params::to_json(bool only_metrics) const {
         {"post_sampling_probs",       post_sampling_probs},
         {"backend_sampling",          sampling.backend_sampling},
         {"lora",                      lora},
+        {"decensor_strength",         decensor},
     };
 }
 
@@ -1827,6 +1831,7 @@ std::string server_task_result_metrics::to_metrics() {
     prometheus << "# HELP llamacpp:prompt_cache_disk_skips_total Disk prompt cache: Number of saves skipped by reason\n"
                << "# TYPE llamacpp:prompt_cache_disk_skips_total counter\n"
                << "llamacpp:prompt_cache_disk_skips_total{reason=\"lora\"} "       << cache_disk.n_skips_lora       << "\n"
+               << "llamacpp:prompt_cache_disk_skips_total{reason=\"decensor\"} "   << cache_disk.n_skips_decensor   << "\n"
                << "llamacpp:prompt_cache_disk_skips_total{reason=\"min_tokens\"} " << cache_disk.n_skips_min_tokens << "\n"
                << "llamacpp:prompt_cache_disk_skips_total{reason=\"quota\"} "      << cache_disk.n_skips_quota      << "\n";
 

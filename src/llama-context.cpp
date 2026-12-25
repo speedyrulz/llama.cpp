@@ -2386,6 +2386,26 @@ bool llama_context::set_adapter_cvec_ex(
     return res;
 }
 
+bool llama_context::set_adapter_cvec_scale(float scale) {
+    if (!cvec->is_project()) {
+        return false;
+    }
+
+    if (cvec->get_scale() == scale) {
+        return true;
+    }
+
+    LLAMA_LOG_DEBUG("%s: scale = %.3f\n", __func__, scale);
+
+    // a decode that is still running reads the tensors that are written here
+    synchronize();
+
+    // same graph and same tensors: no reserve, and the last graph can be reused
+    cvec->set_scale(scale);
+
+    return true;
+}
+
 void llama_context::set_eval_callback(ggml_backend_sched_eval_callback cb_eval, void * user_data) {
     cparams.cb_eval           = cb_eval;
     cparams.cb_eval_user_data = user_data;
@@ -5665,6 +5685,10 @@ int32_t llama_set_adapter_cvec_ex(
     bool res = ctx->set_adapter_cvec_ex(data, len, n_embd, n_dir, il_start, il_end, mode, scale);
 
     return res ? 0 : -1;
+}
+
+int32_t llama_set_adapter_cvec_scale(llama_context * ctx, float scale) {
+    return ctx->set_adapter_cvec_scale(scale) ? 0 : -1;
 }
 
 void llama_set_eval_callback(

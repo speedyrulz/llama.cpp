@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <random>
 #include <regex>
@@ -1551,6 +1552,87 @@ static bool check_cvec_project(llama_model * model, const std::vector<llama_toke
     return std::all_of(cbd.ok.begin() + 1, cbd.ok.end(), [](bool ok) { return ok; });
 }
 
+// a new scale of a loaded projection must give the same logits as a context that is made with this scale, without a new graph
+static bool check_cvec_scale(llama_model * model, const std::vector<llama_token> & tokens) {
+    const int32_t n_layer = llama_model_n_layer(model);
+    const int32_t n_embd  = llama_model_n_embd(model);
+
+    // two directions per layer, the data starts at layer 1
+    std::vector<float> data;
+    for (int32_t i = 0; i < 2*(n_layer - 1)*n_embd; i++) {
+        data.push_back(sinf(i));
+    }
+
+    auto make_ctx = [&](float scale, enum llama_cvec_mode mode) {
+        llama_context_params ctx_params = llama_context_default_params();
+        ctx_params.n_ctx           = 0;
+        ctx_params.n_threads       = 4;
+        ctx_params.n_threads_batch = 4;
+        llama_context_ptr res(llama_init_from_model(model, ctx_params));
+        if (!res) {
+            throw std::runtime_error("failed to create llama context");
+        }
+        const int32_t n_dir = mode == LLAMA_CVEC_MODE_ADD ? 1 : 2;
+        if (scale >= 0.0f && llama_set_adapter_cvec_ex(res.get(), data.data(), data.size(), n_embd, n_dir, 1, n_layer, mode, scale) != 0) {
+            throw std::runtime_error("failed to set the control vector");
+        }
+        return res;
+    };
+
+    // no projection to scale
+    if (llama_set_adapter_cvec_scale(make_ctx(-1.0f, LLAMA_CVEC_MODE_PROJECT).get(), 0.5f) == 0 ||
+        llama_set_adapter_cvec_scale(make_ctx( 1.0f, LLAMA_CVEC_MODE_ADD).get(),     0.5f) == 0) {
+        return false;
+    }
+
+    for (const enum llama_cvec_mode mode : { LLAMA_CVEC_MODE_PROJECT, LLAMA_CVEC_MODE_PROJECT_POS }) {
+        std::map<float, std::vector<float>> expected;
+        for (const float scale : { 0.0f, 0.5f, 1.0f }) {
+            // without a control vector for the scale 0
+            expected[scale] = get_logits(model, make_ctx(scale > 0.0f ? scale : -1.0f, mode).get(), tokens);
+        }
+        if (nmse(expected[0.5f], expected[0.0f]) <= 1e-6 || nmse(expected[1.0f], expected[0.5f]) <= 1e-6) {
+            return false; // the scale has no effect, nothing is tested
+        }
+
+        for (const float scale_start : { 0.0f, 1.0f }) {
+            llama_context_ptr lctx = make_ctx(scale_start, mode);
+            get_logits(model, lctx.get(), tokens);
+
+            for (const float scale : { 0.5f, 0.0f, 1.0f, 1.0f }) {
+                if (llama_set_adapter_cvec_scale(lctx.get(), scale) != 0) {
+                    return false;
+                }
+                llama_memory_clear(llama_get_memory(lctx.get()), true);
+                const int32_t n_reused = llama_perf_context(lctx.get()).n_reused;
+                if (nmse(expected[scale], get_logits(model, lctx.get(), tokens)) > 1e-6) {
+                    return false;
+                }
+                if (llama_perf_context(lctx.get()).n_reused == n_reused) {
+                    return false;
+                }
+            }
+
+            // the scale changes while the decode may still run
+            llama_memory_clear(llama_get_memory(lctx.get()), true);
+            common_batch batch(lctx.get());
+            for (size_t i = 0; i < tokens.size(); i++) {
+                batch.add(tokens[i], i, 0, true);
+            }
+            if (llama_process(lctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) || llama_set_adapter_cvec_scale(lctx.get(), 0.0f) != 0) {
+                return false;
+            }
+            const float * logits = llama_get_logits_ith(lctx.get(), 0);
+            const std::vector<float> first(logits, logits + llama_vocab_n_tokens(llama_model_get_vocab(model)));
+            if (nmse({ expected[1.0f].begin(), expected[1.0f].begin() + first.size() }, first) > 1e-6) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
 static bool moe_mandatory(const llm_arch arch) {
     switch (arch) {
         case LLM_ARCH_FLINT:
@@ -2143,6 +2225,13 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                         if ((arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE || arch == LLM_ARCH_PLAMO2) && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR && !check_cvec_project(model_and_ctx_dev.first.get(), tokens)) {
                             if (test_ok) {
                                 status_nmse = "\033[1;31mFAIL\033[0m (cvec)";
+                            }
+                            test_ok = false;
+                        }
+
+                        if (arch == LLM_ARCH_LLAMA && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR && !check_cvec_scale(model_and_ctx_dev.first.get(), tokens)) {
+                            if (test_ok) {
+                                status_nmse = "\033[1;31mFAIL\033[0m (cvec scale)";
                             }
                             test_ok = false;
                         }

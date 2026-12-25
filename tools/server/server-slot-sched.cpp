@@ -326,6 +326,10 @@ bool server_prompt_cache_disk::save(const server_prompt_cache_state & state) {
         stats.n_skips_lora++;
         return false;
     }
+    if (state.prompt.decensor_strength) {
+        stats.n_skips_decensor++;
+        return false;
+    }
     if (tokens.size() < (size_t) min_tokens) {
         stats.n_skips_min_tokens++;
         return false;
@@ -672,7 +676,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     for (auto it = states.begin(); it != states.end(); ++it) {
         const int cur_lcp_len = it->prompt.tokens.get_common_prefix(prompt.tokens);
 
-        if (cur_lcp_len == (int) prompt.tokens.size() && are_lora_equal(it->prompt.lora, prompt.lora)) {
+        if (cur_lcp_len == (int) prompt.tokens.size() && are_lora_equal(it->prompt.lora, prompt.lora) && it->prompt.decensor_strength == prompt.decensor_strength) {
             SRV_TRC("%s", " - prompt is already in the cache, skipping\n");
             return nullptr;
         }
@@ -697,7 +701,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     for (auto it = states.begin(); it != states.end();) {
         const int len = it->prompt.tokens.get_common_prefix(prompt.tokens);
 
-        if (len == (int) it->prompt.tokens.size() && are_lora_equal(it->prompt.lora, prompt.lora)) {
+        if (len == (int) it->prompt.tokens.size() && are_lora_equal(it->prompt.lora, prompt.lora) && it->prompt.decensor_strength == prompt.decensor_strength) {
             SRV_TRC(" - removing obsolete cached prompt with length %d\n", len);
 
             it = states.erase(it);
@@ -763,9 +767,9 @@ void server_prompt_cache::pop_oldest() {
     states.pop_front();
 }
 
-std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, int & lcp, float & f_keep_best) const {
-    // a prompt made with another lora config is cleared before the new one starts, so it counts as empty
-    const bool is_empty = prompt.tokens.empty() || lora_should_clear_cache(prompt.lora, lora_new);
+std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, std::optional<float> decensor_new, int & lcp, float & f_keep_best) const {
+    // a prompt made with another lora config or --decensor strength is cleared before the new one starts, so it counts as empty
+    const bool is_empty = prompt.tokens.empty() || lora_should_clear_cache(prompt.lora, lora_new) || prompt.decensor_strength != decensor_new;
 
     lcp = is_empty ? 0 : prompt.tokens.get_common_prefix(tokens_new);
 
@@ -780,6 +784,10 @@ std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_b
     for (auto it = states.cbegin(); it != states.cend(); ++it) {
         if (lora_should_clear_cache(it->prompt.lora, lora_new)) {
             SRV_TRC("   - prompt with length %7zu, skipping, other lora config\n", it->prompt.tokens.size());
+            continue;
+        }
+        if (it->prompt.decensor_strength != decensor_new) {
+            SRV_TRC("   - prompt with length %7zu, skipping, other decensor strength\n", it->prompt.tokens.size());
             continue;
         }
 
@@ -806,22 +814,22 @@ std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_b
     return it_best;
 }
 
-bool server_prompt_cache::has_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, int32_t n_ctx_slot) const {
+bool server_prompt_cache::has_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, std::optional<float> decensor_new, int32_t n_ctx_slot) const {
     int lcp = 0;
     float f_keep = -1.0f;
-    if (find_better(prompt, tokens_new, lora_new, lcp, f_keep) != states.cend()) {
+    if (find_better(prompt, tokens_new, lora_new, decensor_new, lcp, f_keep) != states.cend()) {
         return true;
     }
 
-    return disk && !lora_should_clear_cache(disk->lora, lora_new) && disk->has_better(tokens_new, lcp, n_ctx_slot, f_keep);
+    return disk && !decensor_new && !lora_should_clear_cache(disk->lora, lora_new) && disk->has_better(tokens_new, lcp, n_ctx_slot, f_keep);
 }
 
-bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot) {
+bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, std::optional<float> decensor_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot) {
     int lcp_best = 0;
     float f_keep_best = -1.0f;
-    auto it_found = find_better(prompt, tokens_new, lora_new, lcp_best, f_keep_best);
+    auto it_found = find_better(prompt, tokens_new, lora_new, decensor_new, lcp_best, f_keep_best);
 
-    if (disk && !lora_should_clear_cache(disk->lora, lora_new)) {
+    if (disk && !decensor_new && !lora_should_clear_cache(disk->lora, lora_new)) {
         server_prompt_cache_state state;
         if (disk->load(tokens_new, lcp_best, n_ctx_slot, state, f_keep_best)) {
             SRV_DBG("%s", "__TEST_TAG_PROMPT_CACHE_DISK_LOAD__\n");
@@ -954,7 +962,7 @@ std::vector<int> server_slot_sched::get_free_slots(const std::vector<server_slot
     return res;
 }
 
-server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> & slots, const server_task & task, const std::vector<common_adapter_lora_info> & lora, const server_prompt_cache * prompt_cache) const {
+server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> & slots, const server_task & task, const std::vector<common_adapter_lora_info> & lora, std::optional<float> decensor, const server_prompt_cache * prompt_cache) const {
     const server_slot_info * ret = nullptr;
 
     bool update_cache = false;
@@ -1016,6 +1024,10 @@ server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> &
                 SLT_TRC(slot, "%s", " - skipping, other lora config\n");
                 continue;
             }
+            if (slot.prompt->decensor_strength != decensor) {
+                SLT_TRC(slot, "%s", " - skipping, other decensor strength\n");
+                continue;
+            }
 
             // fraction of the Longest Common Prefix length with respect to the input prompt length
             const size_t lcp_len = tokens.get_common_prefix(task.tokens);
@@ -1072,7 +1084,7 @@ server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> &
 
     // the checks above only tell if the outgoing state is worth saving
     // the cache can still hold a better start for this task, so ask it
-    update_cache = update_cache || prompt_cache->has_better(*ret->prompt, task.tokens, lora, ret->n_ctx);
+    update_cache = update_cache || prompt_cache->has_better(*ret->prompt, task.tokens, lora, decensor, ret->n_ctx);
 
     return { ret->id, update_cache };
 }

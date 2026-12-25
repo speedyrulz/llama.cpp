@@ -840,6 +840,14 @@ extern "C" {
             enum llama_cvec_mode   mode,
                            float   scale);
 
+    // Change the scale of the loaded projection control vector, the directions are kept.
+    // Much cheaper than llama_set_adapter_cvec_ex: the compute graph does not change. Waits for a running decode.
+    // The memory is not changed: tokens that are already decoded keep the effect of the old scale.
+    // Returns -1 if no control vector in a projection mode is loaded.
+    LLAMA_API int32_t llama_set_adapter_cvec_scale(
+            struct llama_context * ctx,
+                           float   scale);
+
     // Dynamically set or clear the graph evaluation callback on an existing context.
     LLAMA_API void llama_set_eval_callback(
             struct llama_context * ctx,
