@@ -88,10 +88,14 @@ python3 scripts/moe-cache-tune.py -- build/bin/llama-server -m model.gguf -cmoe 
 
 It starts the server 6 times, at two cache sizes × shares 0, 0.5 and 0.95, and times the generation of a few thousand tokens. That takes a few minutes, mostly model loading.
 
-From these runs it fits the upload and CPU speeds of the machine, then replays the routing of all the runs through a copy of the cache logic for other sizes and shares. It prints the measured speeds, the predicted t/s and the recommended arguments: the lowest share within 5% of the fastest.
+From these runs it fits the upload and CPU speeds of the machine, then replays the routing of all the runs through a copy of the cache logic for other sizes and shares. It prints the measured speeds, the predicted t/s and the recommended arguments: the largest size in the table, with the lowest share within 5% of the fastest at that size.
+
+The largest cache that fits is the expected best for speed, so keep the default when the device memory is only for this server. `--keep-within PCT` is for leaving device memory free for other programs: it trades a little predicted speed for free memory, and it does not make the server faster.
 
 - **Server command:** keep your own arguments (`-t`, `-c`, expert placement, load mode); the speeds and the free device memory depend on them.
 - **`--max-mib N`:** tunes a smaller cache than what fits on the device. The runs in `--out` are reused while the command stays the same, so trying another value is instant.
+- **`--keep-within PCT`:** recommends the smallest size in the table whose predicted t/s is within `PCT` percent of the fastest, for example `--keep-within 5`. The table then has more sizes. The prediction is for generation only, so prompt processing can lose more. It uses the fixed prompt of the script, other prompts can route differently.
+- **`--verify`, `--no-verify`:** `--verify` starts the server again at the recommended arguments without `LLAMA_MOE_CACHE_TRACE`, so the cache lookup is the one your server uses, and prints the measured t/s next to the predicted one. With a share above 0 it also runs share 0 and names the faster one. This takes one or two more server starts. It is on with `--keep-within` (`--no-verify` skips it), and off without it. It checks only the recommended size, not how much slower it is than the largest one.
 - **`--markdown`:** prints Markdown tables to paste in a PR.
 
 ### Why the arguments are picked this way
