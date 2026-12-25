@@ -1554,7 +1554,7 @@ static bool rpc_check_region(const char * func, const ggml_tensor * tensor, uint
         return false;
     }
     // rows must not overlap, so size * n_copies <= span
-    if (n_copies == 0 || (n_copies > 1 && stride < size) ||
+    if (n_copies == 0 || (n_copies > 1 && (size == 0 || stride < size)) ||
         (n_copies > 1 && stride != 0 && n_copies - 1 > (UINT64_MAX - size) / stride)) {
         LOG_ERROR("[%s] invalid region: size=%" PRIu64 ", n_copies=%" PRIu64 ", stride=%" PRIu64 "\n", func, size, n_copies, stride);
         return false;

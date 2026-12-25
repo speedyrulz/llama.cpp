@@ -417,6 +417,9 @@ static std::vector<float> resample_sinc(const std::vector<float> & pcm, int rate
     return out;
 }
 
+// the frame count comes from the file header, do not let a small file allocate all the memory
+static constexpr ma_uint64 AUDIO_MAX_FRAMES = 1ull << 28; // 4.6 hours at 16 kHz
+
 // returns true if the buffer is a valid audio file
 static bool decode_audio_from_buf(const unsigned char * buf_in, size_t len, int target_sampler_rate, std::vector<float> & pcmf32_mono, bool use_sinc = false) {
     ma_result result;
@@ -434,6 +437,13 @@ static bool decode_audio_from_buf(const unsigned char * buf_in, size_t len, int 
     ma_uint64 frames_read;
     result = ma_decoder_get_length_in_pcm_frames(&decoder, &frame_count);
     if (result != MA_SUCCESS) {
+        ma_decoder_uninit(&decoder);
+        return false;
+    }
+
+    const ma_uint64 rate_dec = std::max<ma_uint64>(1, decoder.outputSampleRate);
+    if (frame_count > AUDIO_MAX_FRAMES || (use_sinc && frame_count * target_sampler_rate / rate_dec > AUDIO_MAX_FRAMES)) {
+        LOG_ERR("%s: audio is too long: %" PRIu64 " frames\n", __func__, (uint64_t) frame_count);
         ma_decoder_uninit(&decoder);
         return false;
     }
