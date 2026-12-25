@@ -1,0 +1,86 @@
+"""Test the errors of the conversion of broken checkpoints with small synthetic weights; no GPU or model downloads required.
+
+Install dependencies and run from the repository root:
+    python -m pip install -r requirements/requirements-convert_hf_to_gguf.txt
+    python -m unittest discover -s tests -p 'test_conversion_errors.py' -v
+
+Use unittest discovery so the repository root is available for imports.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import traceback
+import unittest
+
+import torch
+from safetensors.torch import save_file
+
+from conversion.base import gguf
+from conversion.llama import LlamaModel
+
+HPARAMS = {
+    "model_type": "llama",
+    "architectures": ["LlamaForCausalLM"],
+    "num_hidden_layers": 1,
+    "hidden_size": 4,
+    "num_attention_heads": 1,
+    "num_key_value_heads": 1,
+}
+NAMES = ["model.embed_tokens.weight", "model.norm.weight"]
+
+
+class TestConversionErrors(unittest.TestCase):
+    def make(self, path: Path, shards: list[list[str]], index: bool = True) -> LlamaModel:
+        (path / "config.json").write_text(json.dumps(HPARAMS))
+        weight_map = {}
+        for i, names in enumerate(shards):
+            file = f"model-{i + 1:05d}-of-{len(shards):05d}.safetensors"
+            if names:
+                save_file({n: torch.ones(4) for n in names}, str(path / file))
+            weight_map.update({n: file for n in names})
+        if index:
+            (path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+        return LlamaModel(path, gguf.LlamaFileType.ALL_F32, path / "out.gguf", hparams=HPARAMS)
+
+    def test_missing_shard_is_reported_by_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "config.json").write_text(json.dumps(HPARAMS))
+            save_file({NAMES[0]: torch.ones(4)}, str(path / "model-00001-of-00002.safetensors"))
+            weight_map = {NAMES[0]: "model-00001-of-00002.safetensors", NAMES[1]: "model-00002-of-00002.safetensors"}
+            (path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+            with self.assertRaises(ValueError) as cm:
+                LlamaModel(path, gguf.LlamaFileType.ALL_F32, path / "out.gguf", hparams=HPARAMS)
+            traceback.clear_frames(cm.exception.__traceback__)
+            self.assertIn("Missing or incomplete model files", str(cm.exception))
+            self.assertIn("model-00002-of-00002.safetensors", str(cm.exception))
+
+    def test_all_shards_present(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model = self.make(Path(directory), [[NAMES[0]], [NAMES[1]]])
+            self.assertEqual(set(model.model_tensors), set(NAMES))
+            del model
+
+    def test_no_weights_is_an_error_when_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "config.json").write_text(json.dumps(HPARAMS))
+            model = LlamaModel(path, gguf.LlamaFileType.ALL_F32, path / "out.gguf", hparams=HPARAMS)
+            self.assertEqual(model.model_tensors, {})
+            with self.assertRaisesRegex(ValueError, "no model weights found"):
+                model.write()
+            self.assertFalse((path / "out.gguf").exists())
+
+    def test_weights_pass_the_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model = self.make(Path(directory), [NAMES], index=False)
+            model.prepare_tensors()
+            self.assertTrue(any(model.gguf_writer.tensors))
+            del model
+
+
+if __name__ == "__main__":
+    unittest.main()

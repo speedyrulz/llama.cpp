@@ -1,10 +1,12 @@
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+import gguf
 from gguf import GGUFReader, GGUFWriter, GGMLQuantizationType, quantize, dequantize
 
 
@@ -39,13 +41,14 @@ def test_new_metadata_keeps_input_file(tmp_path):
     link = tmp_path / "link.gguf"
     os.link(path, link)
     command = [sys.executable, "-m", "gguf.scripts.gguf_new_metadata", "--general-name", "x", "--force", str(path)]
+    env = {**os.environ, "PYTHONPATH": str(Path(gguf.__file__).resolve().parents[1])}
     for output in (path, link):
-        process = subprocess.run([*command, str(output)], capture_output=True, text=True)
+        process = subprocess.run([*command, str(output)], capture_output=True, text=True, env=env)
         assert process.returncode == 2 and "must be different files" in process.stderr
         assert path.read_bytes() == data
     output = tmp_path / "output.gguf"
     for _ in range(2):
-        subprocess.run([*command, str(output)], check=True, capture_output=True)
+        subprocess.run([*command, str(output)], check=True, capture_output=True, env=env)
         assert GGUFReader(output).fields["general.name"].contents() == "x"
 
 
