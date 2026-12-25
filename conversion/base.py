@@ -175,6 +175,10 @@ class ModelBase:
     mtp_only: bool = False
     no_mtp: bool = False
 
+    # a single ComfyUI weights file to read instead of the files in dir_model; set by main() before instantiation
+    weights_file: Path | None = None
+    weights_file_indexed: bool = False
+
     def __init__(self, dir_model: Path, ftype: gguf.LlamaFileType, fname_out: Path, *, is_big_endian: bool = False,
                  use_temp_file: bool = False, eager: bool = False,
                  metadata_override: Path | None = None, model_name: str | None = None,
@@ -244,6 +248,7 @@ class ModelBase:
         self._preserve_int8 = ftype == gguf.LlamaFileType.GUESSED
         self._comfy_int8: set[str] = set() # int8 weights that can go to Q8_0 without a second rounding
         self._comfy_int8_written = False
+        self._comfy_fp8: set[str] = set() # FP8 weights with a ComfyUI config, their scale is in ".weight_scale"
         self._convrot_manifest: dict[str, Any] | None = None
 
         # Apply heuristics to figure out typical tensor encoding based on first tensor's dtype
@@ -312,6 +317,10 @@ class ModelBase:
                     tensors[tname] = tgen
 
             return tensors
+
+        if self.weights_file is not None:
+            from .comfy import index_weights
+            return index_weights(self)
 
         return self.index_local_tensors("model" if not self.is_mistral_format else "consolidated")
 
@@ -796,6 +805,18 @@ class ModelBase:
             config = json.loads(bytes(LazyTorchTensor.to_eager(self.model_tensors.pop(config_name)()).tolist()).decode("utf-8"))
             if weight_name not in self.model_tensors:
                 continue
+            if config.get("format") == "float8_e4m3fn":
+                # the scale stays, so the FP8 path can keep the weight
+                scale_name = base_name + ".weight_scale"
+                if scale_name not in self.model_tensors:
+                    raise ValueError(f"ComfyUI FP8 weight {weight_name!r} has no weight_scale")
+                shape, scale_shape = self.model_tensors[weight_name]().shape, self.model_tensors[scale_name]().shape
+                dtype = self.model_tensors[weight_name]().dtype
+                if dtype != torch.float8_e4m3fn or prod(scale_shape) not in (1, shape[0]):
+                    raise ValueError(f"ComfyUI FP8 weight {weight_name!r} has dtype {dtype}, shape {list(shape)} and scale shape {list(scale_shape)}")
+                self.model_tensors.pop(base_name + ".input_scale", None)
+                self._comfy_fp8.add(weight_name)
+                continue
             if config.get("format") != "int8_tensorwise":
                 raise NotImplementedError(f"ComfyUI quant format of {weight_name!r} is not yet supported: {config.get('format')!r}")
             if base_name + ".weight_scale" not in self.model_tensors:
@@ -849,6 +870,17 @@ class ModelBase:
 
         if group_sizes:
             logger.info(f"ConvRot: {len(folded)} weight(s) keep int8 values with a runtime H{fold_gs} rotation, {len(group_sizes) - len(folded)} weight(s) lose the rotation and are rounded again")
+
+    # apply the ComfyUI scales which the FP8 path did not take
+    def _apply_comfy_fp8_scales(self) -> None:
+        for name in self._comfy_fp8:
+            scale = self.model_tensors.pop(name + "_scale", None)
+            if scale is None:
+                continue
+            w = self.model_tensors[name]
+            self.model_tensors[name] = lambda w=w, s=scale: w().float() * s().float().reshape(-1, *(1 for _ in w().shape[1:]))
+            if self._fp8_as_q8:
+                self._fp8_dequantized.add(name)
 
     def _map_fp8_weight_names(self, name: str) -> tuple[str, ...]:
         new_name = self.tensor_map.get_name(name, try_suffixes=(".weight",))
@@ -1710,7 +1742,7 @@ class ModelBase:
         quant_config_file = self.dir_model / "hf_quant_config.json"
 
         # there are no base model tensors when a LoRA adapter is converted
-        if self.model_tensors and (not quant_algo or not quant_layers) and quant_config_file.is_file():
+        if self.model_tensors and self.weights_file is None and (not quant_algo or not quant_layers) and quant_config_file.is_file():
             with open(quant_config_file, "r", encoding="utf-8") as f:
                 hf_quant_config = json.load(f)
                 quant_config = hf_quant_config.get("quantization") or {}
@@ -1794,6 +1826,7 @@ class ModelBase:
             self._generate_nvfp4_tensors()
 
         self._prepare_fp8_e4m3_tensors()
+        self._apply_comfy_fp8_scales()
         self.dequant_model()
 
         self.prepare_gate_up_fusion()

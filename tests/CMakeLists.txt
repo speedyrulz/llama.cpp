@@ -324,6 +324,12 @@ llama_test_cmd(python3
     ARGS -m unittest discover -s tests -p test_conversion_comfy_int8.py -v
 )
 llama_test_cmd(python3
+    NAME test-conversion-comfy-file
+    LABEL "python behavior"
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    ARGS -m unittest discover -s tests -p test_conversion_comfy_file.py -v
+)
+llama_test_cmd(python3
     NAME test-kv-cache-scales
     LABEL "python behavior"
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
