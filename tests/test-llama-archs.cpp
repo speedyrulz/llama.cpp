@@ -2449,6 +2449,7 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
         } log_old;
 
         int verbosity;
+        int n_fail = 0; // restores that fail after the next reserve: the trace cannot be written to a directory
 
         user_data_t(int verbosity) : verbosity(verbosity) {
             llama_log_get(&log_old.callback, &log_old.user_data);
@@ -2457,7 +2458,14 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
     user_data_t ud(verbosity);
 
     llama_log_set([](ggml_log_level level, const char * text, void * user_data) {
-        const user_data_t * ud = (const user_data_t *) user_data;
+        user_data_t * ud = (user_data_t *) user_data;
+        if (ud->n_fail > 0) {
+            if (strstr(text, "reserving ...") != nullptr) {
+                set_env("LLAMA_MOE_CACHE_TRACE", ".");
+            } else if (strstr(text, "failed to restore the MoE cache:") != nullptr && --ud->n_fail == 0) {
+                set_env("LLAMA_MOE_CACHE_TRACE", "");
+            }
+        }
         int verbosity = common_log_get_verbosity(level);
         if (verbosity <= ud->verbosity) {
             ud->log_old.callback(level, text, ud->log_old.user_data);
@@ -2637,6 +2645,49 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
                 decode({ 1, 40, 1 });
             }
 
+            // resize an active and a released cache, then return to the first size
+            // a size that is too small is found before the old cache is dropped, so its counters go on
+            if (failed.empty()) {
+                const enum llama_moe_cache_state active   = LLAMA_MOE_CACHE_STATE_ACTIVE;
+                const enum llama_moe_cache_state released = LLAMA_MOE_CACHE_STATE_RELEASED;
+                auto n_lookups = [&]() {
+                    llama_moe_cache_stats stats = {};
+                    llama_get_moe_cache_stats(a, &stats);
+                    return stats.hits + stats.misses;
+                };
+                const uint64_t n_before = n_lookups();
+                check(n_before > 0, "lookups before the resize");
+                check(!llama_moe_cache_resize(a, 0) && !llama_moe_cache_resize(a, 1), "a size that is too small is refused");
+                check(llama_moe_cache_resize(a, cfg.cache_size) == cfg.expect_release, "resize to the same size");
+                check(llama_moe_cache_get_state(a) == active && n_lookups() == n_before, "refused resizes keep the cache");
+                if (!cfg.expect_release) {
+                    check(!llama_moe_cache_resize(a, 2*cfg.cache_size), "resize is refused");
+                    check(llama_moe_cache_get_state(a) == active && n_lookups() == n_before, "the refused resize keeps the cache");
+                    decode({ 1 });
+                } else {
+                    // the new size fails after the old cache was dropped: the old size comes back, or the cache stays released
+                    for (int n_fail = 1; n_fail <= 2; n_fail++) {
+                        ud.n_fail = n_fail;
+                        check(!llama_moe_cache_resize(a, 2*cfg.cache_size) && ud.n_fail == 0, "failed resize");
+                        check(llama_moe_cache_get_state(a) == (n_fail == 1 ? active : released), "state after a failed resize");
+                        decode({ 1, 4 });
+                        check(llama_moe_cache_restore(a) == (n_fail == 2), "restore after a failed resize");
+                        check((cfg.all_devs && !cfg.cache_split) || llama_moe_cache_size(a) == size_active, "the old size after a failed resize");
+                        decode({ 1 });
+                    }
+                    check(llama_moe_cache_resize(a, 2*cfg.cache_size) && llama_moe_cache_size(a) > size_active, "resize up");
+                    check(n_lookups() == 0, "the counters start at zero");
+                    decode({ 1, 4, 1 });
+                    check(llama_moe_cache_release(a) && llama_moe_cache_resize(a, cfg.cache_size), "resize a released cache");
+                    check(llama_moe_cache_get_state(a) == released && !llama_moe_cache_resize(a, 1), "a released cache stays released");
+                    decode({ 1 });
+                    check(llama_moe_cache_restore(a), "restore with the new size");
+                    check((cfg.all_devs && !cfg.cache_split) || (llama_moe_cache_size(a) == size_active && sizes_dev() == sizes_active), "size after the resizes");
+                    check(n_borrowed() == borrowed, "borrowed layers after the resizes");
+                    decode({ 1, 4, 1 });
+                }
+            }
+
             // a draft context created after a release shares the compute buffers, so the restored cache must not keep experts there
             if (cfg.expect_release && failed.empty()) {
                 check(llama_moe_cache_release(a), "release before the draft");
@@ -2649,6 +2700,8 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
                 }
                 check(llama_moe_cache_restore(a), "restore with a draft");
                 check(n_borrowed() == 0, "no borrowed layers with a draft");
+                check(llama_moe_cache_resize(a, 2*cfg.cache_size) && llama_moe_cache_resize(a, cfg.cache_size), "resize with a draft");
+                check(n_borrowed() == 0, "no borrowed layers with a draft after a resize");
                 for (llama_pos i = 0; i < 4; i++) {
                     decode_at(model.get(), draft.get(), tokens.data(), i*16, 16);
                     decode({ 1 });

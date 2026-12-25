@@ -1126,6 +1126,7 @@ By default, it is read-only. To make POST request to change global properties, y
 - `chat_template_caps` - capabilities of the chat template (see `common/jinja/caps.h` for more info), `reasoning_effort_levels` lists the `reasoning_effort` values the template renders distinctly, from lowest to highest, and `reasoning_effort_rejected` the ones it raises on, which are answered with a 400
 - `modalities` - the list of supported modalities
 - `is_sleeping` - sleeping status, see [Sleeping on idle](#sleeping-on-idle)
+- `endpoint_moe_cache` - whether the server takes `/moe-cache` requests (`--endpoint-moe-cache`)
 - `moe_cache` - state of the MoE expert cache, see [GET `/moe-cache`](#get-moe-cache-report-the-state-of-the-moe-expert-cache)
 
 ### POST `/props`: Change server global properties.
@@ -1147,12 +1148,45 @@ It returns the same `moe_cache` object as `/props`:
 ```
 
 - `state`: `disabled` (no `--moe-cache-mib`, or `--moe-cache-fit` picked no cache), `active` or `released`
-- `configured_mib`: the size from `--moe-cache-mib`, or the one that `--moe-cache-fit` picked
+- `configured_mib`: the size from `--moe-cache-mib`, or the one that `--moe-cache-fit` picked, or that of the last resize
 - `reclaimed_mib`: the device memory that the release gave back, 0 while the cache is active
 
 This request does not wait for a running batch and does not wake up a [sleeping](#sleeping-on-idle) server. While the server sleeps, the state is `released`, because the context and its cache are freed.
 
-### POST `/moe-cache`: Release or restore the MoE expert cache at runtime.
+With `?stats=1` the response also has the counters of the cache:
+
+```json
+{
+  "moe_cache": {"state": "active", "configured_mib": 8192, "reclaimed_mib": 0},
+  "stats": {
+    "size_mib": 8190,
+    "slots": 2184,
+    "slots_used": 2184,
+    "hits": 184210,
+    "misses": 21940,
+    "cpu_misses": 0,
+    "large_hits": 5120,
+    "large_misses": 2048,
+    "uploaded_mib": 48200
+  },
+  "is_sleeping": false,
+  "has_file": true
+}
+```
+
+- `stats`: `null` without an active cache
+  - `size_mib`: the device memory of the cache
+  - `slots`, `slots_used`: the number of experts that fit in the cache, and that are in it
+  - `hits`, `misses`: experts that a small ubatch, as in text generation, found in the cache or not. The hit rate is `hits / (hits + misses)`
+  - `cpu_misses`: the part of `misses` that the CPU computed, see `--moe-cache-cpu-share`
+  - `large_hits`, `large_misses`: the same for the large ubatches of prompt processing, which use most experts
+  - `uploaded_mib`: what was copied to the device
+- `is_sleeping`: sleeping status, see [Sleeping on idle](#sleeping-on-idle)
+- `has_file`: whether the server has a `--moe-cache-file` to save to
+
+The counters start at zero when the cache is allocated: at the start, at a restore or resize, and when the server wakes up. This request waits for the running batch. It neither wakes up a sleeping server nor keeps one awake, so it can be repeated every few seconds.
+
+### POST `/moe-cache`: Release, restore or resize the MoE expert cache at runtime.
 
 Use it to lend the device memory of the cache to another program. The model, the context and the KV cache of every slot stay, and running requests continue, slower while the cache is released.
 
@@ -1160,24 +1194,38 @@ Use it to lend the device memory of the cache to another program. The model, the
 curl http://localhost:9931/moe-cache -H 'Content-Type: application/json' -d '{"action": "release"}'
 ```
 
-`action` is `release`, `restore` or `save`. The change is applied between two batches, and the response is sent after it:
+`action` is `release`, `restore`, `resize` or `save`. The change is applied between two batches, and the response is sent after it:
 
 ```json
 {"applied": true, "ok": true, "moe_cache": {"state": "released", "configured_mib": 8192, "reclaimed_mib": 8190}}
 ```
 
 - `ok`: `true` if the cache is now in the requested state, also if it was before the request. Check it, the HTTP status is 200 in both cases
-- `applied`: `false` only for a `restore` while the server sleeps. The request is accepted (`ok` is `true`), the state stays `released` and the cache comes back when the server wakes up
+- `applied`: `false` only while the server sleeps. A `restore` is then accepted (`ok` is `true`), the state stays `released` and the cache comes back when the server wakes up. A `resize` is refused (`ok` is `false`)
 
 `release` fails if some experts are not in host memory, because only the cache can read them. `restore` fails if the cache does not fit in the free device memory. The server then continues without the cache, and you can try again later. A restored cache loads the experts that it held at the release, so the request takes longer than a release. Layers that the cache keeps in the compute buffer start empty and fill during generation. A cache that comes back when the server wakes up starts as after a server start.
 
 A release stays in effect when the server sleeps and wakes up: the server then loads the model without the cache. `--fit` uses the context size and the placement of the last load with the cache again, or smaller ones if these do not fit anymore. It does not reserve the memory of the cache, so a later `restore` can fail if another program uses it. Without a release, a wake-up allocates the cache again and needs its device memory.
 
+`resize` changes the size of the cache to `size_mib`, a whole number of MiB from 1:
+
+```sh
+curl http://localhost:9931/moe-cache -H 'Content-Type: application/json' -d '{"action": "resize", "size_mib": 4096}'
+```
+
+The cache is allocated again and loads the experts that it held, as far as they fit. Running requests wait for that and then continue. `ok` is `false` if the server has no cache, if some experts are not in host memory, or if the size is too small or does not fit in the free device memory. The cache then keeps its old size. In the rare case that the old size cannot be allocated again either, the state is `released` and you can try a `restore` or a smaller size: check `moe_cache` in the response.
+
+A released cache stays released, and the next `restore` uses the new size. It accepts any size that is not too small, because the memory can be free later. Only the `restore` checks if the size fits, so it can fail after a `resize` with `ok: true`. Then resize to a smaller size and restore again.
+
+The new size stays in effect when the server sleeps and wakes up, but it is not kept for the next start: change `--moe-cache-mib` for that. With `--fit`, a wake-up reserves the memory of the new size, so the context size or the placement can change.
+
 The compute buffers are not freed. With several GPUs and no `--tensor-split`, a restore splits the cache by the memory that is free at that time.
 
 `save` writes the file of `--moe-cache-file`, so that the next start loads the same experts (see [Keeping the experts for the next start](../../docs/moe-cache.md#keeping-the-experts-for-the-next-start)). The cache stays as it is. Without `--moe-cache-file` the request fails with status 501. `ok` is `false` if the cache was not used yet or the file cannot be written, an existing file is then kept. While the server sleeps, `ok` tells whether the file was written before it went to sleep. The server also writes the file when it stops or sleeps.
 
-In router mode, name the model: `"model"` in the POST body, or the `model` query parameter of `GET /moe-cache`.
+In router mode, name the model: `"model"` in the POST body, or the `model` query parameter of `GET /moe-cache`. A model that is not loaded is loaded for the request, unless the query has `autoload=false` or the router runs with `--no-models-autoload`: the request then fails with status 400.
+
+The web UI has a panel for all of this except the release, see [The panel in the web UI](../../docs/moe-cache.md#the-panel-in-the-web-ui).
 
 ### POST `/embeddings`: non-OpenAI-compatible embeddings API
 

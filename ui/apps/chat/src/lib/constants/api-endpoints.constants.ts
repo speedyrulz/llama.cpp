@@ -19,6 +19,9 @@ export const API_SLOTS = {
 	LIST: './slots'
 };
 
+// the MoE expert cache, requires the --endpoint-moe-cache flag on the server
+export const API_MOE_CACHE = './moe-cache';
+
 // counts the tokens of a text with a model's tokenizer; in router mode the body names the model
 export const API_TOKENIZE = '/tokenize';
 

@@ -52,6 +52,7 @@ export * from './path-display.constants';
 export * from './model-id.constants';
 export * from './model-loading.constants';
 export * from './models-manager.constants';
+export * from './moe-cache.constants';
 export * from './models-discover.constants';
 export * from './models-discover-download.constants';
 export * from './model-compatibility.constants';

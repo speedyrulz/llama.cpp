@@ -1,4 +1,5 @@
 import type { ChatMessagePromptProgress, ChatRole } from './chat';
+import type { MoeCacheInfo } from './moe-cache';
 import type { ModelSidecar } from '#lib/constants/index.ts';
 import type {
 	ContentPartType,
@@ -307,6 +308,9 @@ export interface ApiLlamaCppServerProps {
 	webui_settings?: Record<string, string | number | boolean>;
 	ui_settings?: Record<string, string | number | boolean>;
 	cors_proxy_enabled?: boolean;
+	/** Whether the server takes `/moe-cache` requests (`--endpoint-moe-cache`) */
+	endpoint_moe_cache?: boolean;
+	moe_cache?: MoeCacheInfo;
 }
 
 export interface ApiChatCompletionRequest {

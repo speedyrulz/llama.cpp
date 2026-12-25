@@ -189,6 +189,7 @@ export { HuggingFaceService } from './huggingface.service';
  */
 export { PropsService } from './props.service';
 export { TokenizeService } from './tokenize.service';
+export { MoeCacheService } from './moe-cache.service';
 
 /**
  * **ParameterSyncService** - Server defaults and user settings synchronization

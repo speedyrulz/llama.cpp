@@ -33,6 +33,7 @@ enum server_task_type {
     SERVER_TASK_TYPE_GET_LORA,
     SERVER_TASK_TYPE_SET_LORA,
     SERVER_TASK_TYPE_MOE_CACHE,
+    SERVER_TASK_TYPE_MOE_CACHE_STATS,
     SERVER_TASK_TYPE_TTS,
 };
 
@@ -270,6 +271,7 @@ struct server_task {
     // used by SERVER_TASK_TYPE_MOE_CACHE
     bool moe_cache_release = false; // else restore
     bool moe_cache_save    = false; // write --moe-cache-file, the cache stays as it is
+    size_t moe_cache_resize = 0;    // new size in bytes, 0 = no resize
 
     // used by SERVER_TASK_TYPE_TTS
     mtmd_helper::gen_audio::inp tts_inp;
@@ -744,6 +746,18 @@ struct server_task_result_moe_cache : server_task_result {
             { "applied",   true },
             { "ok",        ok },
             { "moe_cache", moe_cache },
+        };
+    }
+};
+
+struct server_task_result_moe_cache_stats : server_task_result {
+    json moe_cache;
+    json stats; // null without an active cache
+
+    virtual json to_json() override {
+        return json {
+            { "moe_cache", moe_cache },
+            { "stats",     stats },
         };
     }
 };

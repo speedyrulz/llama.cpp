@@ -32,8 +32,8 @@ def wait_for_sleep():
     raise TimeoutError("server did not go to sleep")
 
 
-def post(action: str) -> dict:
-    res = server.make_request("POST", "/moe-cache", data={"action": action})
+def post(action: str, **kwargs) -> dict:
+    res = server.make_request("POST", "/moe-cache", data={"action": action, **kwargs})
     assert res.status_code == 200
     return res.body
 
@@ -44,10 +44,18 @@ def state() -> dict:
     return res.body["moe_cache"]
 
 
+def status() -> dict:
+    res = server.make_request("GET", "/moe-cache?stats=1")
+    assert res.status_code == 200
+    return res.body
+
+
 def test_endpoint_is_off_by_default():
     server.endpoint_moe_cache = False
     server.start()
     assert server.make_request("GET", "/moe-cache").status_code == 501
+    assert server.make_request("GET", "/moe-cache?stats=1").status_code == 501
+    assert server.make_request("GET", "/props").body["endpoint_moe_cache"] is False
     assert server.make_request("POST", "/moe-cache", data={"action": "release"}).status_code == 501
 
 
@@ -57,6 +65,7 @@ def test_needs_api_key(api_key: str | None):
     server.start()
     headers = {"Authorization": f"Bearer {api_key}" if api_key else None}
     assert server.make_request("GET", "/moe-cache", headers=headers).status_code == 401
+    assert server.make_request("GET", "/moe-cache?stats=1", headers=headers).status_code == 401
     assert server.make_request("POST", "/moe-cache", data={"action": "release"}, headers=headers).status_code == 401
 
     headers = {"Authorization": f"Bearer {TEST_API_KEY}"}
@@ -70,10 +79,17 @@ def test_without_cache():
     assert state() == disabled
     for action in ["release", "restore"]:
         assert post(action) == {"applied": True, "ok": False, "moe_cache": disabled}
-    assert server.make_request("GET", "/props").body["moe_cache"] == disabled
+    assert post("resize", size_mib=8) == {"applied": True, "ok": False, "moe_cache": disabled}
+    assert server.make_request("GET", "/moe-cache").body == {"moe_cache": disabled}
+    assert status() == {"moe_cache": disabled, "stats": None, "is_sleeping": False, "has_file": False}
+    props = server.make_request("GET", "/props").body
+    assert props["moe_cache"] == disabled
+    assert props["endpoint_moe_cache"] is True
 
 
-@pytest.mark.parametrize("body", [{}, {"action": "flush"}, {"action": 1}, []])
+@pytest.mark.parametrize("body", [{}, {"action": "flush"}, {"action": 1}, []] + [
+    {"action": "resize", **size} for size in [{}, *({"size_mib": x} for x in [0, -1, "8", 1.5, None, 2**31, 2**63, 2**64 - 1])]
+])
 def test_invalid_action(body):
     server.start()
     assert server.make_request("POST", "/moe-cache", data=body).status_code == 400
@@ -99,7 +115,55 @@ def test_does_not_wake_up_server():
     wait_for_sleep()
     assert state()["state"] == "disabled"
     assert post("release")["ok"] is False
+    res = post("resize", size_mib=8)
+    assert not res["applied"] and not res["ok"]
     assert server.make_request("GET", "/props").body["is_sleeping"] is True
+
+
+def test_stats_do_not_keep_the_server_awake():
+    server.sleep_idle_seconds = 1
+    server.start()
+    assert status()["is_sleeping"] is False
+    start = time.time()
+    while not status()["is_sleeping"]:
+        assert time.time() - start < 10
+        time.sleep(0.1)
+    for _ in range(3):
+        assert status()["is_sleeping"] is True
+        time.sleep(0.1)
+    assert server.make_request("GET", "/props").body["is_sleeping"] is True
+
+
+def test_router_forwards_to_the_model(tmp_path):
+    global server
+    preset = tmp_path / "models.ini"
+    preset.write_text("[model-moe-cache]\nhf-repo = ggml-org-dev/test-model-stories260K\nendpoint-moe-cache = true\n")
+    server = ServerPreset.router()
+    server.models_preset = str(preset)
+    server.start()
+
+    def model_status() -> str:
+        models = server.make_request("GET", "/models").body["data"]
+        return next(x["status"]["value"] for x in models if x["id"] == "model-moe-cache")
+
+    # a request with autoload=false does not load the model
+    query = "autoload=false&stats=1&model=model-moe-cache"
+    body = {"model": "model-moe-cache", "action": "resize", "size_mib": 8}
+    assert server.make_request("GET", f"/moe-cache?{query}").status_code == 400
+    assert server.make_request("POST", "/moe-cache?autoload=false", data=body).status_code == 400
+    assert model_status() == "unloaded"
+
+    assert server.make_request("POST", "/models/load", data={"model": "model-moe-cache"}).status_code == 200
+    start = time.time()
+    while model_status() != "loaded":
+        assert time.time() - start < 60
+        time.sleep(0.2)
+    res = server.make_request("GET", f"/moe-cache?{query}")
+    assert res.status_code == 200
+    assert res.body["moe_cache"]["state"] == "disabled" and res.body["stats"] is None
+    res = server.make_request("POST", "/moe-cache?autoload=false", data=body)
+    assert res.status_code == 200
+    assert res.body["applied"] and not res.body["ok"]
 
 
 def start_moe(monkeypatch):
@@ -334,3 +398,162 @@ def test_file_is_written_before_sleep(monkeypatch, tmp_path):
     assert res["applied"] and res["ok"]
     assert server.make_request("GET", "/props").body["is_sleeping"] is True
     assert path.read_bytes() == saved
+
+
+@needs_gpu
+def test_stats(monkeypatch):
+    start_moe(monkeypatch)
+    server.start()
+    expected = complete()
+    first = status()
+    assert first["moe_cache"] == state()
+    assert not first["is_sleeping"] and not first["has_file"]
+    stats = first["stats"]
+    assert 0 < stats["slots_used"] <= stats["slots"]
+    assert 0 < stats["size_mib"] <= 8
+    assert stats["hits"] + stats["misses"] > 0
+    assert stats["cpu_misses"] <= stats["misses"]
+
+    assert complete() == expected
+    after = status()["stats"]
+    assert after["hits"] + after["misses"] > stats["hits"] + stats["misses"]
+    assert status()["stats"] == after # reading changes nothing
+
+    assert post("release")["ok"]
+    assert status() == {"moe_cache": state(), "stats": None, "is_sleeping": False, "has_file": False}
+    assert post("restore")["ok"]
+    stats = status()["stats"]
+    assert stats["hits"] == stats["misses"] == 0
+
+
+@needs_gpu
+def test_stats_while_a_request_runs(monkeypatch):
+    start_moe(monkeypatch)
+    server.start()
+    expected = complete(512)
+    result = []
+    thread = threading.Thread(target=lambda: result.append(complete(512)))
+    thread.start()
+    lookups = []
+    while thread.is_alive():
+        stats = status()["stats"]
+        lookups.append(stats["hits"] + stats["misses"])
+    thread.join()
+    assert len(set(lookups)) >= 2
+    assert lookups == sorted(lookups)
+    assert result == [expected]
+
+
+@needs_gpu
+def test_resize(monkeypatch):
+    start_moe(monkeypatch)
+    server.start()
+    expected = complete()
+    slots = {8: status()["stats"]["slots"]}
+    for size in [16, 4, 8]:
+        assert post("resize", size_mib=size) == {"applied": True, "ok": True, "moe_cache": {"state": "active", "configured_mib": size, "reclaimed_mib": 0}}
+        stats = status()["stats"]
+        assert stats["hits"] == stats["misses"] == 0
+        assert stats["size_mib"] <= size
+        assert slots.setdefault(size, stats["slots"]) == stats["slots"]
+        assert complete() == expected
+    assert slots[4] < slots[8] < slots[16]
+
+    # the same size changes nothing
+    before = status()
+    assert post("resize", size_mib=8)["ok"]
+    assert status() == before
+
+
+@needs_gpu
+def test_failed_resize_keeps_the_cache(monkeypatch):
+    start_moe(monkeypatch)
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_MIB", "16")
+    server.start()
+    expected = complete()
+    before = status()
+    res = post("resize", size_mib=1)
+    assert res == {"applied": True, "ok": False, "moe_cache": {"state": "active", "configured_mib": 16, "reclaimed_mib": 0}}
+    assert status() == before
+    assert complete() == expected
+
+
+@needs_gpu
+def test_resize_a_released_cache(monkeypatch):
+    start_moe(monkeypatch)
+    server.start()
+    expected = complete()
+    released = post("release")["moe_cache"]
+    res = post("resize", size_mib=16)
+    assert res["applied"] and res["ok"]
+    assert res["moe_cache"] == {**released, "configured_mib": 16}
+    assert status()["stats"] is None
+    assert complete() == expected
+    assert post("restore")["moe_cache"] == {"state": "active", "configured_mib": 16, "reclaimed_mib": 0}
+    assert complete() == expected
+
+
+@needs_gpu
+def test_resize_while_a_request_runs(monkeypatch):
+    start_moe(monkeypatch)
+    server.start()
+    expected = complete(512)
+    result = []
+    thread = threading.Thread(target=lambda: result.append(complete(512)))
+    thread.start()
+    n_changes = 0
+    while thread.is_alive():
+        size = 16 if n_changes % 2 == 0 else 8
+        res = post("resize", size_mib=size)
+        assert res["ok"] and res["moe_cache"]["configured_mib"] == size
+        n_changes += 1
+    thread.join()
+    assert n_changes >= 2
+    assert result == [expected]
+
+
+@needs_gpu
+def test_resize_survives_sleep(monkeypatch):
+    start_moe(monkeypatch)
+    server.sleep_idle_seconds = 1
+    server.start()
+    expected = complete()
+    slots = status()["stats"]["slots"]
+    assert post("resize", size_mib=16)["ok"]
+    wait_for_sleep()
+    sleeping = status()
+    assert sleeping["is_sleeping"] and sleeping["stats"] is None
+    assert sleeping["moe_cache"]["configured_mib"] == 16
+
+    # a resize needs the model, so it does not work while sleeping
+    res = post("resize", size_mib=4)
+    assert not res["applied"] and not res["ok"]
+    assert res["moe_cache"] == sleeping["moe_cache"]
+    assert status()["is_sleeping"]
+
+    assert complete() == expected
+    awake = status()
+    assert awake["moe_cache"] == {"state": "active", "configured_mib": 16, "reclaimed_mib": 0}
+    assert awake["stats"]["slots"] > slots
+
+
+@needs_gpu
+def test_file_of_another_size(monkeypatch, tmp_path):
+    path = tmp_path / "moe-cache.bin"
+    start_moe(monkeypatch)
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_FILE", str(path))
+    server.start()
+    expected = complete()
+    assert status()["has_file"] is True
+    assert post("resize", size_mib=16)["ok"]
+    assert complete() == expected
+    assert post("save")["ok"]
+    clock = file_clock(path)
+    server.stop()
+
+    # the next start has the size of the arguments and continues with the statistics of the file
+    server.start()
+    assert state()["configured_mib"] == 8
+    assert complete() == expected
+    assert post("save")["ok"]
+    assert file_clock(path) > clock

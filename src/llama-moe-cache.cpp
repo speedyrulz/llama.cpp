@@ -1322,7 +1322,7 @@ struct llama_moe_cache::impl {
 
     int32_t n_layer_main = 0; // without the nextn layers
 
-    impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, const float * cache_split) :
+    impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, const float * cache_split, const std::map<ggml_backend_buffer_type_t, size_t> & held) :
             n_expert_used(model.hparams.n_expert_used_max()), layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)),
             n_layer_main((int32_t) model.hparams.n_layer()) {
         for (size_t i = 0; i < backends.size(); ++i) {
@@ -1478,6 +1478,11 @@ struct llama_moe_cache::impl {
                 size_t free;
                 size_t total;
                 ggml_backend_dev_memory(dev, &free, &total);
+                const auto it = held.find(d.buft);
+                // some devices do not report their memory
+                if (total > 0 && it != held.end()) {
+                    free += it->second;
+                }
                 d.split = (double) free;
             } else {
                 const auto it = std::find_if(model.devices.begin(), model.devices.end(), [&](const llama_device & ld) { return ld.dev == dev; });
@@ -3232,8 +3237,8 @@ struct llama_moe_cache::impl {
     }
 };
 
-llama_moe_cache::llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, const float * split) :
-    pimpl(new impl(model, no_alloc, backends, bufts, size, cpu_share, split)) {
+llama_moe_cache::llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, const float * split, const llama_moe_cache * old) :
+    pimpl(new impl(model, no_alloc, backends, bufts, size, cpu_share, split, old ? old->memory_breakdown() : std::map<ggml_backend_buffer_type_t, size_t>())) {
 }
 
 llama_moe_cache::~llama_moe_cache() = default;

@@ -198,6 +198,13 @@ struct llama_moe_cache_stats {
 // returns false if the context has no active MoE cache
 LLAMA_API bool llama_get_moe_cache_stats(struct llama_context * ctx, struct llama_moe_cache_stats * stats);
 
+// change the size of the MoE cache (llama_context_params::moe_cache_size), call while no graph runs (same contract as llama_decode)
+// an active cache is allocated again and loads the experts that it held, as far as they fit, its counters start at zero
+// a released cache stays released, the next restore uses the new size: it takes any size that is not too small, only the restore finds out if it fits
+// returns false if there is no cache, if some experts are not in host memory, or if the size is too small or does not fit in the device memory:
+// the cache then keeps its old size, but if the old size cannot be allocated again it is released (see llama_moe_cache_get_state)
+LLAMA_API bool llama_moe_cache_resize(struct llama_context * ctx, size_t size);
+
 LLAMA_API std::vector<ggml_tensor *> llama_memory_get_tensors(const llama_memory_t mem);
 
 // the backend buffers that a state write of this memory would touch - empty caches report none

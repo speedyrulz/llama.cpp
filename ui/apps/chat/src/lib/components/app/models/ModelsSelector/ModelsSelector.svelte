@@ -1,5 +1,6 @@
 <script lang="ts">
 	import ModelLoadHighlight from '../ModelLoadHighlight.svelte';
+	import ModelsSelectorMoeCacheButton from './ModelsSelectorMoeCacheButton.svelte';
 	import { buttonVariants } from '@ggml-org/llama-ui/ui/button';
 	import * as Tooltip from '@ggml-org/llama-ui/ui/tooltip';
 	import { Loader2 } from '@lucide/svelte';
@@ -460,6 +461,8 @@
 			{/snippet}
 		</Tooltip.Trigger>
 	</Tooltip.Root>
+
+	{#if useGlobalSelection}<ModelsSelectorMoeCacheButton />{/if}
 
 	<!-- the reasoning effort has its own trigger beside the model selector -->
 	{@render reasoningTrigger()}
