@@ -49,7 +49,7 @@ If an extra shard holds only `per_layer_token_embd.weight`, it replaces the PLE 
 
 ## Converting ComfyUI INT8 and FP8 checkpoints
 
-`convert_hf_to_gguf.py` reads safetensors checkpoints whose weights are quantized by FP8 or by ComfyUI INT8. The default `--outtype auto` keeps the quantized values where it can:
+`convert_hf_to_gguf.py` reads safetensors checkpoints whose weights are quantized by FP8, or by the INT8 or NVFP4 format of ComfyUI. The default `--outtype auto` keeps the quantized values where it can:
 
 ```sh
 python3 convert_hf_to_gguf.py /path/to/model --outfile model.gguf
@@ -73,12 +73,12 @@ The converter identifies the text encoder from its tensor names and shapes. Then
 
 Use `--base-model <folder or repository>` to work offline, to use the config and tokenizer of another model, or for a text encoder that is not in the table. Such a model must use the usual Hugging Face tensor names. A finetune with the same shapes as a model in the table gets the tokenizer of that model, so give its own with `--base-model` if it is different.
 
-The file can have BF16, F16, FP8 E4M3 or ComfyUI INT8 weights. This includes FP8 weights without a scale and the older `scaled_fp8` layout. Only the text model is converted: vision tensors are skipped, and an embedded tokenizer (`spiece_model` and similar) is ignored.
+The file can have BF16, F16, FP8 E4M3, ComfyUI NVFP4 or ComfyUI INT8 weights, also mixed in one file (`fp8_mixed`, `fpmixed`). This includes FP8 weights without a scale and the older `scaled_fp8` layout. Only the text model is converted: vision tensors are skipped, and an embedded tokenizer (`spiece_model` and similar) is ignored.
 
 Not supported:
 
 - Diffusion models, VAE, LoRA, CLIP-L, CLIP-G, and checkpoints that contain a diffusion model and text encoders.
-- The NVFP4 and FP4 formats of ComfyUI. Some files with `fp8_mixed` or `fpmixed` in the name also have such layers. Use the BF16 file in that case.
+- Other quantization formats of ComfyUI, such as `mxfp8`, `float8_e5m2`, `convrot_w4a4` and `asym_w4a8_int8`. The conversion stops with an error before any download. Use the BF16 file in that case.
 - Pruned text encoders, such as the Mistral 3 Small encoder of FLUX.2.
 - Models in more than one file, and `--mmproj`.
 
@@ -96,6 +96,12 @@ FP8:
 - With `--outtype auto`, FP8 E4M3 weights with a per-tensor or per-output-channel scale are stored as `F8_E4M3` with their scales.
 - `--fp8-as-q8` dequantizes the FP8 weights and stores them as Q8_0 instead of BF16 or F16. Block and group scale layouts stop the conversion with an error that suggests `--fp8-as-q8`.
 - With another `--outtype`, the weights are dequantized to that type.
+
+ComfyUI NVFP4 (`nvfp4`):
+
+- Each quantized layer has a packed 4-bit `.weight`, a `.weight_scale` (one FP8 scale per 16 values), a `.weight_scale_2` (one scale per tensor) and a `.comfy_quant` config.
+- With `--outtype auto`, attention and feed-forward weights are stored as `NVFP4` with the same values, if the row size is a multiple of 64. They are marked to use 8-bit activations, because ComfyUI does not use 4-bit activations for text encoders. Other weights are dequantized to BF16 or F16.
+- With another `--outtype`, the weights are dequantized to that type. With `--fp8-as-q8`, they are dequantized and stored as Q8_0.
 
 Conversion needs the packages of `requirements/requirements-convert_hf_to_gguf.txt`. The tests use small synthetic weights:
 
