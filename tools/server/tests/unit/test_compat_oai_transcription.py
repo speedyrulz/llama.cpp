@@ -2,6 +2,7 @@ import base64
 import json
 import pytest
 import requests
+import struct
 from utils import *
 
 pytestmark = pytest.mark.reuse_server
@@ -145,3 +146,14 @@ def test_chat_input_audio_no_audio_model():
     })
     assert res.status_code != 200
     assert "audio input is not supported" in res.body["error"]["message"]
+
+
+def test_transcription_rejects_huge_expansion():
+    # a sample rate of 1 Hz makes a small file expand to hours of audio
+    global server
+    server.start()
+    n_bytes = 50000
+    header = b"RIFF" + struct.pack("<I", 36 + n_bytes) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 1, 2, 2, 16)
+    res = post_transcription(audio=header + b"data" + struct.pack("<I", n_bytes) + bytes(n_bytes))
+    assert res.status_code == 400
+    assert "Failed to load image or audio file" in res.json()["error"]["message"]

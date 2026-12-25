@@ -400,3 +400,27 @@ def test_vision_invalid_token_at_cached_media():
     # -1 is the internal id of media tokens, it must not match the cached image
     res = server.make_request("POST", "/completions", data={"n_predict": 1, "prompt": res.body["tokens"] + [-1, 5]})
     assert res.status_code == 400
+
+
+def test_vision_purges_idle_slot():
+    # an idle slot holds most of the KV cache, an image prompt must be able to take its cells
+    global server
+    server.n_ctx = 1024
+    server.kv_unified = True
+    server.swa_full = True
+    server.cache_ram = 0
+    server.start()
+    with open(os.path.join(os.path.dirname(__file__), "../../../mtmd/test-1.jpeg"), "rb") as f:
+        image = base64.b64encode(f.read()).decode("utf-8")
+    res = server.make_request("POST", "/completions", data={
+        "n_predict": 2, "prompt": "hello " * 850, "id_slot": 0, "cache_prompt": True,
+    })
+    assert res.status_code == 200
+    res = server.make_request("POST", "/completions", data={
+        "n_predict": 2, "id_slot": 1,
+        "prompt": {
+            JSON_PROMPT_STRING_KEY: "<__media__>" * 3 + "describe",
+            JSON_MULTIMODAL_KEY: [ image ] * 3,
+        },
+    })
+    assert res.status_code == 200

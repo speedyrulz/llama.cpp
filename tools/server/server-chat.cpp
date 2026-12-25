@@ -449,7 +449,7 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
 
     // Convert messages
     if (!body.contains("messages")) {
-        throw std::runtime_error("'messages' is required");
+        throw std::invalid_argument("'messages' is required");
     }
     const json & messages = body.at("messages");
     if (messages.is_array()) {
