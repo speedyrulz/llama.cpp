@@ -4989,6 +4989,18 @@ private:
                             res = process_mtmd_chunk(slot, slot.mbatch, cur_token_idx, n_tokens_out);
                         });
 
+                        // no free KV cells: drop the partial chunk and purge an idle slot, as for text
+                        if (res == 1) {
+                            const auto pos = slot.prompt.tokens.pos_next();
+                            bool ok = llama_memory_seq_rm(llama_get_memory(slot.ctx_tgt), slot.id, pos, -1);
+                            if (slot.ctx_dft) {
+                                ok = llama_memory_seq_rm(llama_get_memory(slot.ctx_dft), slot.id, pos, -1) && ok;
+                            }
+                            if (ok && try_clear_idle_slots()) {
+                                continue;
+                            }
+                        }
+
                         if (res != 0) {
                             SLT_ERR(slot, "failed to process mtmd chunk, res = %d\n", res);
                             send_error(slot, "failed to process mtmd chunk", ERROR_TYPE_SERVER);
@@ -7229,6 +7241,13 @@ void server_routes::init_routes() {
         std::string content;
         if (body.count("tokens") != 0) {
             const llama_tokens tokens = body.at("tokens").get<llama_tokens>();
+            const int32_t n_vocab = llama_vocab_n_tokens(ctx_server.vocab);
+            for (const llama_token token : tokens) {
+                if (token < 0 || token >= n_vocab) {
+                    res->error(format_error_response("\"tokens\" contains an invalid token id", ERROR_TYPE_INVALID_REQUEST));
+                    return res;
+                }
+            }
             content = tokens_to_str(ctx_server.vocab, tokens);
         }
 

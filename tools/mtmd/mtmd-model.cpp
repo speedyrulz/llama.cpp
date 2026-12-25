@@ -184,6 +184,9 @@ struct mtmd_model_loader {
             if (is_vision) {
                 get_u32(KEY_IMAGE_SIZE, hparams.image_size);
                 get_u32(KEY_PATCH_SIZE, hparams.patch_size);
+                if (hparams.patch_size <= 0) {
+                    throw std::runtime_error(mtmd_format("%s: invalid patch size: %d", __func__, (int) hparams.patch_size));
+                }
                 get_u32(KEY_MAX_SLICE_NUMS, hparams.max_slice_nums, false);
                 get_i32(KEY_MINICPMV_VERSION, hparams.minicpmv_version, false); // legacy
                 get_u32(KEY_MINICPMV_QUERY_NUM, hparams.minicpmv_query_num, false);

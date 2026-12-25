@@ -297,6 +297,9 @@ set_tests_properties(test-llama-context PROPERTIES
     ENVIRONMENT "GGML_SCHED_DEBUG_REALLOC=1"
 )
 
+llama_build_and_test(test-init-edge-cases.cpp  LABEL behavior  ARGS "${MODEL_DIR}")
+set_tests_properties(test-init-edge-cases PROPERTIES FIXTURES_REQUIRED generate-models)
+
 llama_build(test-fusion.cpp)
 
 llama_build_and_test(test-chat-peg-parser.cpp peg-parser/simple-tokenize.cpp  LABEL behavior)
@@ -307,6 +310,12 @@ llama_test_cmd(python3
     LABEL "python behavior"
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     ARGS -m unittest discover -s tests -p test_conversion_fp8.py -v
+)
+llama_test_cmd(python3
+    NAME test-conversion-errors
+    LABEL "python behavior"
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    ARGS -m unittest discover -s tests -p test_conversion_errors.py -v
 )
 llama_test_cmd(python3
     NAME test-conversion-comfy-int8

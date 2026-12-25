@@ -837,7 +837,7 @@ void server_models::unfinished_downloads_remove(const std::string & name) {
     }
     // a name with no record is no model: its files belong to the cached tags of the repo
     if (!unfinished_downloads.remove(name)) {
-        throw std::runtime_error("model name=" + name + " is not found");
+        throw std::invalid_argument("model name=" + name + " is not found");
     }
     bool ok = common_download_remove(name);
     SRV_INF("removing unfinished download name=%s (%s)\n", name.c_str(), ok ? "succeeded" : "nothing cached");

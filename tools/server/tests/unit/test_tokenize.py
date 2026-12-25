@@ -59,3 +59,12 @@ def test_tokenize_with_pieces():
         assert token["id"] > 0
         assert "piece" in token
         assert len(token["piece"]) > 0
+
+
+@pytest.mark.parametrize("token", [-1, 10000000])
+def test_detokenize_invalid_id(token):
+    global server
+    server.start()
+    res = server.make_request("POST", "/detokenize", data={"tokens": [token]})
+    assert res.status_code == 400
+    assert "invalid token id" in res.body["error"]["message"]

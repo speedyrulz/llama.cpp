@@ -17,6 +17,7 @@ import {
 	API_STORAGE_SETTINGS,
 	SETTING_CONFIG_DEFAULT,
 	SETTINGS_FILE_DEBOUNCE_MS,
+	SETTINGS_FILE_PENDING_LOCALSTORAGE_KEY,
 	SETTINGS_KEYS
 } from '#lib/constants/index.ts';
 import { ColorMode } from '#lib/enums/index.ts';
@@ -304,7 +305,7 @@ class SettingsStore {
 		window.addEventListener('focus', () => void this.pullFile());
 
 		if (file.settings) {
-			this.applyFileSettings(file.settings);
+			await this.applyFileSettings(file.settings);
 		} else {
 			await this.writeFile();
 		}
@@ -452,18 +453,34 @@ class SettingsStore {
 	 *
 	 */
 
-	/** The file's settings in place of this browser's: a key the file doesn't hold is at its default */
-	private applyFileSettings(settings: Record<string, unknown>) {
+	/**
+	 * The file's settings in place of this browser's: a key the file doesn't hold is at its default.
+	 * A change made here that never reached the file stays, and is written again.
+	 */
+	private async applyFileSettings(settings: Record<string, unknown>) {
 		this.fileSettings = settings;
 		this.isFileApplied = true;
 
+		const merged = { ...settings };
+		const pending = this.getPendingKeys();
+
+		for (const key of pending) {
+			const value = getConfigValue(this.config, key);
+
+			if (value === undefined || value === getConfigValue(SETTING_CONFIG_DEFAULT, key)) {
+				delete merged[key];
+			} else {
+				merged[key] = value;
+			}
+		}
+
 		for (const key of FILE_KEYS) {
-			const inFile = key in settings;
+			const inFile = key in merged;
 
 			setConfigValue(
 				this.config,
 				key,
-				inFile ? settings[key] : getConfigValue(SETTING_CONFIG_DEFAULT, key)
+				inFile ? merged[key] : getConfigValue(SETTING_CONFIG_DEFAULT, key)
 			);
 
 			if (ParameterSyncService.canSyncParameter(key)) {
@@ -474,6 +491,8 @@ class SettingsStore {
 
 		setMode(this.config[SETTINGS_KEYS.THEME] as ColorMode);
 		SettingsService.saveConfig(this.config, Array.from(this.userOverrides));
+
+		if (pending.length > 0) await this.writeFile();
 	}
 
 	private async fetchFile(): Promise<SettingsFile | null> {
@@ -481,6 +500,19 @@ class SettingsStore {
 			return await apiFetch<SettingsFile>(API_STORAGE_SETTINGS);
 		} catch {
 			return null;
+		}
+	}
+
+	/** The settings changed here that ui.json doesn't hold yet, kept across reloads */
+	private getPendingKeys(): string[] {
+		try {
+			const keys = JSON.parse(
+				localStorage.getItem(SETTINGS_FILE_PENDING_LOCALSTORAGE_KEY) ?? '[]'
+			) as string[];
+
+			return keys.filter((key) => FILE_KEYS.includes(key));
+		} catch {
+			return [];
 		}
 	}
 
@@ -599,9 +631,10 @@ class SettingsStore {
 		if (
 			file?.settings &&
 			!this.isWritingFile &&
-			JSON.stringify(file.settings) !== JSON.stringify(this.fileSettings)
+			(this.getPendingKeys().length > 0 ||
+				JSON.stringify(file.settings) !== JSON.stringify(this.fileSettings))
 		) {
-			this.applyFileSettings(file.settings);
+			await this.applyFileSettings(file.settings);
 		}
 	}
 
@@ -616,11 +649,28 @@ class SettingsStore {
 
 		if (this.filePath === null) return;
 
+		this.savePendingKeys();
 		clearTimeout(this.fileTimer);
 		this.fileTimer = setTimeout(() => {
 			this.fileTimer = undefined;
 			void this.writeFile();
 		}, SETTINGS_FILE_DEBOUNCE_MS);
+	}
+
+	private savePendingKeys() {
+		const keys = FILE_KEYS.filter((key) => {
+			const fallback = getConfigValue(SETTING_CONFIG_DEFAULT, key);
+
+			return (
+				(getConfigValue(this.config, key) ?? fallback) !== (this.fileSettings[key] ?? fallback)
+			);
+		});
+
+		try {
+			localStorage.setItem(SETTINGS_FILE_PENDING_LOCALSTORAGE_KEY, JSON.stringify(keys));
+		} catch (error) {
+			console.warn('[settings] the pending changes were not saved:', error);
+		}
 	}
 
 	private async writeFile() {
@@ -645,8 +695,10 @@ class SettingsStore {
 			});
 
 			this.fileSettings = file.settings ?? settings;
+			// leaves only what changed while the request was on its way
+			this.savePendingKeys();
 		} catch (error) {
-			// llama-server is away: the next change writes the file again
+			// llama-server is away: the next change, focus or load writes the file again
 			console.warn('[settings] ui.json was not written:', error);
 		} finally {
 			this.fileWrites--;

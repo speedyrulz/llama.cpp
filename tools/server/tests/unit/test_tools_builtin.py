@@ -67,6 +67,27 @@ def test_tools_builtin_grep_search():
     assert "Total matches: 1" in text
 
 
+def test_tools_builtin_grep_search_long_line(tmp_path):
+    global server
+    server.start()
+
+    path = tmp_path / "min.js"
+    path.write_text("var a=1;" * 20000 + "needle_end\nshort line\n")
+
+    # std::regex recurses for each char, a long line must not overflow the stack
+    text = call_tool("grep_search", {"path": str(path), "pattern": "var.*zzz"})["plain_text_response"]
+    assert "Total matches: 0" in text
+    for pattern in ["(a|1)=.*needle_end$", "^var a"]:
+        text = call_tool("grep_search", {"path": str(path), "pattern": pattern})["plain_text_response"]
+        assert "Total matches: 1" in text
+    text = call_tool("grep_search", {"path": str(path), "pattern": "^needle"})["plain_text_response"]
+    assert "Total matches: 0" in text
+
+    res = server.make_request("POST", "/tools", data={"tool": "grep_search", "params": {"path": str(path), "pattern": "a" * 100000}})
+    assert "too long" in str(res.body)
+    assert server.make_request("GET", "/health").status_code == 200
+
+
 def _grep_matches(text: str) -> list[tuple[str, int, str]]:
     matches = []
     for line in text.splitlines():

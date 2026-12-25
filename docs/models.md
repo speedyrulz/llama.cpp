@@ -46,3 +46,30 @@ These modes are mutually exclusive and require a model with a PLE table, such as
 A numbered backbone is auto-discovered and checked as usual; explicitly supplied paths outside that numbered set are appended as extra shards. Their split numbering is ignored, and the loader uses the actual combined tensor count. Paths already in the discovered set are loaded once. If the main filename does not follow the numbered naming scheme, an explicit backbone list must still match its declared split count and order.
 
 If an extra shard holds only `per_layer_token_embd.weight`, it replaces the PLE table of the model. If the model already has the table, the extra shard overrides it. A backbone split that holds only that tensor is skipped, and it can be absent from disk. This lets one PLE file be shared across quants and releases, for example `-m model-Q4_K_M-00001-of-00003.gguf --shard /fast/ple-Q8_0.gguf`.
+
+## Converting ComfyUI INT8 and FP8 checkpoints
+
+`convert_hf_to_gguf.py` reads safetensors checkpoints whose weights are quantized by FP8 or by ComfyUI INT8. The default `--outtype auto` keeps the quantized values where it can:
+
+```sh
+python3 convert_hf_to_gguf.py /path/to/model --outfile model.gguf
+```
+
+ComfyUI INT8 (`int8_tensorwise`):
+
+- Each quantized layer has an int8 `.weight`, a `.weight_scale` (one scale per tensor or per row) and a `.comfy_quant` tensor with a JSON config. Other formats of `.comfy_quant` stop the conversion with an error.
+- With `--outtype auto` or `--outtype q8_0`, the weights are stored as Q8_0 without a second rounding (the int8 values are kept), if the row size is a multiple of 32. With another `--outtype`, they are dequantized to that type.
+- ConvRot checkpoints (`"convrot": true` in the config) store `W @ H`, where `H` is a block-diagonal Hadamard matrix with a block size that is a power of 4 (default 256). The converter keeps the int8 values of the weights that share one block size (the one with the most weights) and writes them as a Hadamard fold in the `prism.hadamard` metadata, which `llama.cpp` applies when it loads the model. This works for the Llama, Qwen3, Qwen3 MoE, Qwen3.5, Qwen3.5 MoE, Qwen3-Next and LFM3 architectures, and `-sm tensor` is not supported for such a model. The converter logs how many weights keep the rotation. All other ConvRot weights lose the rotation and are rounded again.
+
+FP8:
+
+- With `--outtype auto`, FP8 E4M3 weights with a per-tensor or per-output-channel scale are stored as `F8_E4M3` with their scales.
+- `--fp8-as-q8` dequantizes the FP8 weights and stores them as Q8_0 instead of BF16 or F16. Block and group scale layouts stop the conversion with an error that suggests `--fp8-as-q8`.
+- With another `--outtype`, the weights are dequantized to that type.
+
+Conversion needs the packages of `requirements/requirements-convert_hf_to_gguf.txt`. The tests use small synthetic weights:
+
+```sh
+python3 -m unittest discover -s tests -p 'test_conversion_comfy_int8.py' -v
+python3 -m unittest discover -s tests -p 'test_conversion_fp8.py' -v
+```

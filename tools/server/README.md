@@ -53,6 +53,7 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `-ub, --ubatch-size N` | physical maximum batch size (default: 512)<br/>(env: LLAMA_ARG_UBATCH) |
 | `--keep N` | number of tokens to keep from the initial prompt (default: 0, -1 = all) |
 | `--swa-full` | use full-size SWA cache (default: false)<br/>[(more info)](https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)<br/>(env: LLAMA_ARG_SWA_FULL) |
+| `--kv-offload-dir DIR` | keep the K/V of sparse attention layers in a file in DIR, mapped to host memory (errors on unsupported models; Linux and macOS only, default: off)<br/>(env: LLAMA_ARG_KV_OFFLOAD_DIR) |
 | `-fa, --flash-attn [on\|off\|auto]` | set Flash Attention use ('on', 'off', or 'auto', default: 'auto')<br/>(env: LLAMA_ARG_FLASH_ATTN) |
 | `--perf, --no-perf` | whether to enable internal libllama performance timings (default: false)<br/>(env: LLAMA_ARG_PERF) |
 | `-e, --escape, --no-escape` | whether to process escapes sequences (\n, \r, \t, \', \", \\) (default: true) |
@@ -99,6 +100,11 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `--control-vector FNAME` | add a control vector<br/>note: use comma-separated values to add multiple control vectors |
 | `--control-vector-scaled FNAME:SCALE,...` | add a control vector with user defined scaling SCALE<br/>note: use comma-separated values (format: FNAME:SCALE,...) |
 | `--control-vector-layer-range START END` | layer range to apply the control vector(s) to, start and end inclusive |
+| `--cvec-mode, --control-vector-mode {add,project,project-pos}` | control vector application mode: add (default, x <- x + v), project (orthogonal projection, x <- x - s * sum_j (x.d_j) d_j), or project-pos (positive half-space projection, x <- x - s * sum_j max(0, x.d_j) d_j) |
+| `--decensor, --auto-decensor [auto\|off\|pull[:FAMILY]\|hf:REPO:FILE\|PATH.gguf]` | runtime orthogonal-projection refusal removal (default: off; bare --decensor = auto, extracts once & caches to disk)<br/>(env: LLAMA_ARG_DECENSOR) |
+| `--decensor-dir, --auto-decensor-dir DIR` | directory for cached --decensor maps (default: platform cache dir or LLAMA_DECENSOR_CACHE) |
+| `--decensor-repo REPO` | Hugging Face repo (owner/repo) for --decensor pull (default: LLAMA_DECENSOR_REPO)<br/>(env: LLAMA_DECENSOR_REPO) |
+| `--decensor-strength, --auto-decensor-strength SCALE` | linear projection strength for --decensor (default: 1.0) |
 | `-m, --model FNAME` | model path to load<br/>(env: LLAMA_ARG_MODEL) |
 | `--ple, --shard FNAME,...` | extra GGUF shards for the model, comma separated; may be given more than once<br/>paths may live anywhere, including on different drives; --ple is an alias for --shard<br/>(env: LLAMA_ARG_SHARD) |
 | `-mu, --model-url MODEL_URL` | model download url (default: unused)<br/>(env: LLAMA_ARG_MODEL_URL) |
@@ -815,7 +821,7 @@ Returns a JSON object with a field `prompt` containing a string of the input mes
 >
 > This endpoint is **not** OAI-compatible. For OAI-compatible client, use `/v1/embeddings` instead.
 
-The same as [the embedding example](../embedding) does.
+The same as [the embedding example](../../examples/embedding) does.
 
 This endpoint also supports multimodal embeddings. See the documentation for the `/completions` endpoint for details on how to send a multimodal prompt.
 
@@ -1145,7 +1151,7 @@ This request does not wait for a running batch and does not wake up a [sleeping]
 Use it to lend the device memory of the cache to another program. The model, the context and the KV cache of every slot stay, and running requests continue, slower while the cache is released.
 
 ```sh
-curl http://localhost:8080/moe-cache -H 'Content-Type: application/json' -d '{"action": "release"}'
+curl http://localhost:9931/moe-cache -H 'Content-Type: application/json' -d '{"action": "release"}'
 ```
 
 `action` is `release`, `restore` or `save`. The change is applied between two batches, and the response is sent after it:
@@ -1821,7 +1827,7 @@ Generates speech from text, for models that can generate audio. The request is c
 *Examples:*
 
 ```shell
-curl http://127.0.0.1:8080/v1/audio/speech \
+curl http://127.0.0.1:9931/v1/audio/speech \
     -H "Content-Type: application/json" \
     -d '{"model": "tts", "input": "Hello, this is a test."}' \
     -o output.wav
@@ -2880,14 +2886,14 @@ Note that the following endpoints are exempt from being considered as incoming t
 
 ### Interactive mode
 
-Check the sample in [chat.mjs](chat.mjs).
+Check the sample in `chat.mjs`.
 Run with NodeJS version 16 or later:
 
 ```sh
 node chat.mjs
 ```
 
-Another sample in [chat.sh](chat.sh).
+Another sample in `chat.sh`.
 Requires [bash](https://www.gnu.org/software/bash/), [curl](https://curl.se) and [jq](https://jqlang.github.io/jq/).
 Run with bash:
 
@@ -2937,4 +2943,4 @@ You can also set the DPI used when parsing a PDF as images (default 108), e.g. 2
 
 > **Note:** The old flags `--webui-config` and `--webui-config-file` are deprecated but still work as aliases.
 
-You may find available preferences in [settings-keys.ts](../ui/src/lib/constants/settings-keys.ts).
+You may find available preferences in [settings-keys.constants.ts](../../ui/apps/chat/src/lib/constants/settings-keys.constants.ts).

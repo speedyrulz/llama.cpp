@@ -591,7 +591,7 @@ export VK_DRIVER_FILES=$VULKAN_SDK/share/vulkan/icd.d/libkosmickrisp_icd.json
 
 #### Build
 
-This is the only step different from [above](#common-steps) instructions.
+This is the only step different from above instructions.
 ```bash
 cmake -B build -DGGML_VULKAN=1 -DGGML_METAL=OFF
 cmake --build build --config Release

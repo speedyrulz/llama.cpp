@@ -346,6 +346,10 @@ class ModelBase:
         else:
             weight_map = {}
 
+        missing_parts = [p for p in part_names if not (self.dir_model / p).is_file()]
+        if missing_parts:
+            raise ValueError(f"Missing or incomplete model files: {missing_parts}")
+
         for part_name in part_names:
             logger.info(f"gguf: indexing model part '{part_name}'")
             ctx: ContextManager[Any]
@@ -1986,6 +1990,8 @@ class ModelBase:
         self.prepare_tensors()
         if (self.ple_only or self.no_ple) and not self._has_ple:
             raise ValueError("model has no per-layer embedding table to export separately")
+        if not any(self.gguf_writer.tensors):
+            raise ValueError("no model weights found in the model directory")
         self.prepare_metadata(vocab_only=False)
         self.gguf_writer.write_header_to_file(path=self.fname_out)
         self.gguf_writer.write_kv_data_to_file()

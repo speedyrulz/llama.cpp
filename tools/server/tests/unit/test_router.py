@@ -1087,7 +1087,7 @@ def test_router_delete_unknown_name():
 
     repo = MODEL_DOWNLOAD_ID.split(":")[0]
     res = server.make_request("DELETE", f"/models?model={repo}")
-    assert res.status_code != 200
+    assert res.status_code == 400
     assert "is not found" in res.body["error"]["message"]
     assert MODEL_DOWNLOAD_ID in _get_model_ids(is_reload=True)
 

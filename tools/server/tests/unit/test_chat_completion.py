@@ -725,3 +725,21 @@ def test_verbose_debug():
             assert "Book" in res.body["__verbose"]["prompt"]
         else:
             assert "__verbose" not in res.body
+
+
+@pytest.mark.parametrize("field", [
+    {"tools": -1},
+    {"messages": [{"role": "assistant", "content": "", "tool_calls": 1}]},
+    {"reasoning_format": "unknown"},
+])
+def test_chat_completion_malformed_field_is_client_error(field):
+    global server
+    server.jinja = True
+    server.start()
+    res = server.make_request("POST", "/chat/completions", data={
+        "max_tokens": 2,
+        "messages": [{"role": "user", "content": "hi"}],
+        **field,
+    })
+    assert res.status_code == 400
+    assert res.body["error"]["type"] == "invalid_request_error"

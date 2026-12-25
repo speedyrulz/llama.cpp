@@ -552,7 +552,7 @@ std::vector<common_chat_msg> common_chat_msgs_parse_oaicompat(const json & messa
     } catch (const std::exception & e) {
         // @ngxson : disable otherwise it's bloating the API response
         // printf("%s\n", std::string("; messages = ") + messages.dump(2));
-        throw std::runtime_error("Failed to parse messages: " + std::string(e.what()));
+        throw std::invalid_argument("Failed to parse messages: " + std::string(e.what()));
     }
 
     return msgs;
@@ -757,7 +757,7 @@ std::vector<common_chat_tool> common_chat_tools_parse_oaicompat(const json & too
             }
         }
     } catch (const std::exception & e) {
-        throw std::runtime_error("Failed to parse tools: " + std::string(e.what()) + "; tools = " + tools.dump(2));
+        throw std::invalid_argument("Failed to parse tools: " + std::string(e.what()) + "; tools = " + tools.dump(2));
     }
 
     return result;
@@ -1222,7 +1222,7 @@ common_reasoning_format common_reasoning_format_from_name(const std::string & fo
     if (format == "deepseek-legacy") {
         return COMMON_REASONING_FORMAT_DEEPSEEK_LEGACY;
     }
-    throw std::runtime_error("Unknown reasoning format: " + format);
+    throw std::invalid_argument("Unknown reasoning format: " + format);
 }
 
 static_assert(COMMON_CHAT_MARK_INPUT == jinja::MARK_INPUT, "bit 0 must be the jinja input mark");

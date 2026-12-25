@@ -409,5 +409,8 @@ int main(int argc, char ** argv) {
     // clean up
     llama_backend_free();
 
+    // the logger is not flushed at exit
+    common_log_flush(common_log_main());
+
     return 0;
 }

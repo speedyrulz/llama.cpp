@@ -1532,6 +1532,28 @@ struct server_tool_file_glob_search : server_tool {
 
 static constexpr size_t SERVER_TOOL_GREP_SEARCH_MAX_RESULTS = 100;
 
+// libstdc++ recurses for each char, a long line overflows the stack: search it in overlapping windows
+static bool regex_search_line(const std::string & line, const std::regex & pattern) {
+    constexpr size_t n_window = 4096;
+    constexpr size_t n_step   = n_window / 2;
+    for (size_t pos = 0; ; pos += n_step) {
+        const size_t end = std::min(line.size(), pos + n_window);
+        auto flags = std::regex_constants::match_default;
+        if (pos > 0) {
+            flags |= std::regex_constants::match_not_bol | std::regex_constants::match_prev_avail;
+        }
+        if (end < line.size()) {
+            flags |= std::regex_constants::match_not_eol | std::regex_constants::match_not_eow;
+        }
+        if (std::regex_search(line.begin() + pos, line.begin() + end, pattern, flags)) {
+            return true;
+        }
+        if (end == line.size()) {
+            return false;
+        }
+    }
+}
+
 struct server_tool_grep_search : server_tool {
     server_tool_grep_search() {
         name = "grep_search";
@@ -1581,6 +1603,11 @@ struct server_tool_grep_search : server_tool {
         bool        ignore_case = json_value(params, "ignore_case", false);
         int         ctx_lines   = std::max(0, json_value(params, "context_lines", 0));
         uint64_t    offset      = std::max<int64_t>(0, json_value(params, "offset", int64_t{0}));
+
+        // a very long pattern overflows the stack too
+        if (pat_str.size() > 1024) {
+            return {{"error", "pattern is too long (max 1024 characters)"}};
+        }
 
         std::string pattern_src = pat_str;
         if (literal) {
@@ -1651,7 +1678,7 @@ struct server_tool_grep_search : server_tool {
             }
 
             for (size_t i = 0; i < lines.size(); i++) {
-                if (!std::regex_search(lines[i], pattern)) continue;
+                if (!regex_search_line(lines[i], pattern)) continue;
                 if (skipped < offset) {
                     skipped++;
                     continue;

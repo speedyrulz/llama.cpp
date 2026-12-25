@@ -18,6 +18,7 @@ export const TOOL_PERMISSION_MODE_LOCALSTORAGE_KEY = `${STORAGE_APP_NAME}.toolPe
 export const ALWAYS_ALLOWED_TOOLS_LOCALSTORAGE_KEY = `${STORAGE_APP_NAME}.alwaysAllowedTools`;
 
 export const CONFIG_LOCALSTORAGE_KEY = `${STORAGE_APP_NAME}.config`;
+export const SETTINGS_FILE_PENDING_LOCALSTORAGE_KEY = `${STORAGE_APP_NAME}.settingsFilePending`;
 export const DISABLED_TOOLS_LOCALSTORAGE_KEY = `${STORAGE_APP_NAME}.disabledTools`;
 
 /** Disabled tools keyed by stable selection identity, no migration from the name based key */
