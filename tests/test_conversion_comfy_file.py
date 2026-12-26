@@ -159,6 +159,9 @@ class TempDirTest(unittest.TestCase):
         (self.base / "config.json").write_text(json.dumps(hparams))
 
     def save(self, tensors, metadata=None):
+        if self.file.exists():
+            # Windows cannot replace a file that a converted model still maps
+            self.file = Path(tempfile.mkdtemp(dir=self.path)) / self.file.name
         save_file({name: t.contiguous() for name, t in tensors.items()}, str(self.file), metadata=metadata)
 
     def check_error(self, message, func, *args):
@@ -264,7 +267,8 @@ class TestInspect(TempDirTest):
                 self.assertLogs("hf-to-gguf", "INFO") as log:
             download.side_effect = lambda **kwargs: self.assertIn("Qwen/Qwen3-4B", log.output[0]) or str(self.base)
             prepared = comfy.prepare(self.file, None, ["*.json"])
-        download.assert_called_once_with(repo_id="Qwen/Qwen3-4B", allow_patterns=["*.json"])
+        # more than one worker can fail on Windows without symlinks
+        download.assert_called_once_with(repo_id="Qwen/Qwen3-4B", allow_patterns=["*.json"], max_workers=1)
         self.assertEqual(prepared.base, "Qwen/Qwen3-4B")
         self.assertEqual(prepared.dir_model, self.base)
 

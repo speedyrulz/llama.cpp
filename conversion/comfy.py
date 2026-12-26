@@ -170,7 +170,9 @@ def _fetch(base: str, allow_patterns: list[str]) -> Path:
     logger.info(f"Using config and tokenizer from the Hugging Face repository {base} (weight files are not downloaded)")
     try:
         from huggingface_hub import snapshot_download
-        return Path(snapshot_download(repo_id=base, allow_patterns=allow_patterns))
+        # one file at a time: huggingface_hub checks once if it can create symlinks, and on Windows another thread can try to
+        # create one before that check is done (WinError 1314)
+        return Path(snapshot_download(repo_id=base, allow_patterns=allow_patterns, max_workers=1))
     except Exception as e:
         raise ValueError(f"Could not get config and tokenizer from {base}: {e}\n"
                          "Accept the licence and set HF_TOKEN, or pass --base-model <local folder>.") from e
