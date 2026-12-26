@@ -142,7 +142,10 @@ jobs:
         run: |
           # an empty token is worse than none
           [ -n "$HF_TOKEN" ] || unset HF_TOKEN
-          tools/server/tests/tests.sh
+          # some tests write to this folder, and only a server without LLAMA_CACHE creates it
+          mkdir -p tools/server/tests/tmp
+          # with arguments, the script does not stop at the first failure. test_no_ui needs the web UI, which is not built here
+          tools/server/tests/tests.sh -v -m "not slow" --deselect unit/test_basic.py::test_no_ui
 
       - name: Save models
         if: ${{ always() && github.event_name == 'push' && steps.models.outputs.cache-hit != 'true' }}
