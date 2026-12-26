@@ -107,6 +107,13 @@ jobs:
       - name: Python dependencies
         run: pip install -r tools/server/tests/requirements.txt
 
+      # some server tests open the web UI
+      - name: Node setup
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
       - name: Restore ccache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -126,7 +133,7 @@ jobs:
       - name: Build
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGGML_NATIVE=OFF \
-            -DLLAMA_SANITIZE_ADDRESS=ON -DGGML_SANITIZE_ADDRESS=ON -DGGML_SCHED_NO_REALLOC=ON -DLLAMA_USE_PREBUILT_UI=OFF
+            -DLLAMA_SANITIZE_ADDRESS=ON -DGGML_SANITIZE_ADDRESS=ON -DGGML_SCHED_NO_REALLOC=ON -DLLAMA_BUILD_UI=ON -DLLAMA_USE_PREBUILT_UI=OFF
           cmake --build build -j $(nproc) --target llama-server llama-app
 
       - name: Save ccache
@@ -144,8 +151,8 @@ jobs:
           [ -n "$HF_TOKEN" ] || unset HF_TOKEN
           # some tests write to this folder, and only a server without LLAMA_CACHE creates it
           mkdir -p tools/server/tests/tmp
-          # with arguments, the script does not stop at the first failure. test_no_ui needs the web UI, which is not built here
-          tools/server/tests/tests.sh -v -m "not slow" --deselect unit/test_basic.py::test_no_ui
+          # with arguments, the script does not stop at the first failure
+          tools/server/tests/tests.sh -v -m "not slow"
 
       - name: Save models
         if: ${{ always() && github.event_name == 'push' && steps.models.outputs.cache-hit != 'true' }}
