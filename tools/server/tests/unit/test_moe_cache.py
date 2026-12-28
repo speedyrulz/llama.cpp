@@ -449,15 +449,19 @@ def test_resize(monkeypatch):
     start_moe(monkeypatch)
     server.start()
     expected = complete()
-    slots = {8: status()["stats"]["slots"]}
+    initial = status()["stats"]
+    slots = {8: initial["slots"]}
+    sizes = {8: initial["size_mib"]}
     for size in [16, 4, 8]:
         assert post("resize", size_mib=size) == {"applied": True, "ok": True, "moe_cache": {"state": "active", "configured_mib": size, "reclaimed_mib": 0}}
         stats = status()["stats"]
         assert stats["hits"] == stats["misses"] == 0
         assert stats["size_mib"] <= size
         assert slots.setdefault(size, stats["slots"]) == stats["slots"]
+        assert sizes.setdefault(size, stats["size_mib"]) == stats["size_mib"]
         assert complete() == expected
-    assert slots[4] < slots[8] < slots[16]
+    # not the slots: they include those in the compute buffer, a smaller cache can have more of them
+    assert sizes[4] < sizes[8] < sizes[16]
 
     # the same size changes nothing
     before = status()
