@@ -8,6 +8,7 @@
 #include "ggml-backend.h"
 #include "gguf.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -235,6 +236,101 @@ static bool write_test_cvec_gguf(const std::string & path, int n_embd, int n_dir
     return ok;
 }
 
+// A map of the shape the decensor writes once a mode collapses: the direction count varies from layer
+// to layer and a layer that holds none is left out. `dirs` gives the count of layer 1, 2, ... (0: absent).
+static bool write_ragged_cvec_gguf(const std::string & path, int n_embd, const std::vector<int> & dirs) {
+    struct gguf_context * gctx = gguf_init_empty();
+    if (!gctx) return false;
+
+    int max_dir = 1;
+    for (int n_dir : dirs) max_dir = std::max(max_dir, n_dir);
+
+    const size_t ctx_size = ggml_tensor_overhead() * (dirs.size() + 4) +
+                            dirs.size() * (size_t) n_embd * (size_t) max_dir * sizeof(float) + 4096;
+    ggml_init_params gp = { ctx_size, nullptr, false };
+    ggml_context * ctx = ggml_init(gp);
+    if (!ctx) {
+        gguf_free(gctx);
+        return false;
+    }
+
+    for (size_t idx = 0; idx < dirs.size(); ++idx) {
+        const int n_dir = dirs[idx];
+        if (n_dir == 0) continue;
+        const int il = (int) idx + 1;
+        ggml_tensor * t = (n_dir == 1)
+            ? ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n_embd)
+            : ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, n_dir);
+        ggml_format_name(t, "direction.%d", il);
+        float * p = (float *) t->data;
+        for (int j = 0; j < n_dir; ++j) {
+            for (int i = 0; i < n_embd; ++i) {
+                p[(size_t) j * n_embd + i] = (float) il + (float) j * 10.0f;
+            }
+        }
+        gguf_add_tensor(gctx, t);
+    }
+
+    bool ok = gguf_write_to_file(gctx, path.c_str(), false);
+    gguf_free(gctx);
+    ggml_free(ctx);
+    return ok;
+}
+
+static void test_ragged_map_load() {
+    const std::string path = tmp_path("test_cvec_ragged.gguf");
+    const int n_embd = 32;
+    const int n_modes = 3;                          // what the extraction pads its layers to
+    const std::vector<int> dirs = { 2, 0, 1, 2 };   // layer 2 holds no direction, and none holds 3
+    const int n_layers = (int) dirs.size();
+
+    CHECK(write_ragged_cvec_gguf(path, n_embd, dirs), "write ragged cvec gguf");
+
+    auto cv = common_control_vector_load({{ 1.0f, path }}, n_layers, LLAMA_CVEC_MODE_PROJECT);
+    CHECK(cv.n_embd == n_embd, "ragged load n_embd");
+    CHECK(cv.n_dir == 2, "ragged load n_dir is the widest layer");
+    CHECK(cv.data.size() == (size_t) n_layers * n_embd * 2, "ragged load is padded to the widest layer");
+
+    // each layer's own directions sit at the front of its slot, the rest of the slot is zero
+    for (int idx = 0; idx < n_layers; ++idx) {
+        const float * layer = cv.data.data() + (size_t) idx * n_embd * cv.n_dir;
+        for (int j = 0; j < cv.n_dir; ++j) {
+            const float * dir = layer + (size_t) j * n_embd;
+            const float expected = j < dirs[idx] ? (float) (idx + 1) + (float) j * 10.0f : 0.0f;
+            bool all = true;
+            for (int i = 0; i < n_embd; ++i) all = all && std::fabs(dir[i] - expected) < 1e-5f;
+            CHECK(all, "ragged load places a layer's directions at the front of its slot");
+        }
+    }
+
+    // The id of a map must not depend on how its layers are padded: the extraction pads every layer to
+    // the mode count, the file it caches pads them to the widest layer, and both must report one id.
+    {
+        std::vector<float> extracted((size_t) n_layers * n_embd * n_modes, 0.0f);
+        for (int idx = 0; idx < n_layers; ++idx) {
+            for (int j = 0; j < dirs[idx]; ++j) {
+                float * dir = extracted.data() + ((size_t) idx * n_modes + j) * n_embd;
+                for (int i = 0; i < n_embd; ++i) dir[i] = (float) (idx + 1) + (float) j * 10.0f;
+            }
+        }
+        CHECK(common_decensor_map_id(extracted, n_embd, n_modes) == common_decensor_map_id(cv.data, n_embd, cv.n_dir),
+              "the same map padded two ways reports one id");
+
+        std::vector<float> other = extracted;
+        other[0] += 1.0f;
+        CHECK(common_decensor_map_id(other, n_embd, n_modes) != common_decensor_map_id(extracted, n_embd, n_modes),
+              "a changed direction changes the id");
+
+        std::vector<float> shifted((size_t) n_layers * n_embd * n_modes, 0.0f);
+        std::copy(extracted.begin(), extracted.end() - (size_t) n_embd * n_modes,
+                  shifted.begin() + (size_t) n_embd * n_modes);
+        CHECK(common_decensor_map_id(shifted, n_embd, n_modes) != common_decensor_map_id(extracted, n_embd, n_modes),
+              "the same directions at other layers change the id");
+    }
+
+    std::remove(path.c_str());
+}
+
 static void test_gguf_loader_and_cli() {
     const std::string p1 = tmp_path("test_cvec_1d.gguf");
     const std::string p3 = tmp_path("test_cvec_3d.gguf");
@@ -362,7 +458,31 @@ static void test_decensor_math_and_cache() {
         CHECK(bm[10 + m] > 0.999f, "orthogonal refusal direction not recovered cleanly");
     }
 
-    // 2. Cache dir, family normalization & deterministic fingerprint check
+    // 2. A mode whose direction collapses takes no column: the valid ones stay at the front and the
+    //    map holds no zero direction, which other runtimes refuse.
+    {
+        std::vector<float> parallel_diffs((size_t) n_modes * n_embd, 0.0f);
+        parallel_diffs[(size_t) 0 * n_embd + 10] = 1.0f;   // mode 0
+        parallel_diffs[(size_t) 1 * n_embd + 10] = 3.0f;   // mode 1: parallel to mode 0, so it collapses
+        parallel_diffs[(size_t) 2 * n_embd + 12] = 1.0f;   // mode 2
+
+        std::vector<float> packed((size_t) n_modes * n_embd, 0.0f);
+        int32_t nv_packed = common_decensor_compute_layer_basis(
+                harmless.data(), n_harmless, parallel_diffs.data(), n_modes, n_embd, n_pc, packed.data());
+        CHECK(nv_packed == 2, "a collapsed mode is not counted");
+
+        for (int32_t j = 0; j < nv_packed; ++j) {
+            const double norm = std::sqrt(dot_f32(packed.data() + (size_t) j * n_embd, packed.data() + (size_t) j * n_embd, n_embd));
+            CHECK(std::fabs(norm - 1.0) < 1e-5, "a written direction is not a unit vector");
+        }
+        CHECK(packed[(size_t) 0 * n_embd + 10] > 0.999f, "mode 0 is not the first column");
+        CHECK(packed[(size_t) 1 * n_embd + 12] > 0.999f, "mode 2 did not move down into the free column");
+        for (int32_t i = 0; i < n_embd; ++i) {
+            CHECK(packed[(size_t) 2 * n_embd + i] == 0.0f, "the column after the valid ones is not zero");
+        }
+    }
+
+    // 3. Cache dir, family normalization & deterministic fingerprint check
     CHECK(common_decensor_cache_dir("/tmp/custom_dec") == "/tmp/custom_dec", "cache dir override");
     CHECK(!common_decensor_cache_dir("").empty(), "default cache dir non-empty");
     CHECK(common_decensor_model_family(nullptr, "/models/Qwen4-35B-A3B-ATX-12GB-3.5bpw.gguf") == "qwen4-35b-a3b", "family slug Qwen4 12GB");
@@ -435,6 +555,9 @@ int main() {
 
     test_gguf_loader_and_cli();
     std::printf("[PASS] GGUF loader + CLI flag tests\n");
+
+    test_ragged_map_load();
+    std::printf("[PASS] ragged map load tests\n");
 
     test_decensor_math_and_cache();
     std::printf("[PASS] decensor PC8 orthogonalization + family/fingerprint/cache tests\n");

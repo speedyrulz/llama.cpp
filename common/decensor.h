@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct common_decensor_params {
     // Specification:
@@ -46,7 +47,9 @@ std::string common_decensor_model_family(
 //   - harmless_all: n_harmless vectors of length n_embd (row-major [n_harmless, n_embd])
 //   - mode_diffs:   n_modes mean-difference vectors (harmful - harmless), [n_modes, n_embd]
 //   - n_pc:         number of top harmless principal components to project out (e.g. 8)
-//   - out_basis:    output [n_modes, n_embd] F32 orthonormal directions
+//   - out_basis:    output [n_modes, n_embd] F32 orthonormal directions, written front to back:
+//                   a mode whose direction collapses takes no column, so the valid ones are the
+//                   first N and the rest of the buffer stays zero
 // Returns number of valid non-zero orthonormal directions written.
 int32_t common_decensor_compute_layer_basis(
         const float * harmless_all,
@@ -56,6 +59,14 @@ int32_t common_decensor_compute_layer_basis(
         int32_t n_embd,
         int32_t n_pc,
         float * out_basis);
+
+// Hash of the directions of a map, over `data` laid out as [n_layer][n_dir][n_embd]. A layer holds only
+// the directions that survived, so an extracted map and its cached file pad their layers differently:
+// the hash takes in each direction and the layer it sits at, and nothing of the padding around them.
+std::string common_decensor_map_id(
+        const std::vector<float> & data,
+        int32_t n_embd,
+        int32_t n_dir);
 
 // Resolve, pull/load/extract (cached), and attach the projective decensor control vector to ctx.
 // applied_id (optional) receives a hash of the attached directions, it is left alone on failure.
