@@ -2509,6 +2509,7 @@ static int test_moe_cache_release(const std::string & arch_filter, const size_t 
         { host_experts_overrides,     "uneven",    true,  3*cache_size, 0.0f,   2, true, true },
         { host_experts_overrides,     "large ub",  true,    cache_size, 0.0f, 256, false }, // can borrow the compute buffer
         { non_host_experts_overrides, "non-host",  false,   cache_size, 0.0f,   2, false },
+        { non_host_experts_overrides, "no share",  false,   cache_size, 0.5f,   2, false }, // the CPU cannot read the experts
     };
 
     size_t max_arch_name_length = 0;

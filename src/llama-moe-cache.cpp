@@ -22,6 +22,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -404,6 +405,7 @@ struct moe_cache_lru {
 
     // give the slots of an empty cache to the experts of layers ils in snap, the caller uploads them
     // without enough slots, the experts that victim() evicts first are left out
+    // with more slots, the most used of the other experts are added
     // returns the number of experts, they are in the first slots in the order of their keys
     int32_t refill(const llama_moe_cache_snapshot & snap, const std::vector<int32_t> & ils) {
         GGML_ASSERT(n_filled == 0);
@@ -418,6 +420,36 @@ struct moe_cache_lru {
                 }
             }
             n_keys += lists[c].size();
+        }
+
+        if (n_keys > 0 && n_keys < (size_t) n_slots) {
+            std::vector<bool> listed(crf.size(), false);
+            for (const auto & list : lists) {
+                for (int32_t key : list) {
+                    listed[key] = true;
+                }
+            }
+            auto age = [&](int32_t key) { return clock[key_layer(key)] - last_use[key]; };
+
+            std::vector<std::pair<float, int32_t>> other; // CRF at the current clock, key
+            for (int32_t il : ils) {
+                for (int32_t key = make_key(il, 0); key < make_key(il + 1, 0); ++key) {
+                    if (last_use[key] >= 0 && !listed[key]) {
+                        other.push_back({ crf[key]*decay(age(key)), key });
+                    }
+                }
+            }
+            std::sort(other.begin(), other.end(), std::greater<>());
+            other.resize(std::min(other.size(), n_slots - n_keys));
+            lists.resize(n_class);
+            for (const auto & [_, key] : other) {
+                lists[class_of(key)].push_back(key);
+            }
+            n_keys += other.size();
+            // victim() expects the oldest first
+            for (auto & list : lists) {
+                std::stable_sort(list.begin(), list.end(), [&](int32_t a, int32_t b) { return age(a) > age(b); });
+            }
         }
 
         std::vector<size_t> first(lists.size(), 0); // of the keys that are kept
@@ -1439,7 +1471,7 @@ struct llama_moe_cache::impl {
 
         // with misses on the CPU, the n_zero slots after the cached ones stay zero: the device computes these misses as zero
         // one extra slot at the end, CUDA MMQ can read past the last expert
-        n_zero = cpu_share > 0.0f ? std::min<int32_t>(n_expert_used, 64) : 0;
+        n_zero = this->cpu_share > 0.0f ? std::min<int32_t>(n_expert_used, 64) : 0;
         auto alloc_size = [&](const group & g, int32_t n_slots) {
             const size_t alignment = ggml_backend_buft_get_alignment(devices[g.id].buft);
             size_t res = 0;
@@ -1503,7 +1535,7 @@ struct llama_moe_cache::impl {
         }
 
         // within a device the budget is split by the size of the experts, so each group caches the same fraction of its experts
-        cpu_share_q = (uint32_t) std::lround(cpu_share*65536.0f);
+        cpu_share_q = (uint32_t) std::lround(this->cpu_share*65536.0f);
         if (const char * path = getenv("LLAMA_MOE_CACHE_TRACE"); path != nullptr && *path != '\0') {
             trace = fopen(path, "wb");
             if (trace == nullptr) {
@@ -1780,7 +1812,7 @@ struct llama_moe_cache::impl {
                 continue;
             }
             LLAMA_LOG_INFO("%s: %10s MoE cache size = %8.2f MiB for %.2f MiB of host experts, %.0f%% of the misses on the CPU\n", __func__,
-                ggml_backend_buft_name(d.buft), d.buf_size/1024.0/1024.0, d.host_bytes/1024.0/1024.0, 100.0*cpu_share);
+                ggml_backend_buft_name(d.buft), d.buf_size/1024.0/1024.0, d.host_bytes/1024.0/1024.0, 100.0*this->cpu_share);
             for (const group & g : groups) {
                 if (g.id == (int32_t) id) {
                     LLAMA_LOG_INFO("%s: %2zu layers, %s: %5d slots (%.1f%%, %.1f tokens worth)\n", __func__,
