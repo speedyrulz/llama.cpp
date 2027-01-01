@@ -2047,9 +2047,16 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     pimpl->samplers.resize(cparams.n_seq_max);
     pimpl->samplers_seq_config.resize(cparams.n_seq_max);
 
-    for (int i = 0; i < (int) cparams.n_seq_max; ++i) {
-        pimpl->samplers[i].reset(common_sampler_init(model, params.sampling));
-        pimpl->samplers_seq_config[i] = { i, common_sampler_get(pimpl->samplers[i].get()) };
+    try {
+        for (int i = 0; i < (int) cparams.n_seq_max; ++i) {
+            pimpl->samplers[i].reset(common_sampler_init(model, params.sampling));
+            pimpl->samplers_seq_config[i] = { i, common_sampler_get(pimpl->samplers[i].get()) };
+        }
+    } catch (const std::exception & e) {
+        COM_ERR("failed to create the samplers: %s\n", e.what());
+        pimpl->samplers.clear();
+        pimpl->samplers_seq_config.clear();
+        return;
     }
 
     if (params.sampling.backend_sampling) {
