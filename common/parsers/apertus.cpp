@@ -125,8 +125,16 @@ common_chat_params apertus_1_5_dialect::init(
 
         auto reasoning = p.eps();
         if (extract_reasoning) {
-            reasoning = p.optional(
-                p.literal(INNER_START) + p.reasoning(p.until(INNER_END)) + p.literal(INNER_END));
+            if (has_tools && !has_response_format) {
+                // the template does not close the thinking before a tool call
+                const std::string call_start = TOOLS_START + "[";
+                reasoning = p.optional(
+                    p.literal(INNER_START) + p.reasoning(p.until_one_of({ INNER_END, call_start })) +
+                    p.choice({ p.literal(INNER_END), p.peek(p.literal(call_start)) }));
+            } else {
+                reasoning = p.optional(
+                    p.literal(INNER_START) + p.reasoning(p.until(INNER_END)) + p.literal(INNER_END));
+            }
         }
 
         if (has_response_format) {

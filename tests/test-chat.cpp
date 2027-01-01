@@ -6994,6 +6994,21 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .expect_reconstruction()
             .run();
 
+        // The template does not close the thinking before a tool call.
+        tst.test("<|inner_prefix|>I'm\nthinking<|tools_prefix|>[{\"special_function\": {\"arg1\": 1}}]<|tools_suffix|>")
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .enable_thinking(true)
+            .tools({ special_function_tool })
+            .expect(message_with_tool_calls_and_reasoning("special_function", "{\"arg1\":1}", "I'm\nthinking"))
+            .run();
+
+        tst.test("<|inner_prefix|>I'm\nthinking<|inner_suffix|><|tools_prefix|>[{\"special_function\": {\"arg1\": 1}}]<|tools_suffix|>")
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .enable_thinking(true)
+            .tools({ special_function_tool })
+            .expect(message_with_tool_calls_and_reasoning("special_function", "{\"arg1\":1}", "I'm\nthinking"))
+            .run();
+
         // Recover complete tool-call JSON when the closing marker is missing.
         tst.test("<|tools_prefix|>[{\"special_function\": {\"arg1\": 1}}]")
             .tools({ special_function_tool })
