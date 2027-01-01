@@ -75,5 +75,6 @@ In the C API, `llama_set_adapter_cvec_scale()` changes the strength of a loaded 
 - If you give `--control-vector`, `--decensor` is skipped (with a warning): the two use the same slot.
 - If the map cannot be loaded, applied or extracted, the model runs without it (warning in the log). A map has to match the embedding size of the model; a map from `pull:FAMILY` is not checked against the exact model beyond that.
 - A cached map is made from the built-in prompts of the file `common/decensor.cpp`. The key of the cache has a version string, so a change of the extraction does not reuse old maps.
+- A map holds no zero direction. A mode whose direction collapses at a layer takes no column there, and a layer whose every mode collapsed is left out of the file, so the number of directions can differ from layer to layer. llama.cpp reads such a file either way; other runtimes that read llama.cpp control vectors can refuse a file with a zero column.
 - The compatibility check of the saved prompt states of `llama-server` includes the map and the strength: a state that was made with another map or strength, or without one, is not read back.
 - The effect depends on the model and on the strength. Try `--decensor-strength` values below and above 1.0 for your model.

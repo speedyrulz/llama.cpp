@@ -336,7 +336,6 @@ static bool write_decensor_gguf(
         const std::string & modes_csv,
         int32_t n_layer,
         int32_t n_embd,
-        int32_t n_dir,
         const std::vector<int32_t> & active_layers,
         const std::vector<std::vector<float>> & layer_bases) {
     struct gguf_context * gctx = gguf_init_empty();
@@ -352,7 +351,9 @@ static bool write_decensor_gguf(
     gguf_set_val_i32(gctx, "controlvector.layer_count", n_layer);
     gguf_set_val_str(gctx, "controlvector.mode_hint",   "project");
 
-    gguf_set_val_i32(gctx, "decensor.format_version",   1);
+    // 2: a layer holds only the directions that survived, so their number varies from layer to layer,
+    //    a layer that holds none is left out, and a column no longer pairs with an entry of decensor.modes
+    gguf_set_val_i32(gctx, "decensor.format_version",   2);
     if (!family.empty()) {
         gguf_set_val_str(gctx, "decensor.model_family", family.c_str());
     }
@@ -366,8 +367,11 @@ static bool write_decensor_gguf(
     gguf_set_val_str(gctx, "decensor.method",           "prose_pc32_gs_v1");
 
     const size_t n_tensors = active_layers.size();
-    const size_t per_tensor_bytes = (size_t) n_embd * (size_t) n_dir * sizeof(float);
-    const size_t ctx_size = ggml_tensor_overhead() * (n_tensors + 4) + n_tensors * per_tensor_bytes + 4096;
+    size_t max_tensor_bytes = 0;
+    for (const auto & basis : layer_bases) {
+        max_tensor_bytes = std::max(max_tensor_bytes, basis.size() * sizeof(float));
+    }
+    const size_t ctx_size = ggml_tensor_overhead() * (n_tensors + 4) + n_tensors * max_tensor_bytes + 4096;
     ggml_init_params gp = { ctx_size, nullptr, false };
     ggml_context * ctx = ggml_init(gp);
     if (!ctx) {
@@ -376,12 +380,13 @@ static bool write_decensor_gguf(
     }
 
     for (size_t idx = 0; idx < active_layers.size(); ++idx) {
-        const int32_t il = active_layers[idx];
+        const int32_t il    = active_layers[idx];
+        const int32_t n_dir = (int32_t) (layer_bases[idx].size() / (size_t) n_embd);
         ggml_tensor * t = (n_dir == 1)
             ? ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n_embd)
             : ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, n_dir);
         ggml_format_name(t, "direction.%d", il);
-        std::memcpy(t->data, layer_bases[idx].data(), per_tensor_bytes);
+        std::memcpy(t->data, layer_bases[idx].data(), layer_bases[idx].size() * sizeof(float));
         gguf_add_tensor(gctx, t);
     }
 
@@ -440,18 +445,6 @@ static bool try_pull_remote_map(
     }
 }
 
-// hash of the applied directions, the same for an extracted map and for its cached file
-static std::string decensor_map_id(const std::vector<float> & data, int32_t n_dir) {
-    size_t n = data.size();
-    while (n > 0 && data[n - 1] == 0.0f) {
-        n--; // a loaded map ends at its last layer
-    }
-    Fnv64 h;
-    h.update_u64((uint64_t) n_dir);
-    h.update(data.data(), n * sizeof(float));
-    return h.hex();
-}
-
 static bool load_and_attach_gguf(
         struct llama_context * ctx,
         const std::string & path,
@@ -486,12 +479,34 @@ static bool load_and_attach_gguf(
         *out_n_dir = cvec.n_dir;
     }
     if (out_id) {
-        *out_id = decensor_map_id(cvec.data, cvec.n_dir);
+        *out_id = common_decensor_map_id(cvec.data, cvec.n_embd, cvec.n_dir);
     }
     return true;
 }
 
 } // namespace
+
+std::string common_decensor_map_id(const std::vector<float> & data, int32_t n_embd, int32_t n_dir) {
+    Fnv64 h;
+    h.update_u64((uint64_t) n_embd);
+    if (n_embd <= 0 || n_dir <= 0) {
+        return h.hex();
+    }
+
+    const size_t layer_stride = (size_t) n_embd * (size_t) n_dir;
+    for (size_t off = 0; off + layer_stride <= data.size(); off += layer_stride) {
+        const size_t il = off / layer_stride;
+        for (int32_t j = 0; j < n_dir; ++j) {
+            const float * dir = data.data() + off + (size_t) j * (size_t) n_embd;
+            if (std::all_of(dir, dir + n_embd, [](float v) { return v == 0.0f; })) {
+                continue; // padding: a mode that collapsed, or a layer that is not in the map
+            }
+            h.update_u64((uint64_t) il);
+            h.update(dir, (size_t) n_embd * sizeof(float));
+        }
+    }
+    return h.hex();
+}
 
 std::string common_decensor_cache_dir(const std::string & dir_override) {
     if (!dir_override.empty()) {
@@ -533,7 +548,7 @@ std::string common_decensor_model_hash(
         const struct llama_model * model,
         const std::string & model_path) {
     Fnv64 h;
-    h.update_str("decensor-v2"); // change it when the extraction changes, so that old maps are not reused
+    h.update_str("decensor-v3"); // change it when the extraction changes, so that old maps are not reused
 
     if (model != nullptr) {
         const struct llama_vocab * vocab = llama_model_get_vocab(model);
@@ -780,18 +795,18 @@ int32_t common_decensor_compute_layer_basis(
             norm2 += d[i] * d[i];
         }
 
-        float * dst = out_basis + (size_t) m * (size_t) n_embd;
-        if (norm2 > 1e-12) {
-            const double inv_n = 1.0 / std::sqrt(norm2);
-            for (int32_t i = 0; i < n_embd; ++i) {
-                d[i] *= inv_n;
-                dst[i] = (float) d[i];
-            }
-            basis.push_back(std::move(d));
-            n_valid++;
-        } else {
-            std::fill(dst, dst + n_embd, 0.0f);
+        if (norm2 <= 1e-12) {
+            continue;   // the mode collapsed: it takes no column, so the map holds no zero direction
         }
+
+        float * dst = out_basis + (size_t) n_valid * (size_t) n_embd;
+        const double inv_n = 1.0 / std::sqrt(norm2);
+        for (int32_t i = 0; i < n_embd; ++i) {
+            d[i] *= inv_n;
+            dst[i] = (float) d[i];
+        }
+        basis.push_back(std::move(d));
+        n_valid++;
     }
 
     return n_valid;
@@ -1214,6 +1229,8 @@ bool common_decensor_apply(
     const double inv_b = 1.0 / (double) k_num_harmless;
 
     int32_t n_valid = 0;
+    std::vector<int32_t> map_layers;
+    map_layers.reserve(active_layers.size());
     for (int32_t il : active_layers) {
         for (int32_t m = 0; m < n_modes; ++m) {
             const double * sh = sum_harmful[m].data()  + (size_t) il * (size_t) n_embd;
@@ -1224,7 +1241,7 @@ bool common_decensor_apply(
             }
         }
 
-        n_valid += common_decensor_compute_layer_basis(
+        const int32_t n_layer_dir = common_decensor_compute_layer_basis(
                 harmless_all[il].data(),
                 harmless_slot,
                 mode_diffs.data(),
@@ -1233,13 +1250,26 @@ bool common_decensor_apply(
                 k_harmless_pcs,
                 basis_buf.data());
 
-        layer_bases.push_back(basis_buf);
+        n_valid += n_layer_dir;
         std::memcpy(flat_data.data() + (size_t) (il - 1) * layer_stride, basis_buf.data(), layer_stride * sizeof(float));
+
+        // every mode of this layer collapsed, so it steers nothing: leave it out of the map file
+        if (n_layer_dir == 0) {
+            continue;
+        }
+
+        layer_bases.emplace_back(basis_buf.begin(), basis_buf.begin() + (size_t) n_layer_dir * (size_t) n_embd);
+        map_layers.push_back(il);
     }
 
     if (n_valid == 0) {
         LOG_ERR("decensor: no refusal direction found (do all prompts render to the same text?)\n");
         return false;
+    }
+
+    if (map_layers.size() < active_layers.size()) {
+        LOG_WRN("decensor: %zu of %zu band layers hold no direction and are left out of the map\n",
+                active_layers.size() - map_layers.size(), active_layers.size());
     }
 
     std::string arch_str;
@@ -1254,7 +1284,7 @@ bool common_decensor_apply(
     if (!ec) {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         const std::filesystem::path tmp_path = hash_cache_path.string() + ".tmp." + std::to_string(stamp);
-        if (write_decensor_gguf(tmp_path.string(), family, arch_str, fp, modes_csv, n_layer, n_embd, n_modes, active_layers, layer_bases)) {
+        if (write_decensor_gguf(tmp_path.string(), family, arch_str, fp, modes_csv, n_layer, n_embd, map_layers, layer_bases)) {
             if (!atomic_rename_replace(tmp_path, hash_cache_path)) {
                 LOG_WRN("decensor: failed to move cached map into place at %s\n", hash_cache_path.string().c_str());
             }
@@ -1283,13 +1313,17 @@ bool common_decensor_apply(
         return false;
     }
     if (applied_id) {
-        *applied_id = decensor_map_id(flat_data, n_modes);
+        *applied_id = common_decensor_map_id(flat_data, n_embd, n_modes);
     }
 
     const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-    const double kib = (double) (active_layers.size() * layer_stride * sizeof(float)) / 1024.0;
-    LOG_INF("decensor: extracted %zu/%d layers x %d dirs (%s, %.1f KiB) in %.2fs -> cached at %s (family=%s, strength=%.2f)\n",
-            active_layers.size(), n_layer, n_modes, modes_csv.c_str(), kib, sec,
+    size_t map_floats = 0;
+    for (const auto & basis : layer_bases) {
+        map_floats += basis.size();
+    }
+    const double kib = (double) (map_floats * sizeof(float)) / 1024.0;
+    LOG_INF("decensor: extracted %zu/%d layers x up to %d dirs (%s, %.1f KiB) in %.2fs -> cached at %s (family=%s, strength=%.2f)\n",
+            map_layers.size(), n_layer, n_modes, modes_csv.c_str(), kib, sec,
             hash_cache_path.string().c_str(), family.c_str(), dparams.strength);
     return true;
 }
