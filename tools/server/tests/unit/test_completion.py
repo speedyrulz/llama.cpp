@@ -1032,6 +1032,26 @@ def test_completion_penalty_window_limited_to_context(field, fields):
         assert res.body["generation_settings"][field] == expected
 
 
+@pytest.mark.parametrize("n", [1, 2])
+def test_completion_usage_prompt_array(n):
+    global server
+    server.start()
+
+    def usage(prompt):
+        res = server.make_request("POST", "/v1/completions", data={"prompt": prompt, "max_tokens": 4, "n": n, "ignore_eos": True, "cache_prompt": False})
+        assert res.status_code == 200
+        return res.body["usage"]
+
+    prompts = ["Once", "Once upon a time there was a little girl"]
+    single = [usage(p) for p in prompts]
+    assert single[0]["prompt_tokens"] != single[1]["prompt_tokens"]
+    res = usage(prompts)
+    assert res["prompt_tokens"] == sum(u["prompt_tokens"] for u in single)
+    assert res["completion_tokens"] == 4 * n * len(prompts)
+    assert res["total_tokens"] == res["prompt_tokens"] + res["completion_tokens"]
+    assert res["prompt_tokens_details"]["cached_tokens"] == 0
+
+
 def test_completion_multipart_invalid_utf8():
     global server
     server.start()

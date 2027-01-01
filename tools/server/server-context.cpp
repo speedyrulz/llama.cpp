@@ -6144,6 +6144,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
     }
 
     int32_t sse_ping_interval = params.sse_ping_interval;
+    int32_t n_cmpl            = 1;
 
     try {
         std::vector<server_task> tasks;
@@ -6200,6 +6201,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
             task.id_slot = json_value(data, "id_slot", -1);
             sse_ping_interval = task.params.sse_ping_interval;
+            n_cmpl            = task.params.n_cmpl;
 
             // OAI-compat
             task.params.res_type          = res_type;
@@ -6251,13 +6253,22 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                     choices.push_back(std::move(arr[i]["choices"][0]));
                 }
 
-                // OAI counts generated tokens across all choices
+                // OAI counts generated tokens across all choices, and each prompt once
                 int64_t n_completion_tokens = 0;
-                for (auto & item : arr) {
-                    n_completion_tokens += item["usage"]["completion_tokens"].get<int64_t>();
+                int64_t n_prompt_tokens     = 0;
+                int64_t n_cached_tokens     = 0;
+                for (size_t i = 0; i < arr.size(); i++) {
+                    const json & item = arr[i]["usage"];
+                    n_completion_tokens += item["completion_tokens"].get<int64_t>();
+                    if (i % n_cmpl == 0) {
+                        n_prompt_tokens += item["prompt_tokens"].get<int64_t>();
+                        n_cached_tokens += item["prompt_tokens_details"]["cached_tokens"].get<int64_t>();
+                    }
                 }
                 usage["completion_tokens"] = n_completion_tokens;
-                usage["total_tokens"]      = usage["prompt_tokens"].get<int64_t>() + n_completion_tokens;
+                usage["prompt_tokens"]     = n_prompt_tokens;
+                usage["total_tokens"]      = n_prompt_tokens + n_completion_tokens;
+                usage["prompt_tokens_details"]["cached_tokens"] = n_cached_tokens;
 
                 res->ok(arr[0]);
             } else {
