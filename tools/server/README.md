@@ -1297,7 +1297,7 @@ If query param `?fail_on_no_slot=1` is set, this endpoint will respond with stat
 
 **Response format**
 
-`next_token` is an array with one object. A slot that was not used yet has only `id`, `n_ctx`, `speculative` and `is_processing`. `n_prompt_tokens_cache` is the number of prompt tokens that were reused from the cache.
+`next_token` is an array with one object. A slot that was not used yet has only `id`, `n_ctx`, `speculative` and `is_processing`. `n_prompt_tokens` is the number of tokens in the slot, and it includes the generated tokens. `n_prompt_tokens_cache` is the number of prompt tokens that were reused from the cache.
 
 <details>
 <summary>Example with 2 slots</summary>
@@ -1379,7 +1379,7 @@ If query param `?fail_on_no_slot=1` is set, this endpoint will respond with stat
     "n_ctx": 65536,
     "speculative": false,
     "is_processing": true,
-    "n_prompt_tokens": 5,
+    "n_prompt_tokens": 140,
     "n_prompt_tokens_processed": 5,
     "n_prompt_tokens_cache": 0,
     "params": {
