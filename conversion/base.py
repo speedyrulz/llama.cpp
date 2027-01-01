@@ -175,6 +175,9 @@ class ModelBase:
     mtp_only: bool = False
     no_mtp: bool = False
 
+    # weight files that the index names can be missing
+    weights_optional: bool = False
+
     # a single ComfyUI weights file to read instead of the files in dir_model; set by main() before instantiation
     weights_file: Path | None = None
     weights_file_indexed: bool = False
@@ -357,6 +360,9 @@ class ModelBase:
             weight_map = {}
 
         missing_parts = [p for p in part_names if not (self.dir_model / p).is_file()]
+        if missing_parts and self.weights_optional:
+            logger.info(f"gguf: no weights loaded, missing model files: {missing_parts}")
+            return {}
         if missing_parts:
             raise ValueError(f"Missing or incomplete model files: {missing_parts}")
 

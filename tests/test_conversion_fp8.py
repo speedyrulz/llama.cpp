@@ -1066,7 +1066,7 @@ class TestQwen4ExpPleScale(unittest.TestCase):
 class TestLoraConversion(unittest.TestCase):
     NAME = "model.layers.0.mlp.down_proj"
 
-    def convert(self, base_config=None, base_tensors=None, args=(), hf_quant_config=None, **adapter_config):
+    def convert(self, base_config=None, base_tensors=None, args=(), hf_quant_config=None, base_index=None, **adapter_config):
         generator = torch.Generator().manual_seed(0)
         self.lora_a = torch.randn(4, 8, generator=generator)
         self.lora_b = torch.randn(4, 4, generator=generator)
@@ -1086,6 +1086,8 @@ class TestLoraConversion(unittest.TestCase):
             }))
             if base_tensors:
                 save_file(base_tensors, str(base / "model.safetensors"))
+            if base_index:
+                (base / "model.safetensors.index.json").write_text(json.dumps({"weight_map": base_index}))
             if hf_quant_config:
                 (base / "hf_quant_config.json").write_text(json.dumps(hf_quant_config))
             (lora / "adapter_config.json").write_text(json.dumps({"r": 4, "lora_alpha": 8, **adapter_config}))
@@ -1142,6 +1144,12 @@ class TestLoraConversion(unittest.TestCase):
             for base_tensors in (None, {n: torch.ones(4) for n in tensors}):
                 with self.subTest(name, weights=base_tensors is not None):
                     self.convert({"architectures": [name], "moe_intermediate_size": 8, **config}, base_tensors)
+
+    def test_base_index_without_shards(self):
+        # DeepSeek V3.2 sets the state of its tensor filter in index_tensors
+        for name, config in (("LlamaForCausalLM", {}), ("DeepseekV32ForCausalLM", {"num_nextn_predict_layers": 1, "moe_intermediate_size": 8})):
+            with self.subTest(name):
+                self.convert({"architectures": [name], **config}, base_index={"model.norm.weight": "model-00001-of-00002.safetensors"})
 
     def test_base_with_engram(self):
         self.convert({"architectures": ["HYV4FlashForCausalLM"], "moe_intermediate_size": 8, "layer_types": ["sparse_attention"], "engram_layer_ids": [1]})

@@ -14,10 +14,12 @@ from pathlib import Path
 import tempfile
 import traceback
 import unittest
+from unittest.mock import patch
 
 import torch
 from safetensors.torch import save_file
 
+import convert_hf_to_gguf
 from conversion.base import gguf
 from conversion.llama import LlamaModel
 
@@ -57,6 +59,17 @@ class TestConversionErrors(unittest.TestCase):
             traceback.clear_frames(cm.exception.__traceback__)
             self.assertIn("Missing or incomplete model files", str(cm.exception))
             self.assertIn("model-00002-of-00002.safetensors", str(cm.exception))
+
+    def test_vocab_only_without_shards(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "config.json").write_text(json.dumps(HPARAMS))
+            (path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {NAMES[0]: "model-00001-of-00002.safetensors"}}))
+            with patch("sys.argv", ["convert_hf_to_gguf.py", "--vocab-only", "--outfile", str(path / "out.gguf"), str(path)]), \
+                    patch.object(LlamaModel, "weights_optional", False), patch.object(LlamaModel, "set_vocab", autospec=True) as set_vocab:
+                convert_hf_to_gguf.main()
+            set_vocab.assert_called_once()
+            self.assertTrue((path / "out.gguf").is_file())
 
     def test_all_shards_present(self):
         with tempfile.TemporaryDirectory() as directory:
