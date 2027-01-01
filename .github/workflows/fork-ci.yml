@@ -54,7 +54,7 @@ jobs:
           cache-dependency-path: requirements/*.txt
 
       - name: Python dependencies
-        run: pip install -r requirements/requirements-convert_hf_to_gguf.txt
+        run: pip install -r requirements/requirements-convert_hf_to_gguf.txt -r requirements/requirements-compare-llama-bench.txt
 
       - name: Restore ccache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -198,3 +198,47 @@ jobs:
         with:
           path: .hf-cache
           key: hf-server-${{ hashFiles('tools/server/tests/utils.py') }}
+
+  ui:
+    if: ${{ github.repository == 'speedyrulz/llama.cpp' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # same as in ui.yml, without it the client tests keep every finished file in memory
+      VITEST_CHROMIUM_GC_DISK_THRESHOLD_GB: 1048576
+    defaults:
+      run:
+        working-directory: ui/apps/chat
+
+    steps:
+      - name: Clone
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Node setup
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      # the type check also reads the demo harness, which has its own packages
+      - name: Dependencies
+        run: |
+          npm ci
+          npm ci --prefix ../../lib/demo
+
+      - name: Type check
+        run: npm run check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm run test:unit -- --run
+
+      - name: Install browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Client tests
+        run: npm run test:client -- --run
