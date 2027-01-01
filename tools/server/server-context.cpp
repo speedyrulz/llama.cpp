@@ -6544,6 +6544,11 @@ json server_routes::get_model_info() const {
     return get_res_model_info(*meta);
 }
 
+static bool has_invalid_token(const llama_vocab * vocab, const llama_tokens & tokens) {
+    const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+    return std::any_of(tokens.begin(), tokens.end(), [&](llama_token token) { return token < 0 || token >= n_vocab; });
+}
+
 // body of /tts and /v1/audio/speech; multipart form fields arrive as strings, the numeric and boolean params get their types back
 static json parse_tts_body(const server_http_req & req) {
     json body = json::parse(req.body);
@@ -6881,14 +6886,17 @@ void server_routes::init_routes() {
         if (data.contains("prompt") && !data.at("prompt").is_string()) {
             // prompt is optional
             res->error(format_error_response("\"prompt\" must be a string", ERROR_TYPE_INVALID_REQUEST));
+            return res;
         }
 
         if (!data.contains("input_prefix")) {
             res->error(format_error_response("\"input_prefix\" is required", ERROR_TYPE_INVALID_REQUEST));
+            return res;
         }
 
         if (!data.contains("input_suffix")) {
             res->error(format_error_response("\"input_suffix\" is required", ERROR_TYPE_INVALID_REQUEST));
+            return res;
         }
 
         if (data.contains("input_extra") && !data.at("input_extra").is_array()) {
@@ -7386,6 +7394,10 @@ void server_routes::init_routes() {
             const bool with_pieces = json_value(body, "with_pieces", false);
 
             llama_tokens tokens = tokenize_mixed(ctx_server.vocab, body.at("content"), add_special, parse_special);
+            if (has_invalid_token(ctx_server.vocab, tokens)) {
+                res->error(format_error_response("\"content\" contains an invalid token id", ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
 
             if (with_pieces) {
                 for (const auto& token : tokens) {
@@ -7424,12 +7436,9 @@ void server_routes::init_routes() {
         std::string content;
         if (body.count("tokens") != 0) {
             const llama_tokens tokens = body.at("tokens").get<llama_tokens>();
-            const int32_t n_vocab = llama_vocab_n_tokens(ctx_server.vocab);
-            for (const llama_token token : tokens) {
-                if (token < 0 || token >= n_vocab) {
-                    res->error(format_error_response("\"tokens\" contains an invalid token id", ERROR_TYPE_INVALID_REQUEST));
-                    return res;
-                }
+            if (has_invalid_token(ctx_server.vocab, tokens)) {
+                res->error(format_error_response("\"tokens\" contains an invalid token id", ERROR_TYPE_INVALID_REQUEST));
+                return res;
             }
             content = tokens_to_str(ctx_server.vocab, tokens);
         }

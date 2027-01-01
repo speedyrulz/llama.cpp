@@ -59,6 +59,20 @@ def test_invalid_input_extra_req(input_extra):
     assert "error" in res.body
 
 
+@pytest.mark.parametrize("fields,message", [
+    ({"prompt": 123}, '"prompt" must be a string'),
+    ({"input_prefix": None}, '"input_prefix" is required'),
+    ({"input_suffix": None}, '"input_suffix" is required'),
+])
+def test_invalid_fields_req(fields, message):
+    global server
+    server.start()
+    data = {"input_prefix": "a", "input_suffix": "b", "prompt": "c", "n_predict": 2, **fields}
+    res = server.make_request("POST", "/infill", data={k: v for k, v in data.items() if v is not None})
+    assert res.status_code == 400
+    assert message in res.body["error"]["message"]
+
+
 @pytest.mark.skipif(not is_slow_test_allowed(), reason="skipping slow test")
 def test_with_qwen_model():
     global server

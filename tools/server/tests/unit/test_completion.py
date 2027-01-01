@@ -996,3 +996,11 @@ def test_completion_n_cmpl_split_batch():
         ])
         assert [r.status_code for r in results] == [200, 200, 200]
         assert results[2].body[0]["content"] == results[2].body[1]["content"]
+
+
+def test_completion_multipart_invalid_utf8():
+    global server
+    server.start()
+    res = requests.post(server.make_url("/completion"), files={"prompt": (None, b"caf\xe9")}, timeout=DEFAULT_REQUEST_TIMEOUT)
+    assert res.status_code == 200
+    assert res.json()["prompt"].endswith("caf\ufffd")

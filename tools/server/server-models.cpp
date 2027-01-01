@@ -1939,10 +1939,10 @@ bool server_models::remove(const std::string & name) {
 
     auto it = mapping.find(name);
     if (it == mapping.end()) {
-        throw std::runtime_error("model name=" + name + " is not found");
+        throw std::invalid_argument("model name=" + name + " is not found");
     }
     if (it->second.meta.source != SERVER_MODEL_SOURCE_CACHE) {
-        throw std::runtime_error("model name=" + name + " is not removable (not from cache)");
+        throw std::invalid_argument("model name=" + name + " is not removable (not from cache)");
     }
 
     if (it->second.meta.status == SERVER_MODEL_STATUS_DOWNLOADING) {
