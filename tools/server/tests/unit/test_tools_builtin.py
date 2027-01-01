@@ -130,6 +130,11 @@ def test_tools_builtin_grep_search_output_size(tmp_path):
     for identity in ["needle-049", "needle-050", "needle-051", "[context truncated]"]:
         assert identity in text
 
+    # the line prefixes count too
+    path.write_text("needle\n" + "\n" * 20000)
+    text = call_tool("grep_search", {"path": str(tmp_path), "pattern": "needle", "context_lines": 1000000})["plain_text_response"]
+    assert len(text) < 20000
+
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs the regex matcher of libstdc++")
 def test_tools_builtin_grep_search_slow_pattern(tmp_path):

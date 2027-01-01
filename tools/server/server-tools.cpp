@@ -1771,7 +1771,7 @@ struct server_tool_grep_search : server_tool {
                         if (j < 0 || j >= (long) lines.size()) continue;
                         ctx_start = std::min(ctx_start, j);
                         ctx_end   = std::max(ctx_end,   j);
-                        n_ctx    += std::min(lines[j].size(), SERVER_TOOL_GREP_SEARCH_MAX_LINE_SIZE) + display_path.size();
+                        n_ctx    += std::min(lines[j].size(), SERVER_TOOL_GREP_SEARCH_MAX_LINE_SIZE) + display_path.size() + 10;
                     }
                 }
 
