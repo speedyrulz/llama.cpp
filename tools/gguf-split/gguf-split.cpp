@@ -642,13 +642,18 @@ int main(int argc, const char ** argv) {
     split_params params;
     split_params_parse(argc, argv, params);
 
-    switch (params.operation) {
-        case OP_SPLIT: gguf_split(params);
-            break;
-        case OP_MERGE: gguf_merge(params);
-            break;
-        default: split_print_usage(argv[0]);
-            exit(EXIT_FAILURE);
+    try {
+        switch (params.operation) {
+            case OP_SPLIT: gguf_split(params);
+                break;
+            case OP_MERGE: gguf_merge(params);
+                break;
+            default: split_print_usage(argv[0]);
+                exit(EXIT_FAILURE);
+        }
+    } catch (const std::ios_base::failure & e) {
+        fprintf(stderr, "\nerror: failed to write the output: %s (is the disk full?)\n", e.what());
+        return EXIT_FAILURE;
     }
 
     return 0;
