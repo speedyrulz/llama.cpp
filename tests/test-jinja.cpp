@@ -443,6 +443,32 @@ static void test_loops(testing & t) {
         "[123]"
     );
 
+    test_template(t, "loop object captured by a call block",
+        "{% macro m() %}{{ caller() }}{% endmacro %}{% for i in items %}{% call m() %}{{ loop.index }}{% endcall %}{{ loop.index0 }}{% endfor %}",
+        {{"items", json::array({"a", "b", "c"})}},
+        "102132"
+    );
+
+    if (!g_python_mode) { // jinja2 updates the stored object and does not allow new keys
+        test_template(t, "stored loop object keeps its values",
+            "{% set ns = namespace(prev=none) %}{% for i in items %}{% if ns.prev %}{{ ns.prev.index }}{{ ns.prev.last }}{{ loop.index }} {% endif %}{% set ns.prev = loop %}{% endfor %}",
+            {{"items", json::array({"a", "b", "c"})}},
+            "1False2 2False3 "
+        );
+
+        test_template(t, "a key added to the loop object is gone in the next iteration",
+            "{% for i in items %}{{ loop.x }}{{ loop.index }}{% set loop.x = 'x' %}{{ loop.x }}{% endfor %}",
+            {{"items", json::array({"a", "b"})}},
+            "1x2x"
+        );
+    }
+
+    test_template(t, "nested loops: index0, previtem and nextitem",
+        "{% for i in items %}{% for j in items %}{{ loop.previtem }}{{ loop.index0 }}{{ loop.nextitem }},{% endfor %}{{ loop.previtem }}{{ loop.index0 }}{{ loop.nextitem }};{% endfor %}",
+        {{"items", json::array({"a", "b", "c"})}},
+        "0b,a1c,b2,0b;0b,a1c,b2,a1c;0b,a1c,b2,b2;"
+    );
+
     test_template(t, "text in an if body before continue",
         "{% for i in items %}{% if i == 2 %}two{% continue %}{% endif %}{{ i }}{% endfor %}",
         {{"items", json::array({1, 2, 3})}},
