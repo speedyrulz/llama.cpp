@@ -124,6 +124,11 @@ value identifier::execute_impl(context & ctx) const {
     return mk_val<value_undefined>(val);
 }
 
+value output_statement::execute_impl(context & ctx) const {
+    value res = val->execute(ctx);
+    return is_val<value_array>(res) || is_val<value_object>(res) ? value_to_output_string(ctx, res) : res;
+}
+
 value object_literal::execute_impl(context & ctx) const {
     auto obj = mk_val<value_object>();
     for (const auto & pair : val) {

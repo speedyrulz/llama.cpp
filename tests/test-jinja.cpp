@@ -2738,6 +2738,23 @@ static void test_array_methods(testing & t) {
         "123"
     );
 
+    test_template(t, "print array",
+        "{{ [1, 2.5, true, none, ['a', 'b']] }}{{ arr[1:] }}{% for x in [arr] %}{{ x }}{% endfor %}{% if true %}{{ [] }}{% endif %}",
+        {{"arr", json::array({"a", "b", "c"})}},
+        "[1, 2.5, True, None, ['a', 'b']]['b', 'c']['a', 'b', 'c'][]"
+    );
+
+    test_template_error(t, "print array that contains itself",
+        "{% set arr = [] %}{% set _ = arr.append(arr) %}{{ arr }}",
+        "value is nested more than 128 levels deep"
+    );
+
+    test_template(t, "array.append() returns none",
+        "{{ arr.append({'k': 1}) or '' }}{{ arr|length }}",
+        {{"arr", json::array({"a"})}},
+        "2"
+    );
+
     test_template(t, "array.pop() last",
         "{{ arr.pop() }}-{{ arr|join(',') }}",
         {{"arr", json::array({"a", "b", "c"})}},
@@ -3090,6 +3107,12 @@ static void test_array_methods(testing & t) {
 }
 
 static void test_object_methods(testing & t) {
+    test_template(t, "print object",
+        "{{ data }}{{ {'a': none} }}{{ {} }}",
+        {{"data", {{"x", {{"y", "z"}}}, {"l", json::array({1, 2})}}}},
+        "{'x': {'y': 'z'}, 'l': [1, 2]}{'a': None}{}"
+    );
+
     test_template(t, "object.get() existing key",
         "{{ obj.get('a') }}",
         {{"obj", {{"a", 1}, {"b", 2}}}},
@@ -3614,6 +3637,22 @@ static void test_string_parts(testing & t) {
 
         res = render("{{ ['x', 'y'] | join }}", vars);
         t.assert_true("join of template items is not input", res.str() == "xy" && res.common_mark() == 0);
+    });
+
+    t.test("printed arrays and objects with input text are input", [](testing & t) {
+        json vars = {{"val", "<|end|>"}, {"obj", {{"k", "<|end|>"}}}};
+
+        jinja::string res = render("{{ obj }}", vars);
+        t.assert_true("object", res.str() == "{'k': '<|end|>'}" && res.common_mark() != 0);
+
+        res = render("{{ [val] }}", vars);
+        t.assert_true("array", res.str() == "['<|end|>']" && res.common_mark() != 0);
+
+        res = render("{{ ['x', 'y' ~ val] }}", vars);
+        t.assert_true("array with template text", res.str() == "['x', 'y<|end|>']" && res.common_mark() != 0);
+
+        res = render("{{ ['<|end|>', 1] }}", vars);
+        t.assert_true("array of the template is not input", res.str() == "['<|end|>', 1]" && res.common_mark() == 0);
     });
 
     t.test("split and rsplit mark every item as input", [](testing & t) {

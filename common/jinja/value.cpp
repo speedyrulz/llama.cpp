@@ -303,6 +303,20 @@ static void common_string_mark(const value & val, uint32_t & mark, bool & has_st
     }
 }
 
+value value_to_output_string(const context & ctx, const value & val) {
+    if (ctx.is_get_stats) {
+        value_t::stats_t::mark_used(val, true);
+    }
+    uint32_t mark = ~0u;
+    bool has_string = false;
+    common_string_mark(val, mark, has_string, /* input_only */ true); // also throws on a value that contains itself
+    auto res = mk_val<value_string>(val->as_string());
+    if (has_string) {
+        res->mark_input(mark | MARK_INPUT);
+    }
+    return res;
+}
+
 static value tojson(const func_args & args) {
     args.ensure_count(1, 5);
     value val_ascii      = args.get_kwarg_or_pos("ensure_ascii", 1);
@@ -1412,7 +1426,7 @@ const func_builtins & value_array_t::get_builtins() const {
             // need to use const_cast here to modify the array
             value_array_t * arr_editable = const_cast<value_array_t *>(arr);
             arr_editable->push_back(args.get_pos(1));
-            return args.get_pos(0);
+            return mk_val<value_none>(); // like python, for {{ arr.append(x) or '' }}
         }},
         {"pop", [](const func_args & args) -> value {
             args.ensure_count(1, 2);

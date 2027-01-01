@@ -123,8 +123,9 @@ private:
 
     statement_ptr parse_jinja_expression() {
         // Consume {{ }} tokens
+        size_t start_pos = current;
         expect(token::open_expression, "Expected {{");
-        auto result = parse_expression_sequence();
+        auto result = mk_stmt<output_statement>(start_pos, parse_expression_sequence());
         expect(token::close_expression, "Expected }}");
         return result;
     }

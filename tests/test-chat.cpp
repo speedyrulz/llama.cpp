@@ -9097,6 +9097,13 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .expect_reasoning("I'm thinking")
             .expect_content("Hello, world!\nWhat's up?")
             .run();
+
+        // array and object arguments of an earlier call are printed like in python
+        common_chat_templates_inputs inputs;
+        inputs.messages = { message_user, simple_assist_msg("", "", "fn", R"({"opts": {"key": "val"}, "lst": ["l1", 2]})"), message_user };
+        auto tmpls = read_templates("models/templates/openbmb-MiniCPM5-1B.jinja");
+        assert_contains(common_chat_templates_apply(tmpls.get(), inputs).prompt.str(),
+                        R"(<function name="fn"><param name="opts">{'key': 'val'}</param><param name="lst">['l1', 2]</param></function>)");
     }
 }
 
