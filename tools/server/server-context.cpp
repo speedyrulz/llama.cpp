@@ -1343,7 +1343,7 @@ private:
         size_t     configured = 0;     // bytes
         size_t     reclaimed  = 0;     // bytes of device memory
         bool       saved      = false; // --moe-cache-file was written before sleeping
-        bool       used       = false; // the context processed a batch of a slot, not for the HTTP threads
+        bool       used       = false; // a slot got a task since the load, not for the HTTP threads
         enum llama_moe_cache_state state = LLAMA_MOE_CACHE_STATE_DISABLED;
     } moe_cache;
 
@@ -1355,6 +1355,8 @@ private:
         const bool ok = llama_moe_cache_save_file(ctx_tgt, params_base.moe_cache_file.c_str());
         if (ok) {
             SRV_INF("MoE cache saved to '%s'\n", params_base.moe_cache_file.c_str());
+            std::lock_guard<std::mutex> lock(moe_cache.mutex);
+            moe_cache.saved = true;
         }
         return ok;
     }
@@ -2645,6 +2647,8 @@ private:
 
         // reset server kill-switch counter
         n_empty_consecutive = 0;
+
+        moe_cache.used = true;
 
         SLT_INF(slot, "processing task, is_child = %d\n", slot.task->is_child());
         return true;
@@ -5476,7 +5480,6 @@ private:
         // yield to the queue, so we can still handle metrics tasks while decoding
         // note: the sync is done here too, so that the wait is also covered by the yield
         int ret = 0;
-        moe_cache.used = true;
         queue_tasks.yield_to_queue([&]() {
             ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
             if (ret == 0 && has_output) {
