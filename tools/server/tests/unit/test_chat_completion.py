@@ -771,3 +771,17 @@ def test_chat_completion_malformed_field_is_client_error(field):
     })
     assert res.status_code == 400
     assert res.body["error"]["type"] == "invalid_request_error"
+
+
+@pytest.mark.parametrize("field", ["grammar", "reasoning_format"])
+def test_chat_completion_null_field_with_tools(field):
+    global server
+    server.jinja = True
+    server.start()
+    res = server.make_request("POST", "/chat/completions", data={
+        "max_tokens": 2,
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": [{"type": "function", "function": {"name": "test", "parameters": {"type": "object", "properties": {}}}}],
+        field: None,
+    })
+    assert res.status_code == 200

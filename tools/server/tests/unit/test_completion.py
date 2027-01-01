@@ -998,6 +998,20 @@ def test_completion_n_cmpl_split_batch():
         assert results[2].body[0]["content"] == results[2].body[1]["content"]
 
 
+@pytest.mark.parametrize("fields", [{}, {"grammar": None}, {"grammar": ""}])
+def test_completion_json_schema_with_empty_grammar(fields):
+    global server
+    server.start()
+    res = server.make_request("POST", "/completion", data={
+        "prompt": "Once upon a time",
+        "n_predict": 16,
+        "json_schema": {"const": "zq"},
+        **fields,
+    })
+    assert res.status_code == 200
+    assert res.body["content"] == '"zq"'
+
+
 def test_completion_multipart_invalid_utf8():
     global server
     server.start()
