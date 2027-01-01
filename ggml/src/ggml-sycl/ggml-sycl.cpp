@@ -8186,6 +8186,8 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
         case GGML_OP_ROPE_BACK:
             return op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16;
         case GGML_OP_IM2COL:
+            return (op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32) &&
+                   op->src[1]->type == GGML_TYPE_F32 && ggml_is_contiguous(op->src[1]);
         case GGML_OP_IM2COL_3D:
         case GGML_OP_UPSCALE:
             return true;
@@ -8244,6 +8246,7 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
             }
             return true;
         case GGML_OP_LEAKY_RELU:
+            return ggml_is_contiguous(op->src[0]);
         case GGML_OP_TIMESTEP_EMBEDDING:
         case GGML_OP_OPT_STEP_ADAMW:
         case GGML_OP_OPT_STEP_SGD:

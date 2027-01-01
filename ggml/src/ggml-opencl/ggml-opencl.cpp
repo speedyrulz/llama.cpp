@@ -2268,6 +2268,8 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
         case GGML_OP_SOLVE_TRI:
             return op->src[0]->type == GGML_TYPE_F32 && ggml_is_contiguous(op->src[0]);
         case GGML_OP_IM2COL:
+            return (op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32) &&
+                   op->src[1]->type == GGML_TYPE_F32 && ggml_is_contiguous(op->src[1]);
         case GGML_OP_IM2COL_3D:
             return op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32;
         case GGML_OP_COL2IM_1D:
