@@ -429,6 +429,21 @@ int main() {
         CHECK(nv == 2, "zero column skipped cleanly");
         CHECK(std::fabs(od[0] - 1.0f) < 1e-6f && std::fabs(od[2 * 64 + 5] + 1.0f) < 1e-6f, "non-zero columns normalized");
 
+        // a dependent direction must drop out and a small one must stay, whatever the length
+        for (const float len : { 1e-7f, 1.0f, 100.0f, 1000.0f }) {
+            std::mt19937 rng(7);
+            std::normal_distribution<float> nd(0.0f, len / 8.0f);
+            std::vector<float> dirs(64 * 3);
+            for (int i = 0; i < 64; ++i) {
+                dirs[0 * 64 + i] = nd(rng);
+                dirs[1 * 64 + i] = 3.0f * dirs[i];
+                dirs[2 * 64 + i] = nd(rng);
+            }
+            nv = llama_adapter_cvec::orthonormalize_layer(dirs.data(), 64, 3, 1.0f, od.data(), odt.data());
+            CHECK(nv == 2, "one dependent direction of three");
+            CHECK(dot_f32(&od[64], &od[64], 64) == 0.0, "the dependent direction is zero");
+        }
+
         std::printf("[PASS] backend=%s projective control vector tests\n", name);
         ggml_backend_free(be);
     }
