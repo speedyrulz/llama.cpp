@@ -145,7 +145,7 @@ static bool rpc_server_params_parse(int argc, char ** argv, rpc_server_params & 
         } else {
             fprintf(stderr, "error: unknown argument: %s\n", arg.c_str());
             print_usage(argc, argv, params);
-            exit(0);
+            exit(1);
         }
     }
     return true;
@@ -200,7 +200,13 @@ int main(int argc, char * argv[]) {
     ggml_backend_load_all();
 
     rpc_server_params params;
-    if (!rpc_server_params_parse(argc, argv, params)) {
+    bool params_ok = false;
+    try {
+        params_ok = rpc_server_params_parse(argc, argv, params);
+    } catch (const std::exception &) {
+        // a number that cannot be parsed
+    }
+    if (!params_ok) {
         fprintf(stderr, "Invalid parameters\n");
         return 1;
     }
@@ -248,5 +254,7 @@ int main(int argc, char * argv[]) {
     }
 
     start_server_fn(endpoint.c_str(), cache_dir, params.n_threads, devices.size(), devices.data());
-    return 0;
+
+    // the server only returns on an error
+    return 1;
 }
