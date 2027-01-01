@@ -339,6 +339,14 @@ def test_tools_builtin_exec_shell_command_timeout_ends_the_command():
     assert "done" not in res["plain_text_response"]
 
 
+def test_tools_builtin_exec_shell_command_always_has_a_timeout():
+    global server
+    server.start()
+
+    res = call_tool("exec_shell_command", {"command": COMMAND_OUTLIVING_THE_TIMEOUT, "timeout": 0})
+    assert "[exit due to timed out]" in res["plain_text_response"]
+
+
 def call_tool_in_conversation(name: str, params: dict) -> dict:
     return call_tool(name, params, headers={"X-Conversation-Id": f"{BACKGROUND_CONV_ID}::some/model"})
 
