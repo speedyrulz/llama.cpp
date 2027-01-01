@@ -42,7 +42,8 @@ static common_http_url common_http_parse_url(const std::string & url) {
     }
 
     auto rest = url.substr(scheme_end + 3);
-    auto at_pos = rest.find('@');
+    // the authority ends at the first of these, an '@' after it is part of the path or query (RFC 3986)
+    auto at_pos = rest.substr(0, rest.find_first_of("/?#")).rfind('@');
 
     if (at_pos != std::string::npos) {
         auto auth = rest.substr(0, at_pos);
@@ -56,14 +57,17 @@ static common_http_url common_http_parse_url(const std::string & url) {
         rest = rest.substr(at_pos + 1);
     }
 
-    auto slash_pos = rest.find('/');
+    // the fragment is not sent to the server
+    rest = rest.substr(0, rest.find('#'));
 
-    if (slash_pos != std::string::npos) {
-        parts.host = rest.substr(0, slash_pos);
-        parts.path = rest.substr(slash_pos);
-    } else {
-        parts.host = rest;
-        parts.path = "/";
+    auto path_pos = rest.find_first_of("/?");
+
+    parts.host = rest.substr(0, path_pos);
+    if (path_pos != std::string::npos) {
+        parts.path = rest.substr(path_pos);
+    }
+    if (parts.path.empty() || parts.path.front() == '?') {
+        parts.path.insert(0, "/");
     }
 
     // split the authority into host and optional port, a bracketed IPv6 literal keeps its inner colons (RFC 3986)
