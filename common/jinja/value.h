@@ -205,7 +205,7 @@ std::string value_to_json(const value & val, int indent = -1, const std::string_
 // text of an array or object printed by {{ }}, like python's str(); marked as input if any string inside is input
 value value_to_output_string(const value & val);
 
-// Note: only used for debugging purposes
+// like python's repr()
 std::string value_to_string_repr(const value & val);
 
 struct not_implemented_exception : public std::runtime_error {

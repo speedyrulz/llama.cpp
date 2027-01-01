@@ -3113,6 +3113,12 @@ static void test_object_methods(testing & t) {
         "{'x': {'y': 'z'}, 'l': [1, 2]}{'a': None}{}"
     );
 
+    test_template(t, "print strings in array",
+        "{{ data }}",
+        {{"data", json::array({"a\nb\t\x01", "C:\\dir", "it's", "say \"x\"", "it's \"x\"", "\xc3\xa9"})}},
+        "['a\\nb\\t\\x01', 'C:\\\\dir', \"it's\", 'say \"x\"', 'it\\'s \"x\"', '\xc3\xa9']"
+    );
+
     test_template(t, "object.get() existing key",
         "{{ obj.get('a') }}",
         {{"obj", {{"a", 1}, {"b", 2}}}},
