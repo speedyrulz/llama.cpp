@@ -79,6 +79,17 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure --timeout 900
 
+      # the MoE cache needs a device, an RPC server with a CPU device is enough
+      - name: Test the MoE cache
+        timeout-minutes: 15
+        env:
+          GGML_SCHED_DEBUG_REALLOC: 0 # the graphs of the cache reallocate
+          OMP_WAIT_POLICY: passive # the CPU backends of the test and of the RPC server share the cores
+        run: |
+          build/bin/ggml-rpc-server -H 127.0.0.1 -p 50052 -d CPU -t 1 &
+          timeout 30 bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/50052) 2>/dev/null; do sleep 0.5; done'
+          build/bin/test-llama-archs --rpc 127.0.0.1:50052 --moe-cache-release
+
   server:
     if: ${{ github.repository == 'speedyrulz/llama.cpp' }}
     runs-on: ubuntu-24.04
@@ -133,8 +144,8 @@ jobs:
       - name: Build
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGGML_NATIVE=OFF \
-            -DLLAMA_SANITIZE_ADDRESS=ON -DGGML_SANITIZE_ADDRESS=ON -DGGML_SCHED_NO_REALLOC=ON -DLLAMA_BUILD_UI=ON -DLLAMA_USE_PREBUILT_UI=OFF
-          cmake --build build -j $(nproc) --target llama-server llama-app
+            -DLLAMA_SANITIZE_ADDRESS=ON -DGGML_SANITIZE_ADDRESS=ON -DGGML_SCHED_NO_REALLOC=ON -DLLAMA_BUILD_UI=ON -DLLAMA_USE_PREBUILT_UI=OFF -DGGML_RPC=ON
+          cmake --build build -j $(nproc) --target llama-server llama-app ggml-rpc-server
 
       - name: Save ccache
         if: ${{ github.event_name == 'push' }}
@@ -153,6 +164,23 @@ jobs:
           mkdir -p tools/server/tests/tmp
           # with arguments, the script does not stop at the first failure
           tools/server/tests/tests.sh -v -m "not slow"
+
+      # the MoE cache needs a device, an RPC server with a CPU device is enough
+      - name: Test the MoE cache
+        timeout-minutes: 30
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MOE_CACHE_TESTS: 1
+          LLAMA_ARG_RPC: 127.0.0.1:50052
+          LLAMA_ARG_THREADS: 1
+          GGML_SCHED_DEBUG_REALLOC: 0 # the graphs of the cache reallocate
+          OMP_WAIT_POLICY: passive # the CPU backends of the server and of the RPC server share the cores
+          PYTEST_WORKERS: 1 # the RPC server has one client at a time
+        run: |
+          [ -n "$HF_TOKEN" ] || unset HF_TOKEN
+          build/bin/ggml-rpc-server -H 127.0.0.1 -p 50052 -d CPU -t 1 &
+          timeout 30 bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/50052) 2>/dev/null; do sleep 0.5; done'
+          tools/server/tests/tests.sh -v unit/test_moe_cache.py
 
       - name: Save models
         if: ${{ always() && github.event_name == 'push' && steps.models.outputs.cache-hit != 'true' }}
