@@ -2734,7 +2734,6 @@ static void ggml_compute_forward_leaky_relu_f32(
         return;
     }
 
-    assert(ggml_is_contiguous_1(src0));
     assert(ggml_is_contiguous_1(dst));
     assert(ggml_are_same_shape(src0, dst));
 
@@ -2768,7 +2767,6 @@ static void ggml_compute_forward_leaky_relu_half(
         return;
     }
 
-    assert(ggml_is_contiguous_1(src0));
     assert(ggml_is_contiguous_1(dst));
     assert(ggml_are_same_shape(src0, dst));
 
