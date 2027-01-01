@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -177,6 +178,88 @@ static void test_state_seq_id(llama_model * model) {
     }
 }
 
+static llama_model_ptr load_vocab(const std::string & path, const std::string & tokenizer, const std::vector<std::pair<std::string, llama_token_type>> & tokens, const std::function<void(gguf_context *)> & edit = [](gguf_context *) {}) {
+    std::vector<const char *> texts;
+    std::vector<int32_t>      types;
+    for (const auto & [text, type] : tokens) {
+        texts.push_back(text.c_str());
+        types.push_back(type);
+    }
+    const std::vector<float> scores(tokens.size());
+    const char * merges[] = { "a b" };
+
+    gguf_context * gguf = gguf_init_empty();
+    gguf_set_val_str (gguf, "general.architecture", "llama");
+    gguf_set_val_str (gguf, "tokenizer.ggml.model", tokenizer.c_str());
+    gguf_set_arr_str (gguf, "tokenizer.ggml.tokens", texts.data(), texts.size());
+    gguf_set_arr_data(gguf, "tokenizer.ggml.scores", GGUF_TYPE_FLOAT32, scores.data(), scores.size());
+    gguf_set_arr_data(gguf, "tokenizer.ggml.token_type", GGUF_TYPE_INT32, types.data(), types.size());
+    gguf_set_arr_str (gguf, "tokenizer.ggml.merges", merges, 1);
+    edit(gguf);
+    assert(gguf_write_to_file(gguf, path.c_str(), /*only_meta =*/ false));
+    gguf_free(gguf);
+
+    llama_model_params params = llama_model_default_params();
+    params.vocab_only = true;
+    return llama_model_ptr(llama_model_load_from_file(path.c_str(), params));
+}
+
+static void test_grammar(const std::string & tmp) {
+    const auto normal  = LLAMA_TOKEN_TYPE_NORMAL;
+    const auto control = LLAMA_TOKEN_TYPE_CONTROL;
+    const auto byte    = LLAMA_TOKEN_TYPE_BYTE;
+
+    llama_model_ptr model = load_vocab(tmp, "llama", {
+        { "<unk>", LLAMA_TOKEN_TYPE_UNKNOWN }, { "<s>", control }, { "</s>", control },
+        { "a", normal }, { "a\xff", normal }, { "<0xC3>", byte }, { "<0xA9>", byte }, { "ab", normal }, { "b", normal },
+    });
+    assert(model != nullptr);
+    const llama_vocab * vocab = llama_model_get_vocab(model.get());
+
+    const auto allowed = [&](llama_sampler * smpl) {
+        std::vector<llama_token_data> data;
+        for (llama_token id = 0; id < llama_vocab_n_tokens(vocab); id++) {
+            data.push_back({ id, 0.0f, 0.0f });
+        }
+        llama_token_data_array cur_p = { data.data(), data.size(), -1, false };
+        llama_sampler_apply(smpl, &cur_p);
+        std::vector<llama_token> res;
+        for (const auto & cur : data) {
+            if (!std::isinf(cur.logit)) {
+                res.push_back(cur.id);
+            }
+        }
+        return res;
+    };
+
+    // "a", a character of two byte tokens, "b"
+    llama_sampler_ptr smpl(llama_sampler_init_grammar(vocab, "root ::= \"a\" \"\xc3\xa9\" \"b\"", "root"));
+    assert(smpl != nullptr);
+    assert(allowed(smpl.get()) == std::vector<llama_token>({ 3 }));
+
+    // an end of generation token before the end of the grammar is an error that the caller can handle
+    bool thrown = false;
+    try {
+        llama_sampler_accept(smpl.get(), llama_vocab_eos(vocab));
+    } catch (const std::runtime_error &) {
+        thrown = true;
+    }
+    assert(thrown);
+
+    llama_sampler_accept(smpl.get(), 3);
+    assert(allowed(smpl.get()) == std::vector<llama_token>({ 5 }));
+    llama_sampler_accept(smpl.get(), 5);
+    assert(allowed(smpl.get()) == std::vector<llama_token>({ 6 }));
+    llama_sampler_accept(smpl.get(), 6);
+    assert(allowed(smpl.get()) == std::vector<llama_token>({ 8 }));
+    llama_sampler_accept(smpl.get(), 8);
+    assert(allowed(smpl.get()) == std::vector<llama_token>({ 2 }));
+    llama_sampler_accept(smpl.get(), llama_vocab_eos(vocab));
+
+    const char * pattern = "[a";
+    assert(llama_sampler_init_grammar_lazy_patterns(vocab, "root ::= \"a\"", "root", &pattern, 1, nullptr, 0) == nullptr);
+}
+
 int main(int argc, char ** argv) {
     assert(argc == 2);
     const std::string dir = argv[1];
@@ -198,6 +281,8 @@ int main(int argc, char ** argv) {
         gguf_set_arr_str(gguf, "tokenizer.ggml.tokens", nullptr, 0);
     });
     assert(load(tmp) == nullptr);
+
+    test_grammar(tmp);
 
     llama_model_ptr model = load(dir + "/llama-dense.gguf");
     assert(model != nullptr);

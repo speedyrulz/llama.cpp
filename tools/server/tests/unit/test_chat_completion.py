@@ -345,6 +345,34 @@ def test_completion_with_invalid_grammar():
     assert "error" in res.body
 
 
+@pytest.mark.parametrize("prefill", ["</s>", '{"a": "</s>'])
+@pytest.mark.parametrize("response_format", [
+    {"type": "json_object"},
+    {"type": "json_schema", "json_schema": {"schema": {"type": "object", "properties": {"a": {"type": "string"}}}}},
+])
+def test_response_format_with_eog_token_in_prefill(response_format: dict, prefill: str):
+    global server
+    server.jinja = True
+    server.start()
+    # the grammar rejects the end of generation token in the prefill, the server must survive that
+    res = server.make_request("POST", "/chat/completions", data={
+        "max_tokens": 4,
+        "messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": prefill},
+        ],
+        "response_format": response_format,
+    })
+    assert res.status_code == 400
+    assert "end of generation token" in res.body["error"]["message"]
+    res = server.make_request("POST", "/chat/completions", data={
+        "max_tokens": 4,
+        "messages": [{"role": "user", "content": "hi"}],
+        "response_format": response_format,
+    })
+    assert res.status_code == 200
+
+
 @pytest.mark.parametrize("messages", [
     None,
     "string",

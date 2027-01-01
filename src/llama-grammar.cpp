@@ -1647,7 +1647,12 @@ struct llama_grammar * llama_grammar_init_impl(
         GGML_ASSERT(trigger_patterns != nullptr);
         auto & trigger = vec_trigger_patterns.emplace_back();
         trigger.pattern = trigger_patterns[i];
-        trigger.regex = std::regex(trigger.pattern);
+        try {
+            trigger.regex = std::regex(trigger.pattern);
+        } catch (const std::regex_error & err) {
+            LLAMA_LOG_ERROR("invalid grammar trigger pattern '%s': %s\n", trigger.pattern.c_str(), err.what());
+            return nullptr;
+        }
     }
 
     auto opaque_tokens = llama_grammar_opaque_tokens(vec_rules);
@@ -1779,7 +1784,7 @@ void llama_grammar_accept_impl(struct llama_grammar & grammar, llama_token token
                 return;
             }
         }
-        GGML_ABORT("fatal error");
+        throw std::runtime_error("Unexpected end of generation token while the grammar is not complete: " + piece + " (" + std::to_string(token) + ")");
     }
 
     llama_grammar_accept_token(grammar, token, piece);
