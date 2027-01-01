@@ -258,6 +258,48 @@ def test_tools_builtin_edit_file_exact_whitespace(tmp_path):
     assert call_tool("read_file", {"path": path})["plain_text_response"] == "a\n    b\n"
 
 
+@pytest.mark.parametrize("content,edits", [
+    ("x = 10;\ny = 2;\n", [("x = 1 ", "x = 5 ")]),
+    ("k = 1 0;\n\u201cc\u201d\n", [("k = 1 ", "k = 5 "), ('"c"', "C")]),
+])
+def test_tools_builtin_edit_file_rejects_trailing_space_inside_a_line(tmp_path, content, edits):
+    global server
+    server.start()
+
+    path = tmp_path / "test.txt"
+    path.write_bytes(content.encode())
+    err = call_tool_expect_error("edit_file", {
+        "path": str(path),
+        "edits": [{"old_text": o, "new_text": n} for o, n in edits],
+    })
+    assert "could not find edits[0].old_text" in err
+    assert path.read_bytes() == content.encode()
+
+    path.write_text("x = 10;\ny = 2;")
+    call_tool("edit_file", {"path": str(path), "edits": [
+        {"old_text": "x = 10; ", "new_text": "x = 5;"},
+        {"old_text": "y = 2; ", "new_text": "y = 3;"},
+    ]})
+    assert path.read_text() == "x = 5;\ny = 3;"
+
+
+@pytest.mark.parametrize("content,old,new,expected", [
+    (b"a\r\nb\r\nc\r\n", "a\nb\n",   "a\nX\n",   b"a\r\nX\r\nc\r\n"),
+    (b"a\r\nb\r\nc\r\n", "a\nb",     "a\nX",     b"a\r\nX\r\nc\r\n"),
+    (b"a\r\nb\r\nc\r\n", "b",        "b1\nb2",   b"a\r\nb1\r\nb2\r\nc\r\n"),
+    (b"a\r\nb\r\nc\r\n", "b",        "b1\r\nb2", b"a\r\nb1\r\nb2\r\nc\r\n"),
+    (b"a\r\nb\nc\r\n",   "b",        "b1\nb2",   b"a\r\nb1\nb2\nc\r\n"), # mixed: as the model wrote it
+])
+def test_tools_builtin_edit_file_keeps_crlf(tmp_path, content, old, new, expected):
+    global server
+    server.start()
+
+    path = tmp_path / "test.txt"
+    path.write_bytes(content)
+    call_tool("edit_file", {"path": str(path), "edits": [{"old_text": old, "new_text": new}]})
+    assert path.read_bytes() == expected
+
+
 def test_tools_builtin_exec_shell_command_asks_for_a_description():
     global server
     server.start()

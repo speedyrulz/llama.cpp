@@ -2559,6 +2559,14 @@ struct server_tool_edit_file : server_tool {
                     occurrences, i, path.c_str())}};
             }
             size_t idx = base_content.find(needle);
+            // the trailing whitespace that the needle lost must not be in the middle of a line
+            const char last = edits[i].old_text.back();
+            if (any_fuzzy && (last == ' ' || last == '\t' || last == '\r') &&
+                    idx + needle.size() < base_content.size() && base_content[idx + needle.size()] != '\n') {
+                return {{"error", string_format(
+                    "could not find edits[%zu].old_text in %s: it ends with whitespace in the middle of a line, every old_text must match the file's current content exactly",
+                    i, path.c_str())}};
+            }
             matched.push_back({i, idx, needle.size(), edits[i].new_text});
         }
 
@@ -2576,6 +2584,11 @@ struct server_tool_edit_file : server_tool {
         std::string new_content = any_fuzzy
             ? apply_replacements_preserving_unchanged_lines(original_content, base_content, matched)
             : apply_replacements(base_content, matched, 0);
+
+        // keep the line endings of a file that has only CRLF
+        if (original_content.find('\n') != std::string::npos && to_crlf(original_content) == original_content) {
+            new_content = to_crlf(new_content);
+        }
 
         if (new_content == original_content) {
             return {{"error", "no changes made: the replacement(s) produced identical content"}};
@@ -2644,6 +2657,18 @@ private:
             if (is_last) break;
             result += '\n';
             start = nl + 1;
+        }
+        return result;
+    }
+
+    static std::string to_crlf(const std::string & s) {
+        std::string result;
+        result.reserve(s.size());
+        for (size_t i = 0; i < s.size(); i++) {
+            if (s[i] == '\n' && (i == 0 || s[i - 1] != '\r')) {
+                result += '\r';
+            }
+            result += s[i];
         }
         return result;
     }
