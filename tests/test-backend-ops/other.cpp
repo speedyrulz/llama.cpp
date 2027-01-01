@@ -3191,6 +3191,47 @@ struct test_view_src : public test_case {
     }
 };
 
+// gradient of a permute or transpose of a computed tensor
+struct test_permute_grad : public test_case {
+    const bool transpose;
+    const bool mul; // the source is a * b, else cont(a)
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "PERMUTE_GRAD";
+    }
+
+    std::string vars() override {
+        return VARS_TO_STR2(transpose, mul);
+    }
+
+    test_permute_grad(bool transpose, bool mul) : transpose(transpose), mul(mul) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 4, 5, 3);
+        ggml_set_param(a);
+        ggml_set_name(a, "a");
+
+        ggml_tensor * b = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 4, 5, 3);
+        ggml_set_name(b, "b");
+
+        ggml_tensor * src = mul ? ggml_mul(ctx, a, b) : ggml_cont(ctx, a);
+        ggml_set_name(src, "src");
+
+        ggml_tensor * perm = transpose ? ggml_transpose(ctx, src) : ggml_permute(ctx, src, 2, 0, 1, 3);
+        ggml_set_name(perm, "perm");
+
+        // the weights make the gradient different for each element
+        ggml_tensor * w = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, perm->ne);
+        ggml_set_name(w, "w");
+
+        ggml_tensor * out = ggml_mul(ctx, ggml_cont(ctx, perm), w);
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+};
+
 // GGML_OP_CROSS_ENTROPY_LOSS
 struct test_cross_entropy_loss : public test_case {
     const ggml_type type;
@@ -5095,6 +5136,12 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16}) {
         for (ggml_op op : {GGML_OP_LEAKY_RELU, GGML_OP_IM2COL, GGML_OP_CONV_TRANSPOSE_2D}) {
             test_cases.emplace_back(new test_view_src(op, type));
+        }
+    }
+
+    for (bool transpose : {false, true}) {
+        for (bool mul : {false, true}) {
+            test_cases.emplace_back(new test_permute_grad(transpose, mul));
         }
     }
 

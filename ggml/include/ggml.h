@@ -1896,8 +1896,8 @@ extern "C" {
 
     GGML_API struct ggml_tensor * ggml_im2col_back(
         struct ggml_context * ctx,
-        struct ggml_tensor  * a,  // convolution kernel
-        struct ggml_tensor  * b,  // gradient of im2col output
+        struct ggml_tensor  * a,  // gradient of im2col output
+        struct ggml_tensor  * b,  // convolution kernel
         int64_t             * ne, // shape of im2col input
         int                   s0, // stride dimension 0
         int                   s1, // stride dimension 1

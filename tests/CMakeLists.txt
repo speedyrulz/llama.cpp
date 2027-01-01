@@ -415,6 +415,7 @@ llama_build(test-backend-ops/main.cpp
 llama_test(test-backend-ops NAME test-backend-ops-groups ARGS --check-groups)
 # the CPU backend is skipped by default
 llama_test(test-backend-ops NAME test-backend-ops-view-src ARGS test -b CPU -o VIEW_SRC)
+llama_test(test-backend-ops NAME test-backend-ops-grad     ARGS grad -b CPU -o PERMUTE_GRAD,ROPE -p "transpose=|n_offs=4,")
 unset(LLAMA_TEST_NAME)
 llama_build(test-backend-allreduce.cpp LINK ggml)
 
