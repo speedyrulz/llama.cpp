@@ -197,7 +197,6 @@ private:
 
             if (p == rev_merge.end()) {
                 // output any symbols that did not form tokens as bytes.
-                output.reserve(output.size() + cur.n);
                 for (int j = 0; j < (int)cur.n; ++j) {
                     llama_token id = vocab.byte_to_token(cur.text[j]);
                     output.push_back(id);
