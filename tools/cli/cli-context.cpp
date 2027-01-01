@@ -643,11 +643,10 @@ int cli_context::run() {
         generated_content content;
         const bool ok = generate_completion(content, timings);
 
-        if (!ok && params.single_turn) {
-            return 1;
-        }
-
         if (!ok && content.content.empty() && content.reasoning.empty()) {
+            if (params.single_turn) {
+                return 1;
+            }
             // restore the history, or the next messages can fail for the same reason
             if (add_user_msg) {
                 impl->messages.erase(impl->messages.size() - 1);
@@ -690,6 +689,9 @@ int cli_context::run() {
         }
 
         if (params.single_turn) {
+            if (!ok) {
+                return 1;
+            }
             break;
         }
     }
