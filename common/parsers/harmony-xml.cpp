@@ -17,7 +17,7 @@ common_chat_params harmony_xml_dialect::init(
     common_chat_params data;
 
     data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs);
-    data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs);
+    data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs, {}, {}, {}, &data.prompt);
     data.message_delimiters = {
         { COMMON_CHAT_ROLE_ASSISTANT, "<|start|>assistant" },
         { COMMON_CHAT_ROLE_USER,      "<|start|>user"      },

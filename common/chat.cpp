@@ -1381,14 +1381,16 @@ std::string common_chat_template_generation_prompt_impl(
     const autoparser::generation_params & inputs,
     const std::optional<json> & messages_override,
     const std::optional<json> & tools_override,
-    const std::optional<json> & additional_context) {
+    const std::optional<json> & additional_context,
+    const common_chat_prompt * rendered) {
 
     autoparser::generation_params params = inputs;
     params.add_generation_prompt = false;
     params.continue_final_message = COMMON_CHAT_CONTINUATION_NONE;
     std::string no_gen_prompt    = common_chat_template_direct_apply_impl(tmpl, params, messages_override, tools_override, additional_context).str();
     params.add_generation_prompt = true;
-    std::string gen_prompt       = common_chat_template_direct_apply_impl(tmpl, params, messages_override, tools_override, additional_context).str();
+    const bool reuse             = rendered && inputs.add_generation_prompt;
+    std::string gen_prompt       = reuse ? rendered->str() : common_chat_template_direct_apply_impl(tmpl, params, messages_override, tools_override, additional_context).str();
 
     size_t prefix_len = 0;
     size_t min_size = std::min(no_gen_prompt.size(), gen_prompt.size());
@@ -1400,8 +1402,9 @@ std::string common_chat_template_generation_prompt_impl(
 
 std::string common_chat_template_generation_prompt(
     const common_chat_template & tmpl,
-    const autoparser::generation_params & inputs) {
-    return common_chat_template_generation_prompt_impl(tmpl, inputs, std::nullopt, std::nullopt, std::nullopt);
+    const autoparser::generation_params & inputs,
+    const common_chat_prompt * rendered) {
+    return common_chat_template_generation_prompt_impl(tmpl, inputs, std::nullopt, std::nullopt, std::nullopt, rendered);
 }
 
 namespace workaround {
