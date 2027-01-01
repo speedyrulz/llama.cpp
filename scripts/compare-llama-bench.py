@@ -31,7 +31,8 @@ LLAMA_BENCH_DB_FIELDS = [
     "load_mode",    "embeddings",   "no_op_offload",  "n_prompt",   "n_gen",        "n_depth",
     "test_time",    "avg_ns",       "stddev_ns",      "avg_ts",     "stddev_ts",    "n_cpu_moe",
     "fit_target",   "fit_min_ctx",
-    "moe_cache_mib", "moe_cache_cpu_share", "moe_warmup", "token_source", "moe_hit_rate", "moe_upload_mib"
+    "moe_cache_mib", "moe_cache_cpu_share", "moe_warmup", "token_source", "moe_hit_rate", "moe_upload_mib",
+    "devices", "lazy_mode", "no_host", "repack"
 ]
 
 LLAMA_BENCH_DB_TYPES = [
@@ -42,13 +43,15 @@ LLAMA_BENCH_DB_TYPES = [
     "TEXT", "INTEGER", "INTEGER", "INTEGER", "INTEGER", "INTEGER",
     "TEXT",    "INTEGER", "INTEGER", "REAL",    "REAL",    "INTEGER",
     "INTEGER", "INTEGER",
-    "INTEGER", "REAL", "INTEGER", "TEXT", "REAL", "REAL"
+    "INTEGER", "REAL", "INTEGER", "TEXT", "REAL", "REAL",
+    "TEXT", "TEXT", "INTEGER", "INTEGER"
 ]
 
-# llama-bench only writes these fields with its MoE cache options, without them the data has these values:
+# These fields are missing in older data or only written with the MoE cache options, the data then has these values:
 LLAMA_BENCH_DB_DEFAULTS = {
     "moe_cache_mib": "0", "moe_cache_cpu_share": "0", "moe_warmup": "0", "token_source": "'random'",
     "moe_hit_rate": "-1", "moe_upload_mib": "0",
+    "devices": "'auto'", "lazy_mode": "'auto'", "no_op_offload": "0", "no_host": "0", "repack": "1",
 }
 
 # All test-backend-ops SQL fields
@@ -72,7 +75,8 @@ LLAMA_BENCH_KEY_PROPERTIES = [
     "cpu_info", "gpu_info", "backends", "n_gpu_layers", "n_cpu_moe", "tensor_buft_overrides", "model_filename", "model_type",
     "n_batch", "n_ubatch", "embeddings", "cpu_mask", "cpu_strict", "poll", "n_threads", "type_k", "type_v",
     "load_mode", "no_kv_offload", "split_mode", "main_gpu", "tensor_split", "flash_attn", "n_prompt", "n_gen", "n_depth",
-    "fit_target", "fit_min_ctx", "moe_cache_mib", "moe_cache_cpu_share", "moe_warmup", "token_source"
+    "fit_target", "fit_min_ctx", "moe_cache_mib", "moe_cache_cpu_share", "moe_warmup", "token_source",
+    "devices", "lazy_mode", "no_op_offload", "no_host", "repack"
 ]
 
 # Properties that can be passed to --show for llama-bench, the test itself (n_prompt, n_gen, n_depth) is always shown:
@@ -84,7 +88,7 @@ TEST_BACKEND_OPS_KEY_PROPERTIES = [
 ]
 
 # Properties that are boolean and are converted to Yes/No for the table:
-LLAMA_BENCH_BOOL_PROPERTIES = ["embeddings", "cpu_strict", "no_kv_offload", "flash_attn"]
+LLAMA_BENCH_BOOL_PROPERTIES = ["embeddings", "cpu_strict", "no_kv_offload", "flash_attn", "no_op_offload", "no_host", "repack"]
 TEST_BACKEND_OPS_BOOL_PROPERTIES = ["supported", "passed"]
 
 # Header names for the table (llama-bench):
@@ -96,6 +100,7 @@ LLAMA_BENCH_PRETTY_NAMES = {
     "load_mode": "Load mode", "no_kv_offload": "NKVO", "split_mode": "Split mode", "main_gpu": "Main GPU", "tensor_split": "Tensor split",
     "flash_attn": "FlashAttention", "moe_cache_mib": "MoE cache [MiB]", "moe_cache_cpu_share": "MoE CPU share",
     "moe_warmup": "MoE warmup", "token_source": "Tokens",
+    "devices": "Devices", "lazy_mode": "Lazy mode", "no_op_offload": "NOPO", "no_host": "No host buffer", "repack": "Repack",
 }
 
 # Header names for the table (test-backend-ops):
