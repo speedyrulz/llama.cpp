@@ -1520,6 +1520,11 @@ static bool check_cvec_project(llama_model * model, const std::vector<llama_toke
         if (ask) {
             return true;
         }
+        // a looped model has more layer outputs than llama_model_n_layer(), no direction is set for these
+        const size_t il = atoi(t->name + 6);
+        if (il >= cbd.ok.size()) {
+            return true;
+        }
         cbd.data.resize(ggml_nelements(t));
         ggml_backend_tensor_get(t, cbd.data.data(), 0, ggml_nbytes(t));
         double dot = 0.0;
@@ -1530,7 +1535,7 @@ static bool check_cvec_project(llama_model * model, const std::vector<llama_toke
             nd  += cbd.dir[i]*cbd.dir[i];
             nx  += cbd.data[i]*cbd.data[i];
         }
-        cbd.ok.at(atoi(t->name + 6)) = std::fabs(dot) <= 1e-3*std::sqrt(nd*nx);
+        cbd.ok[il] = std::fabs(dot) <= 1e-3*std::sqrt(nd*nx);
         return true;
     };
 
@@ -2222,7 +2227,8 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                         }
 
                         // control vectors must apply to the output of every layer, whatever its type
-                        if ((arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE || arch == LLM_ARCH_PLAMO2) && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR && !check_cvec_project(model_and_ctx_dev.first.get(), tokens)) {
+                        if ((arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE || arch == LLM_ARCH_PLAMO2 ||
+                                 arch == LLM_ARCH_DORY2 || arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP) && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR && !check_cvec_project(model_and_ctx_dev.first.get(), tokens)) {
                             if (test_ok) {
                                 status_nmse = "\033[1;31mFAIL\033[0m (cvec)";
                             }

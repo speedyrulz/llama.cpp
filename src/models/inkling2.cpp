@@ -466,6 +466,7 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
     cb(cur, "ffn_out", il);
 
     cur = ggml_add(ctx0, ffn_inp, cur);
+    cur = build_cvec(cur, il);
     ggml_build_forward_expand(gf, cur);
     cb(cur, "l_out", il);
 

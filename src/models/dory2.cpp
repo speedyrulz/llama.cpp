@@ -269,6 +269,7 @@ ggml_tensor * llama_model_dory2::graph::build_layer(llm_graph_input_mem_hybrid *
         cur = ggml_mul(ctx0, cur, gate);
     }
     cur = ggml_add(ctx0, residual, cur);
+    cur = build_cvec(cur, il);
     cb(cur, "l_out", il);
     return cur;
 }
