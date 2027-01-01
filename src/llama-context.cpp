@@ -2545,6 +2545,12 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
         return -1;
     }
 
+    // the decoder graph reads the memory, which is not available here
+    if (memory && !llama_model_has_encoder(&model)) {
+        LLAMA_LOG_ERROR("%s: this model has no encoder, use decode instead\n", __func__);
+        return -1;
+    }
+
     const auto & hparams = model.hparams;
 
     if (batch_inp.n_embd > 0 && batch_inp.n_embd != hparams.n_embd_inp_enc()) {
@@ -2570,6 +2576,11 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
     //       a decoder without memory (see decode()) outputs the marked tokens, unless it extracts embeddings
     if (!balloc->init(batch_inp, model.vocab, memory || cparams.embeddings)) {
         LLAMA_LOG_ERROR("%s: failed to initialize batch\n", __func__);
+        return -1;
+    }
+
+    if (model.arch == LLM_ARCH_QWEN4EXP && hparams.ple_n_heads > 0 && balloc->has_coupled_seqs()) {
+        LLAMA_LOG_ERROR("%s: PLE n-gram embeddings do not support tokens shared by multiple sequences\n", __func__);
         return -1;
     }
 
@@ -2902,6 +2913,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     if (n_tokens_all > cparams.n_batch) {
         LLAMA_LOG_ERROR("%s: n_tokens = %u exceeds n_batch = %u\n",
                 __func__, n_tokens_all, cparams.n_batch);
+        return -1;
+    }
+
+    if (model.arch == LLM_ARCH_QWEN4EXP && hparams.ple_n_heads > 0 && balloc->has_coupled_seqs()) {
+        LLAMA_LOG_ERROR("%s: PLE n-gram embeddings do not support tokens shared by multiple sequences\n", __func__);
         return -1;
     }
 
@@ -4885,6 +4901,12 @@ size_t llama_context::state_seq_write_data(llama_io_write_i & io, llama_seq_id s
 }
 
 size_t llama_context::state_seq_read_data(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
+    // same limit as for the batches
+    const uint32_t n_seq_max = cparams.kv_unified ? LLAMA_MAX_SEQ : cparams.n_seq_max;
+    if (seq_id != -1 && (seq_id < 0 || (uint32_t) seq_id >= n_seq_max)) {
+        throw std::runtime_error(format("invalid seq_id %d, n_seq_max = %u", seq_id, n_seq_max));
+    }
+
     if (memory) {
         memory->state_read(io, seq_id, flags);
     }

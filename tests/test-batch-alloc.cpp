@@ -165,6 +165,16 @@ static void test_init(testing & t) {
         }
     });
 
+    t.test("rejects_empty_seq_ids", [&](testing & t) {
+        batch_builder bb;
+        bb.add(0, {0}, false);
+        bb.add(1, {0}, true);
+        bb.b.tokens[1].seq_ids.clear();
+
+        llama_batch_allocr ba(1);
+        t.assert_true(!ba.init(bb.b, vocab, false));
+    });
+
     t.test("copies_pos_seq_output", [&](testing & t) {
         batch_builder bb;
         for (int i = 0; i < 4; ++i) {
@@ -1097,6 +1107,26 @@ static void test_compat(testing & t) {
             t.assert_equal(pos[i],   batch.pos[i]);
         }
         t.assert_equal(1u, ba.get_n_outputs());
+    });
+
+    t.test("rejects_zero_n_seq_id", [&](testing & t) {
+        llama_token    token[1]    = { 5 };
+        int32_t        n_seq_id[1] = { 0 };
+        llama_seq_id * seq_id[2]   = { nullptr, nullptr };
+
+        // without positions, the first sequence id is read to make them
+        llama_batch lb = {};
+        lb.n_tokens = 1;
+        lb.token    = token;
+        lb.n_seq_id = n_seq_id;
+        lb.seq_id   = seq_id;
+
+        mock_memory mem;
+        batch_builder bb(2, &mem, 4, 1, /*n_vocab*/ 100);
+        llama_batch_compat::init(bb.b, lb);
+
+        llama_batch_allocr ba(1);
+        t.assert_true(!ba.init(bb.b, vocab, false));
     });
 
     t.test("defaults_for_null_fields", [&](testing & t) {
