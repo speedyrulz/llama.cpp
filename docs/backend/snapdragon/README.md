@@ -245,7 +245,7 @@ Here is an example of running the GPT-OSS-20B model on a Snapdragon device using
 ```bash
 ./scripts/snapdragon/run.py --target adb \
     --devices HTP0:0,HTP0:1,HTP0:2,HTP0:3 -- \
-    llama-cli --load-mode none -m /data/local/tmp/gguf/gpt-oss-20b-Q4_0.gguf -t 4 \
+    llama-completion --load-mode none -m /data/local/tmp/gguf/gpt-oss-20b-Q4_0.gguf -t 4 \
     --ctx-size 8192 --batch-size 128 -ctk q8_0 -ctv q8_0 -fa on -ngl 99 -no-cnv -f surfing.txt
 ```
 

@@ -133,8 +133,10 @@ Commands and data are serialized using a custom binary protocol with:
 
 ### Environment Variables
 
-- `GGML_VIRTGPU_BACKEND_LIBRARY`: Path to the host-side backend library
-- `GGML_VIRTGPU_DEBUG`: Enable debug logging
+- `APIR_LLAMA_CPP_GGML_LIBRARY_PATH`: Path to the host-side backend library (required)
+- `APIR_LLAMA_CPP_LOG_TO_FILE`: Write the log of the host-side backend to this file
+
+See [configuration](VirtGPU/configuration.md) for all of them.
 
 ### Build Options
 

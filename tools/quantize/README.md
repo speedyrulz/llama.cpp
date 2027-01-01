@@ -48,7 +48,7 @@ After you have created a high-quality GGUF version of the model, you use `llama-
 ./build/bin/llama-quantize gemma-4-E2B-it-bf16.gguf gemma-4-E2B-it-Q4_K_M.gguf Q4_K_M
 ```
 
-Various quantization methods are described [later in this document](#quantize).
+Various quantization methods are described [later in this document](#quantization).
 
 Options:
 * `--allow-requantize` allow requantizing tensors that have already been quantized. Warning: This can severely reduce quality compared to quantizing from 16bit or 32bit

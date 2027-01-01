@@ -12,7 +12,7 @@ pip install -r tools/server/bench/speed-bench/requirements.txt
 
 ## Start a server
 
-The client does not launch the server, so start `llama-server` yourself first. If you care about throughput numbers, set the client `--concurrency` to the server's slot count (`--np`):
+The client does not launch the server, so start `llama-server` yourself first. If you care about throughput numbers, set the client `--concurrency` to the server's slot count (`-np`):
 
 ```bash
 llama-server \
@@ -20,7 +20,7 @@ llama-server \
   -c 8192 \
   --port 9931 \
   -ngl 99 -fa on \
-  --np 1 \
+  -np 1 \
   --jinja
 ```
 
@@ -47,7 +47,7 @@ python tools/server/bench/speed-bench/speed_bench.py \
 | `--category` | `all` | Category filter within the bench; comma-separated list or `all`. For `qualitative` the categories are `coding`, `humanities`, `math`, `multilingual`, `qa`, `rag`, `reasoning`, `roleplay`, `stem`, `summarization`, `writing`. For the `throughput_{ISL}` splits they are `high_entropy`, `low_entropy`, `mixed`. |
 | `--osl` | `1024` | Output sequence length, mapped to `max_tokens`. |
 | `--extra-inputs` | `{"temperature":0}` | Extra request fields as a JSON object. |
-| `--concurrency` | `1` | Concurrent client requests; usually match `--np`. |
+| `--concurrency` | `1` | Concurrent client requests; usually match `-np`. |
 | `--limit` | none | Max samples per category (handy for smoke tests). |
 | `--timeout` | `600` | Per-request timeout in seconds. |
 | `--output` | none | Save raw per-request results and the summary to JSON. |
