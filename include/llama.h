@@ -410,7 +410,7 @@ extern "C" {
         size_t        moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices by moe_cache_split, tensor_split, or free memory, 0 = disabled [EXPERIMENTAL]
         float         moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
         const float * moe_cache_split;     // proportion of moe_cache_size for each device (size: llama_max_devices()), NULL = tensor_split or free memory [EXPERIMENTAL]
-        const char *  moe_cache_file;      // file of llama_moe_cache_save_file(): the MoE cache starts with its experts, NULL = starts empty [EXPERIMENTAL]
+        const char *  moe_cache_file;      // file of llama_moe_cache_save_file(): the MoE cache starts with its experts, NULL = starts with whole layers, front to back [EXPERIMENTAL]
 
         // directory for a file that holds the K/V of the sparse attention layers, mapped to host memory, nullptr = off
         // Linux and macOS only [EXPERIMENTAL]

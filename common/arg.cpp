@@ -3917,7 +3917,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_ENDPOINT_METRICS"));
     add_opt(common_arg(
         {"--moe-cache-file"}, "FNAME",
-        "file that keeps which experts the MoE cache holds: the cache starts with them, and the file is written when the server stops or sleeps and by POST /moe-cache (default: none, the cache starts empty)",
+        "file that keeps which experts the MoE cache holds: the cache starts with them, and the file is written when the server stops or sleeps and by POST /moe-cache (default: none, the cache starts with whole layers, front to back)",
         [](common_params & params, const std::string & value) {
             params.moe_cache_file = value;
         }

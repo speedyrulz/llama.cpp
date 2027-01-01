@@ -239,7 +239,7 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `--cache-prompt, --no-cache-prompt` | whether to enable prompt caching (default: enabled)<br/>(env: LLAMA_ARG_CACHE_PROMPT) |
 | `--cache-reuse N` | min chunk size to attempt reusing from the cache via KV shifting, requires prompt caching to be enabled (default: 0)<br/>[(card)](https://ggml.ai/f0.png)<br/>(env: LLAMA_ARG_CACHE_REUSE) |
 | `--metrics` | enable prometheus compatible metrics endpoint (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_METRICS) |
-| `--moe-cache-file FNAME` | file that keeps which experts the MoE cache holds: the cache starts with them, and the file is written when the server stops or sleeps and by POST /moe-cache (default: none, the cache starts empty)<br/>(env: LLAMA_ARG_MOE_CACHE_FILE) |
+| `--moe-cache-file FNAME` | file that keeps which experts the MoE cache holds: the cache starts with them, and the file is written when the server stops or sleeps and by POST /moe-cache (default: none, the cache starts with whole layers, front to back)<br/>(env: LLAMA_ARG_MOE_CACHE_FILE) |
 | `--endpoint-moe-cache` | enable the /moe-cache endpoint, which frees the MoE cache at runtime and allocates it again (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_MOE_CACHE) |
 | `--props` | enable changing global properties via POST /props (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_PROPS) |
 | `--slots, --no-slots` | expose slots monitoring endpoint (default: enabled)<br/>(env: LLAMA_ARG_ENDPOINT_SLOTS) |
@@ -1221,7 +1221,7 @@ The new size stays in effect when the server sleeps and wakes up, but it is not 
 
 The compute buffers are not freed. With several GPUs and no `--tensor-split`, a restore splits the cache by the memory that is free at that time.
 
-`save` writes the file of `--moe-cache-file`, so that the next start loads the same experts (see [Keeping the experts for the next start](../../docs/moe-cache.md#keeping-the-experts-for-the-next-start)). The cache stays as it is. Without `--moe-cache-file` the request fails with status 501. `ok` is `false` if the cache was not used yet or the file cannot be written, an existing file is then kept. While the server sleeps, `ok` tells whether the file was written before it went to sleep. The server also writes the file when it stops or sleeps.
+`save` writes the file of `--moe-cache-file`, so that the next start loads the same experts (see [Keeping the experts for the next start](../../docs/moe-cache.md#keeping-the-experts-for-the-next-start)). The cache stays as it is. Without `--moe-cache-file` the request fails with status 501. `ok` is `false` if the cache has no experts to save or the file cannot be written, an existing file is then kept. While the server sleeps, `ok` tells whether the file was written before it went to sleep. The server also writes the file when it stops or sleeps, if it has processed a request since it loaded the model.
 
 In router mode, name the model: `"model"` in the POST body, or the `model` query parameter of `GET /moe-cache`. A model that is not loaded is loaded for the request, unless the query has `autoload=false` or the router runs with `--no-models-autoload`: the request then fails with status 400.
 

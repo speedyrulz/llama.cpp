@@ -10,7 +10,7 @@ The experts can also be in a CPU buffer that is not host memory, for example a b
 | `--moe-cache-split N0,N1,...` | proportion of the cache allocated on each GPU, independent of `--tensor-split` (default: follow `--tensor-split` or free memory) |
 | `--moe-cache-cpu-share F` | share of the cache misses computed on the CPU from the host experts instead of uploaded, once the cache is full (default: 0) |
 | `--moe-cache-fit` | pick the arguments that are not given, see [Picking the arguments](#picking-the-arguments) |
-| `--moe-cache-file FNAME` | `llama-server` only: the cache starts with the experts of this file, see [Keeping the experts for the next start](#keeping-the-experts-for-the-next-start) (default: none, the cache starts empty) |
+| `--moe-cache-file FNAME` | `llama-server` only: the cache starts with the experts of this file, see [Keeping the experts for the next start](#keeping-the-experts-for-the-next-start) (default: none, the cache starts with whole layers, front to back) |
 
 <details>
 <summary>How hits and misses run</summary>
@@ -46,7 +46,7 @@ With `--endpoint-moe-cache`, `POST /moe-cache` of `llama-server` frees the devic
 
 While the cache is released, the experts are read from host memory, as without `--moe-cache-mib`. The part of the cache in the compute buffer is not returned to the system. A restored cache uses it again, unless the context or a draft context that shares the compute buffer was created while the cache was released.
 
-The action `resize` changes the size of the cache, for example to make room for another program without losing the whole cache. The cache is allocated again with the experts that it held, as far as they fit. If the new size does not work, the old one stays. The size is kept until the server stops or the model is unloaded. Applications that use the library call `llama_moe_cache_resize()` of `src/llama-ext.h`.
+The action `resize` changes the size of the cache, for example to make room for another program without losing the whole cache. The cache is allocated again with the experts that it held, as far as they fit. A larger cache also loads the most used of the other experts, so the resize takes longer. If the new size does not work, the old one stays. The size is kept until the server stops or the model is unloaded. Applications that use the library call `llama_moe_cache_resize()` of `src/llama-ext.h`.
 
 `GET /moe-cache?stats=1` returns the hit rate and how full the cache is. A good size is one after which a larger cache does not raise the hit rate much. The counters start at zero after a resize, so generate some text before you compare.
 
@@ -73,9 +73,9 @@ A new cache holds whole layers, front to back (see `LLAMA_MOE_CACHE_WARMUP` belo
 - The file is written when the server stops or [sleeps](../tools/server/README.md#sleeping-on-idle), and by `POST /moe-cache` with the action `save` (needs `--endpoint-moe-cache`). A server that is killed does not write it, so an application that kills the server sends `save` first.
 - The start reads the experts from the model files, so it takes longer: about the time to read the size of the cache from the disk, less if the files are in the page cache.
 - A file of another model is not used, and neither is a damaged one. The cache then starts as without a file and the next write replaces the file. The model is told apart by its number of layers, experts and parameters and the size of its files.
-- The cache can have another size or split than at the write. A smaller cache gets the experts that it would keep the longest.
+- The cache can have another size or split than at the write. A smaller cache gets the experts that it would keep the longest, and a larger one also gets the most used of the other experts.
 - Layers that the cache keeps in the compute buffer get their statistics only. Their experts are uploaded during generation, as after a restore.
-- A cache that was not used does not replace the file.
+- A server that stops or sleeps without having processed a request does not replace the file.
 - Each model needs its own file. In router mode, set `moe-cache-file` in the preset of each model.
 
 Applications that use the library set `llama_context_params::moe_cache_file` and call `llama_moe_cache_save_file()`.
@@ -112,7 +112,7 @@ From these runs it fits the upload and CPU speeds of the machine, then replays t
 
 The largest cache that fits is the expected best for speed, so keep the default when the device memory is only for this server. `--keep-within PCT` is for leaving device memory free for other programs: it trades a little predicted speed for free memory, and it does not make the server faster.
 
-- **Server command:** keep your own arguments (`-t`, `-c`, expert placement, load mode); the speeds and the free device memory depend on them.
+- **Server command:** keep your own arguments (`-t`, `-c`, expert placement, load mode); the speeds and the free device memory depend on them. The runs do not read or write a `--moe-cache-file`.
 - **`--max-mib N`:** tunes a smaller cache than what fits on the device. The runs in `--out` are reused while the command stays the same, so trying another value is instant.
 - **`--keep-within PCT`:** recommends the smallest size in the table whose predicted t/s is within `PCT` percent of the fastest, for example `--keep-within 5`. The table then has more sizes. The prediction is for generation only, so prompt processing can lose more. It uses the fixed prompt of the script, other prompts can route differently.
 - **`--verify`, `--no-verify`:** `--verify` starts the server again at the recommended arguments without `LLAMA_MOE_CACHE_TRACE`, so the cache lookup is the one your server uses, and prints the measured t/s next to the predicted one. With a share above 0 it also runs share 0 and names the faster one. This takes one or two more server starts. It is on with `--keep-within` (`--no-verify` skips it), and off without it. It checks only the recommended size, not how much slower it is than the largest one.

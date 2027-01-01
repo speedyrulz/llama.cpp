@@ -1160,7 +1160,9 @@ public:
         if (!sleeping) {
             // destroy() is already called when entering sleeping state
             // we don't call it again here to avoid double free
-            moe_cache_save();
+            if (moe_cache.used) {
+                moe_cache_save();
+            }
             destroy();
         }
     }
@@ -1341,6 +1343,7 @@ private:
         size_t     configured = 0;     // bytes
         size_t     reclaimed  = 0;     // bytes of device memory
         bool       saved      = false; // --moe-cache-file was written before sleeping
+        bool       used       = false; // the context processed a batch of a slot, not for the HTTP threads
         enum llama_moe_cache_state state = LLAMA_MOE_CACHE_STATE_DISABLED;
     } moe_cache;
 
@@ -1444,7 +1447,8 @@ private:
 
     // the cache is freed with the context
     void moe_cache_on_sleep() {
-        const bool saved = moe_cache_save();
+        // without a request since the load, a file that was written before is still up to date
+        const bool saved = moe_cache.used ? moe_cache_save() : moe_cache.saved;
         std::lock_guard<std::mutex> lock(moe_cache.mutex);
         moe_cache.saved  = saved;
         moe_cache.loaded = false;
@@ -1629,6 +1633,7 @@ private:
             params_base.tensor_buft_overrides = fit_tensor_buft_overrides;
         }
 
+        moe_cache.used = false; // the warmup does not count
         llama_init = common_init_from_params(params_base);
 
         model_tgt = llama_init->model();
@@ -5466,6 +5471,7 @@ private:
         // yield to the queue, so we can still handle metrics tasks while decoding
         // note: the sync is done here too, so that the wait is also covered by the yield
         int ret = 0;
+        moe_cache.used = true;
         queue_tasks.yield_to_queue([&]() {
             ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
             if (ret == 0 && has_output) {
