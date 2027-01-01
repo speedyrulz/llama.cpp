@@ -198,8 +198,16 @@ private:
             if (p == rev_merge.end()) {
                 // output any symbols that did not form tokens as bytes.
                 for (int j = 0; j < (int)cur.n; ++j) {
-                    llama_token id = vocab.byte_to_token(cur.text[j]);
-                    output.push_back(id);
+                    llama_token id;
+                    try {
+                        id = vocab.byte_to_token(cur.text[j]);
+                    } catch (const std::out_of_range &) {
+                        // the vocab has no token for this byte
+                        id = vocab.token_unk();
+                    }
+                    if (id != LLAMA_TOKEN_NULL) {
+                        output.push_back(id);
+                    }
                 }
                 continue;
             }
@@ -954,8 +962,7 @@ struct llm_tokenizer_bpe_session {
     }
 
     bool append_eos(std::vector<llama_token> & output) const {
-        if (vocab.get_add_eos()) {
-            GGML_ASSERT(vocab.token_eos() != LLAMA_TOKEN_NULL);
+        if (vocab.get_add_eos() && vocab.token_eos() != LLAMA_TOKEN_NULL) {
             output.push_back(vocab.token_eos());
             return true;
         }
@@ -3239,7 +3246,9 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
             }
         }
     }
-    GGML_ASSERT(id_to_token.size() == token_to_id.size());
+    if (id_to_token.size() != token_to_id.size()) {
+        throw std::runtime_error(format("the tokenizer vocab has duplicate tokens (%zu tokens, %zu unique)", id_to_token.size(), token_to_id.size()));
+    }
 
     // hybriddna: the marker suffix kept k-mer ids distinct in token_to_id; erase
     // it from id_to_token so the k-mers detokenize to the bare DNA sequence. The
@@ -3361,6 +3370,15 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
                 add_bos = true;
 
                 LLAMA_LOG_WARN("%s: override '%s' to 'true' for Gemma4\n", __func__, kv(LLM_KV_TOKENIZER_ADD_BOS).c_str());
+            }
+
+            if (add_bos && special_bos_id == LLAMA_TOKEN_NULL) {
+                LLAMA_LOG_WARN("%s: the vocab has no BOS token, it will not be added\n", __func__);
+                add_bos = false;
+            }
+            // keep add_eos: the SEP token can take the place of the EOS token
+            if (add_eos && special_eos_id == LLAMA_TOKEN_NULL) {
+                LLAMA_LOG_WARN("%s: the vocab has no EOS token, it will not be added\n", __func__);
             }
         }
 
@@ -3911,7 +3929,7 @@ bool llama_vocab::impl::is_unknown(llama_token id) const {
 
 bool llama_vocab::impl::is_control(llama_token id) const {
     GGML_ASSERT(type != LLAMA_VOCAB_TYPE_NONE);
-    return id_to_token[id].attr & LLAMA_TOKEN_ATTR_CONTROL;
+    return id >= 0 && (size_t) id < id_to_token.size() && (id_to_token[id].attr & LLAMA_TOKEN_ATTR_CONTROL);
 }
 
 bool llama_vocab::impl::is_byte(llama_token id) const {
@@ -4217,8 +4235,7 @@ std::vector<llama_token> llama_vocab::impl::tokenize(
                         "Are you sure this is what you want?\n", __FUNCTION__);
                 }
 
-                if (add_special && add_eos) {
-                    GGML_ASSERT(special_eos_id != LLAMA_TOKEN_NULL);
+                if (add_special && add_eos && special_eos_id != LLAMA_TOKEN_NULL) {
                     output.push_back(special_eos_id);
                 }
             } break;
@@ -4270,8 +4287,7 @@ std::vector<llama_token> llama_vocab::impl::tokenize(
             } break;
         case LLAMA_VOCAB_TYPE_WPM:
             {
-                if (add_special) {
-                    GGML_ASSERT(special_bos_id != LLAMA_TOKEN_NULL);
+                if (add_special && special_bos_id != LLAMA_TOKEN_NULL) {
                     output.push_back(special_bos_id);
                 }
 
@@ -4290,8 +4306,7 @@ std::vector<llama_token> llama_vocab::impl::tokenize(
                     }
                 }
 
-                if (add_special) {
-                    GGML_ASSERT(special_sep_id != LLAMA_TOKEN_NULL);
+                if (add_special && special_sep_id != LLAMA_TOKEN_NULL) {
                     output.push_back(special_sep_id);
                 }
             } break;
@@ -4323,8 +4338,7 @@ std::vector<llama_token> llama_vocab::impl::tokenize(
                         "Are you sure this is what you want?\n", __FUNCTION__);
                 }
 
-                if (add_special && add_eos) {
-                    GGML_ASSERT(special_eos_id != LLAMA_TOKEN_NULL);
+                if (add_special && add_eos && special_eos_id != LLAMA_TOKEN_NULL) {
                     output.push_back(special_eos_id);
                 }
             } break;
@@ -4374,8 +4388,7 @@ std::vector<llama_token> llama_vocab::impl::tokenize(
                         "Are you sure this is what you want?\n", __FUNCTION__);
                 }
 
-                if (add_special && add_eos) {
-                    GGML_ASSERT(special_eos_id != LLAMA_TOKEN_NULL);
+                if (add_special && add_eos && special_eos_id != LLAMA_TOKEN_NULL) {
                     output.push_back(special_eos_id);
                 }
             } break;

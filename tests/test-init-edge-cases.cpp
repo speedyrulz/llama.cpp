@@ -204,6 +204,63 @@ static llama_model_ptr load_vocab(const std::string & path, const std::string & 
     return llama_model_ptr(llama_model_load_from_file(path.c_str(), params));
 }
 
+static std::vector<llama_token> tokenize(const llama_model_ptr & model, const std::string & text) {
+    std::vector<llama_token> res(text.size() + 16);
+    const int32_t n = llama_tokenize(llama_model_get_vocab(model.get()), text.c_str(), text.size(), res.data(), res.size(), /*add_special =*/ true, /*parse_special =*/ true);
+    assert(n >= 0);
+    res.resize(n);
+    return res;
+}
+
+static void test_vocab(const std::string & tmp) {
+    const auto normal  = LLAMA_TOKEN_TYPE_NORMAL;
+    const auto control = LLAMA_TOKEN_TYPE_CONTROL;
+    const auto unknown = LLAMA_TOKEN_TYPE_UNKNOWN;
+
+    // the same token text twice
+    assert(load_vocab(tmp, "t5", { { "<pad>", control }, { "</s>", control }, { "<unk>", unknown }, { "a", normal }, { "a", normal } }) == nullptr);
+
+    // BOS, EOS or SEP is to be added, but the vocab does not have it
+    const auto add_bos_eos = [](gguf_context * gguf) {
+        gguf_set_val_bool(gguf, "tokenizer.ggml.add_bos_token", true);
+        gguf_set_val_bool(gguf, "tokenizer.ggml.add_eos_token", true);
+    };
+    llama_model_ptr model = load_vocab(tmp, "llama", { { "a", normal } }, add_bos_eos);
+    assert(model != nullptr);
+    assert(!llama_vocab_get_add_bos(llama_model_get_vocab(model.get())));
+    assert(tokenize(model, "a").back() == 0);
+
+    model = load_vocab(tmp, "gpt2", { { "a", normal }, { "b", normal }, { "ab", normal } }, [&](gguf_context * gguf) {
+        gguf_set_val_str(gguf, "tokenizer.ggml.pre", "llama-bpe");
+        add_bos_eos(gguf);
+    });
+    assert(model != nullptr);
+    assert(tokenize(model, "ab") == std::vector<llama_token>({ 2 }));
+
+    model = load_vocab(tmp, "gemma4", { { "<pad>", control }, { "a", normal }, { "b", normal }, { "ab", normal } });
+    assert(model != nullptr);
+    assert(tokenize(model, "ab") == std::vector<llama_token>({ 3 }));
+
+    model = load_vocab(tmp, "bert", { { "[PAD]", control }, { "[UNK]", control }, { "\xe2\x96\x81" "a", normal } });
+    assert(model != nullptr);
+    assert(tokenize(model, "a") == std::vector<llama_token>({ 2 }));
+
+    model = load_vocab(tmp, "t5", { { "<pad>", control }, { "</s>", control }, { "<unk>", unknown }, { "b", normal }, { "a", normal } }, add_bos_eos);
+    assert(model != nullptr);
+    assert(tokenize(model, "a") == std::vector<llama_token>({ 4, 1 }));
+
+    // no byte tokens: a character that is not in the vocab gives the unknown token
+    model = load_vocab(tmp, "llama", { { "<unk>", unknown }, { "<s>", control }, { "</s>", control }, { "\xe2\x96\x81", normal }, { "a", normal } });
+    assert(model != nullptr);
+    assert(tokenize(model, "ab") == std::vector<llama_token>({ 1, 3, 4, 0 }));
+
+    const llama_vocab * vocab = llama_model_get_vocab(model.get());
+    assert( llama_vocab_is_control(vocab, 1));
+    assert(!llama_vocab_is_control(vocab, 4));
+    assert(!llama_vocab_is_control(vocab, LLAMA_TOKEN_NULL));
+    assert(!llama_vocab_is_control(vocab, llama_vocab_n_tokens(vocab)));
+}
+
 static void test_grammar(const std::string & tmp) {
     const auto normal  = LLAMA_TOKEN_TYPE_NORMAL;
     const auto control = LLAMA_TOKEN_TYPE_CONTROL;
@@ -282,6 +339,7 @@ int main(int argc, char ** argv) {
     });
     assert(load(tmp) == nullptr);
 
+    test_vocab(tmp);
     test_grammar(tmp);
 
     llama_model_ptr model = load(dir + "/llama-dense.gguf");
