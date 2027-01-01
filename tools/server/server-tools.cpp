@@ -824,8 +824,11 @@ public:
             if (res.exit_code == 0 && !res.timed_out) {
                 std::istringstream iss(res.output);
                 std::string line;
+                std::string prev;
                 while (std::getline(iss, line, '\0')) {
-                    if (line.empty()) continue;
+                    // a path with a merge conflict comes once per index stage
+                    if (line.empty() || line == prev) continue;
+                    prev = line;
                     if (max_depth > 0 && entry_depth(line) > max_depth) continue;
                     if (is_regular_file((fs::path(base) / line).generic_string())) {
                         out.entries.push_back({line, false});
@@ -1029,8 +1032,11 @@ public:
             if (res.exit_code == 0 && !res.timed_out) {
                 std::istringstream iss(res.output);
                 std::string rel;
+                std::string prev;
                 while (std::getline(iss, rel, '\0')) {
-                    if (rel.empty()) continue;
+                    // a path with a merge conflict comes once per index stage
+                    if (rel.empty() || rel == prev) continue;
+                    prev = rel;
                     if (max_depth > 0 && entry_depth(rel) > max_depth) continue;
                     out.entries.push_back({rel, false});
                 }

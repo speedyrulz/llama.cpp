@@ -748,6 +748,29 @@ def test_tools_builtin_search_non_ascii_names_in_git(tmp_path):
     assert "caf\u00e9.txt" in res["plain_text_response"]
 
 
+def test_tools_builtin_search_merge_conflict(tmp_path):
+    global server
+    server.start()
+
+    def git(*args, check=True):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false", *args], check=check)
+
+    path = tmp_path / "f.txt"
+    git("init", "-q")
+    for branch, content in [("base", "base\n"), ("ours", "ours needle\n"), ("theirs", "theirs needle\n")]:
+        git("checkout", "-q", "-b", branch, *(["base"] if branch == "theirs" else []))
+        path.write_text(content)
+        git("add", "f.txt")
+        git("commit", "-q", "-m", branch)
+    git("merge", "-q", "ours", check=False)
+    assert "<<<<<<<" in path.read_text()
+
+    res = call_tool("file_glob_search", {"path": str(tmp_path)})
+    assert [e["path"] for e in res["entries"]] == ["f.txt"]
+    res = call_tool("grep_search", {"path": str(tmp_path), "pattern": "needle"})
+    assert "Total matches: 2" in res["plain_text_response"]
+
+
 def test_tools_builtin_file_glob_search_max_depth_and_limit(tmp_path):
     global server
     server.start()
