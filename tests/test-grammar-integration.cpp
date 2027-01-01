@@ -2065,7 +2065,7 @@ static void test_trigger_patterns() {
         { "ab*c",                               "a" },
         { "ab?c",                               "a" },
         { "ab{0,2}c",                           "a" },
-        { "ab+c",                               "ab" },
+        { "ab+c",                               "a" },
         { "a\\|*b",                            "a" },
         { "a*b",                                "" },
         { "a|b",                                "" },

@@ -475,8 +475,8 @@ std::string llama_grammar_regex_literal_prefix(const std::string & regex) {
     std::string prefix;
     for (size_t i = 0; i < regex.size(); i++) {
         char c = regex[i];
-        if (c == '*' || c == '?' || c == '{') {
-            // the last character is optional
+        if (c == '*' || c == '?' || c == '{' || c == '+') {
+            // the last character can be optional, also with '+' because some regex implementations accept "a+*"
             if (!prefix.empty()) {
                 prefix.pop_back();
             }
@@ -488,7 +488,7 @@ std::string llama_grammar_regex_literal_prefix(const std::string & regex) {
                 break;
             }
             c = regex[++i];
-        } else if (std::string("^$.[]()+|}").find(c) != std::string::npos) {
+        } else if (std::string("^$.[]()|}").find(c) != std::string::npos) {
             break;
         }
         prefix += c;
