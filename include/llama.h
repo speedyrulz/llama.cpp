@@ -1089,9 +1089,10 @@ extern "C" {
     // Upon other return values, the memory state is restored to the state before this call
     //    0 - success
     //    1 - could not find a KV slot for the batch (try reducing the size of the batch or increase the context)
-    //    2 - aborted     (processed ubatches will remain in the context's memory)
+    //    2 - aborted     (processed ubatches will remain in the context's memory, except when the memory cannot remove a part of
+    //                     a sequence, e.g. recurrent and hybrid models: then the sequences of the aborted ubatch are removed completely)
     //   -1 - invalid input batch
-    // < -1 - fatal error (processed ubatches will remain in the context's memory)
+    // < -1 - fatal error (the memory is handled as for 2)
     DEPRECATED(LLAMA_API int32_t llama_decode(
             struct llama_context * ctx,
               struct llama_batch   batch),

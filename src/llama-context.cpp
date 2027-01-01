@@ -3087,9 +3087,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             }
 
             for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
-                const auto & seq_id = ubatch.seq_id[i][0];
+                for (int32_t k = 0; k < ubatch.n_seq_id[i]; ++k) {
+                    const auto & seq_id = ubatch.seq_id[i][k];
 
-                pos_min[seq_id] = std::min(pos_min[seq_id], ubatch.pos[i]);
+                    pos_min[seq_id] = std::min(pos_min[seq_id], ubatch.pos[i]);
+                }
             }
 
             for (int s = 0; s < LLAMA_MAX_SEQ; ++s) {
@@ -3099,7 +3101,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
                 LLAMA_LOG_WARN("%s: removing memory module entries for seq_id = %d, pos = [%d, +inf)\n", __func__, s, pos_min[s]);
 
-                memory->seq_rm(s, pos_min[s], -1);
+                // the rollback snapshots cannot be used, the failed ubatch had to write them
+                if (cparams.n_rs_seq > 0 || !memory->seq_rm(s, pos_min[s], -1)) {
+                    // e.g. a recurrent state cannot go back, the whole sequence has to be processed again
+                    LLAMA_LOG_WARN("%s: partial removal is not possible, removing all memory module entries for seq_id = %d\n", __func__, s);
+
+                    memory->seq_rm(s, -1, -1);
+                }
             }
 
             switch (status) {
