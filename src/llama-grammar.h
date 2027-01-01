@@ -133,9 +133,13 @@ struct llama_grammar_parser {
 struct llama_grammar_trigger_pattern {
     std::string pattern;
     std::regex  regex;
+    std::string prefix; // literal text that each match starts with, empty if unknown
 
     size_t find(const std::string & input) const;
 };
+
+// note: needed for tests (not great)
+std::string llama_grammar_regex_literal_prefix(const std::string & regex);
 
 struct llama_grammar {
     // maintain a list of llama_tokens and their positions in the trigger_buffer

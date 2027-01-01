@@ -2053,6 +2053,67 @@ static void test_json_schema() {
     );
 }
 
+static void test_trigger_patterns() {
+    fprintf(stderr, "⚫ Testing trigger patterns\n");
+
+    const std::vector<std::pair<std::string, std::string>> prefixes = {
+        { "<function",                          "<function" },
+        { "\\[TOOL_CALLS\\]",                   "[TOOL_CALLS]" },
+        { "<\\|start\\|>assistant(\\s+to)",    "<|start|>assistant" },
+        { ">>>((?:get|set)\\n)",               ">>>" },
+        { "\\{\\s*\"name\"",                   "{" },
+        { "ab*c",                               "a" },
+        { "ab?c",                               "a" },
+        { "ab{0,2}c",                           "a" },
+        { "ab+c",                               "ab" },
+        { "a\\|*b",                            "a" },
+        { "a*b",                                "" },
+        { "a|b",                                "" },
+        { "ab(c|d)|e",                          "" },
+        { "a[(]b|c",                            "" },
+        { "^ab$",                               "" },
+        { "a$",                                 "a" },
+        { "(a)b",                               "" },
+        { "\\s+to",                            "" },
+        { "a\\d",                              "a" },
+        { "a.b",                                "a" },
+        { "",                                   "" },
+    };
+    for (const auto & [pattern, prefix] : prefixes) {
+        const std::string res = llama_grammar_regex_literal_prefix(pattern);
+        if (res != prefix) {
+            fprintf(stderr, "❌ pattern \"%s\": expected prefix \"%s\", got \"%s\"\n", pattern.c_str(), prefix.c_str(), res.c_str());
+        }
+        assert(res == prefix);
+    }
+
+    // the prefix must not change where a pattern triggers, also when the text arrives in parts
+    const std::vector<std::string> texts = {
+        "text <func <function name", "x [TOOL_CALLS]{}", "<|start|>assistant  to=", ">>> >>>set\n{}", "a { {\"name\": 1}", "abbc ac bc", "a||b b", "xabce", "a(b c", "ab", "ca", "a to a5", "a\nb axb",
+    };
+    for (const auto & [pattern, prefix] : prefixes) {
+        const char * patterns[] = { pattern.c_str() };
+        llama_grammar * grammar = llama_grammar_init_impl(nullptr, "root ::= [a-z]+", "root", true, patterns, 1, nullptr, 0);
+        assert(grammar != nullptr && grammar->trigger_patterns.size() == 1);
+        const auto & trigger = grammar->trigger_patterns[0];
+        assert(trigger.prefix == prefix);
+        auto reference = trigger;
+        reference.prefix.clear();
+        for (const auto & text : texts) {
+            for (size_t n = 0; n <= text.size(); n++) {
+                assert(trigger.find(text.substr(0, n)) == reference.find(text.substr(0, n)));
+            }
+        }
+        llama_grammar_free_impl(grammar);
+    }
+
+    // an invalid regex is an error like an invalid grammar
+    const char * invalid[] = { "[a" };
+    assert(llama_grammar_init_impl(nullptr, "root ::= [a-z]+", "root", true, invalid, 1, nullptr, 0) == nullptr);
+
+    fprintf(stderr, "  ✅︎ Passed\n");
+}
+
 int main() {
     fprintf(stdout, "Running grammar integration tests...\n");
     test_simple_grammar();
@@ -2068,6 +2129,7 @@ int main() {
     test_failure_missing_root_symbol();
     test_custom_root_symbol_check();
     test_json_schema();
+    test_trigger_patterns();
     fprintf(stdout, "All tests passed.\n");
     return 0;
 }
