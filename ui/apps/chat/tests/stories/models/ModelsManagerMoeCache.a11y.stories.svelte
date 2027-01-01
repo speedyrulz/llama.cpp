@@ -39,3 +39,19 @@
 		<ModelsManagerMoeCache model="org/Large-MoE-GGUF:Q4_K_M" />
 	</div>
 </Story>
+
+<!-- The readings are a description list a screen reader can follow. -->
+<Story
+	beforeEach={() => installFakeMoeCache(MOE_CACHE_STATUS.active)}
+	name="ReadingsList"
+	parameters={{
+		a11y: { options: { runOnly: ['definition-list', 'dlitem'] }, test: 'error' }
+	}}
+	play={async ({ canvas }) => {
+		await canvas.findByRole('meter', { name: MOE_CACHE_LABELS.EXPERTS });
+	}}
+>
+	<div class="w-96 bg-background p-4">
+		<ModelsManagerMoeCache model="org/Large-MoE-GGUF:Q4_K_M" />
+	</div>
+</Story>
