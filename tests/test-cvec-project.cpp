@@ -381,6 +381,19 @@ static void test_decensor_math_and_cache() {
     const std::string fp_b  = common_decensor_model_hash(nullptr, fb);
     CHECK(fp_a1.size() == 16 && fp_a1 == fp_a2, "fingerprint deterministic 16-hex");
     CHECK(fp_a1 != fp_b, "fingerprint distinguishes different files");
+
+    // same size and start, as fine-tunes whose metadata fills the first MiB
+    const size_t n_bytes = 5u << 20;
+    std::string bytes(n_bytes, 'x');
+    { std::ofstream f(fa, std::ios::binary); f << bytes; }
+    const std::string fp_big = common_decensor_model_hash(nullptr, fa);
+    CHECK(fp_big == common_decensor_model_hash(nullptr, fa), "fingerprint of a large file is deterministic");
+    for (size_t pos : { n_bytes/2 + 10, n_bytes - 1 }) {
+        bytes[pos] = 'y';
+        { std::ofstream f(fb, std::ios::binary); f << bytes; }
+        bytes[pos] = 'x';
+        CHECK(fp_big != common_decensor_model_hash(nullptr, fb), "fingerprint covers the tensor data");
+    }
     std::remove(fa.c_str());
     std::remove(fb.c_str());
 }

@@ -2733,6 +2733,10 @@ static common_control_vector_data common_control_vector_load_one(
     }
 
     const bool is_project = (mode != LLAMA_CVEC_MODE_ADD);
+    const int64_t kid_mode = gguf_find_key(ctx_gguf, "controlvector.mode_hint");
+    if (!is_project && kid_mode >= 0 && gguf_get_kv_type(ctx_gguf, kid_mode) == GGUF_TYPE_STRING && strcmp(gguf_get_val_str(ctx_gguf, kid_mode), "project") == 0) {
+        COM_WRN("%s is made for --cvec-mode project, but it is added\n", load_info.fname.c_str());
+    }
     int32_t max_layer = 0;
     int32_t max_dir   = 1;
     struct parsed_dir {

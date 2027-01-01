@@ -558,6 +558,11 @@ static void test(void) {
         assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), p, LLAMA_EXAMPLE_COMMON));
         assert(p.decensor_spec == expected);
     }
+    for (const char * value : {"nan", "inf", "-inf"}) {
+        common_params p;
+        argv = {"binary_name", "-m", "model_file.gguf", "--decensor-strength", value};
+        assert(false == common_params_parse(argv.size(), list_str_to_char(argv).data(), p, LLAMA_EXAMPLE_COMMON));
+    }
 
     // multi-value args (CSV)
     argv = {"binary_name", "--lora", "file1.gguf,\"file2,2.gguf\",\"file3\"\"3\"\".gguf\",file4\".gguf"};

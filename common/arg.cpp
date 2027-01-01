@@ -3246,7 +3246,11 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"--decensor-strength", "--auto-decensor-strength"}, "SCALE",
         "linear projection strength for --decensor (default: 1.0)",
         [](common_params & params, const std::string & value) {
-            params.decensor_strength = std::stof(value);
+            const float v = std::stof(value);
+            if (!std::isfinite(v)) {
+                throw std::invalid_argument("decensor-strength must be a finite number");
+            }
+            params.decensor_strength = v;
         }
     ));
     add_opt(common_arg(
