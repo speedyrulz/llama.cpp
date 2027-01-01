@@ -2,7 +2,13 @@
 
 When the experts of MoE layers stay in host memory (`-cmoe`, `-ncmoe`, `-ot`), the MoE cache keeps the most used ones in device memory for small batches (decode, speculative decoding). Large batches still upload the experts they use.
 
-The experts can also be in a CPU buffer that is not host memory, for example a buffer type of the application that reads them from a file on demand. The cache reads them with `ggml_backend_tensor_get`. The scheduler cannot read them, so every ubatch must go through the cache: `-ub` and `-np` of at most 32, a cache with `min(n_ubatch*n_expert_used, n_expert)` slots in each group of layers (see the log of the cache), and a cache size above 0. Otherwise, the context creation fails. The CPU does not compute a share of the misses. The CPU extra buffer types (repacked weights) cannot be read back, so their layers are not cached.
+```bash
+# pick the cache size and the other arguments from the free memory
+llama-server -m model.gguf --moe-cache-fit
+
+# or set them: all experts in host memory, 8 GiB of cache
+llama-server -m model.gguf -cmoe -lm none --moe-cache-mib 8192
+```
 
 | Argument | |
 |---|---|
@@ -11,6 +17,13 @@ The experts can also be in a CPU buffer that is not host memory, for example a b
 | `--moe-cache-cpu-share F` | share of the cache misses computed on the CPU from the host experts instead of uploaded, once the cache is full (default: 0) |
 | `--moe-cache-fit` | pick the arguments that are not given, see [Picking the arguments](#picking-the-arguments) |
 | `--moe-cache-file FNAME` | `llama-server` only: the cache starts with the experts of this file, see [Keeping the experts for the next start](#keeping-the-experts-for-the-next-start) (default: none, the cache starts with whole layers, front to back) |
+
+<details>
+<summary>Experts in a CPU buffer that is not host memory (applications that use the library)</summary>
+
+The experts can also be in a CPU buffer that is not host memory, for example a buffer type of the application that reads them from a file on demand. The cache reads them with `ggml_backend_tensor_get`. The scheduler cannot read them, so every ubatch must go through the cache: `-ub` and `-np` of at most 32, a cache with `min(n_ubatch*n_expert_used, n_expert)` slots in each group of layers (see the log of the cache), and a cache size above 0. Otherwise, the context creation fails. The CPU does not compute a share of the misses. The CPU extra buffer types (repacked weights) cannot be read back, so their layers are not cached.
+
+</details>
 
 <details>
 <summary>How hits and misses run</summary>
@@ -23,6 +36,11 @@ The cache hits run on the device. With `--moe-cache-cpu-share F` the CPU compute
 
 ## Models larger than the RAM
 
+When the unpinned mmap'd host experts are more than 1.2 times the available memory, the cache reads them from the disk with direct I/O instead of through mmap. This is automatic.
+
+<details>
+<summary>How the reads work</summary>
+
 When the model does not fit in RAM, the experts that are not in the page cache are read from the disk when they are uploaded. Through mmap, these reads are page faults: the upload takes them one at a time, far below the speed of the disk, and faults from more threads wait on the page cache lock of the model file.
 
 So when the unpinned mmap'd host experts are more than 1.2 times the available memory (the smaller of the available RAM and the cgroup limit), the MoE cache reads them with direct I/O instead:
@@ -34,6 +52,8 @@ So when the unpinned mmap'd host experts are more than 1.2 times the available m
 | iOS | `F_NOCACHE` | CPU buffer (unified memory), 64 MiB per GPU |
 
 8 threads read the experts into a ring of slots, and each slot is uploaded as soon as its read is done, so the reads overlap the uploads. This applies to the cache misses and to the experts uploaded for large batches (prompt processing), and only to unpinned experts that are mmap'd (experts pinned in place upload directly from RAM).
+
+</details>
 
 Closer to the limit, the page cache still holds most of the experts used in decode, so mmap stays faster there. To override the choice:
 
@@ -121,23 +141,23 @@ The largest cache that fits is the expected best for speed, so keep the default 
 ### Why the arguments are picked this way
 
 <details>
-<summary>`--ubatch-size`, `--batch-size`</summary>
+<summary><code>--ubatch-size</code>, <code>--batch-size</code></summary>
 
 A prompt uploads the experts that it uses once per ubatch, so a larger ubatch is faster, and its compute buffers take memory from the cache. Where the cache keeps experts in the compute buffers while only small ubatches run (CUDA and HIP, up to 31 sequences), that memory is not lost during generation: the largest of 8192, 4096, 2048 and 1024 whose larger compute buffers take at most half of the memory left for the cache, and `--batch-size` is raised to it. A given `--batch-size` is kept and limits the ubatch. On other devices: `--batch-size` (at most 2048), when they take at most a quarter; else 1024 by the same test. With a given `--moe-cache-mib`: the largest of these that leaves the margin of `--fit-target` on every device with that cache in place. The ubatch of a draft or MTP context does not grow with it, unless `--spec-draft-n-ubatch` is given: that context has no MoE cache, so it uploads no experts per ubatch, and its larger compute buffers would take memory from the cache of the main context
 
 </details>
 
 <details>
-<summary>`--load-mode`</summary>
+<summary><code>--load-mode</code></summary>
 
 `none`, with the CUDA backend and when the host weights and 4 GiB more fit in the available RAM (on Windows also in half of the RAM minus 4 GiB, divided among the GPUs): the host experts are in pinned memory, which the lookup within the graph needs. `dio` when the RAM cannot hold the file in the page cache next to the pinned copy. Tensors that are read on demand (`--lazy-mode`) are not loaded and do not count
 
 </details>
 
 <details>
-<summary>`--moe-cache-cpu-share`</summary>
+<summary><code>--moe-cache-cpu-share</code></summary>
 
-not picked, it stays 0 unless you give it: whether the CPU helps with the misses depends on the machine. While the cache holds less than half of the host experts during generation, with the compute buffers that it uses, the log names the script below, which measures it. Not on an integrated GPU, not when the host experts do not fit in the available RAM, and not with pinned host experts and a cache on more than one GPU, where a share keeps all the GPUs from the lookup within the graph
+Not picked, it stays 0 unless you give it: whether the CPU helps with the misses depends on the machine. While the cache holds less than half of the host experts during generation, with the compute buffers that it uses, the log names the script below, which measures it. Not on an integrated GPU, not when the host experts do not fit in the available RAM, and not with pinned host experts and a cache on more than one GPU, where a share keeps all the GPUs from the lookup within the graph
 
 </details>
 
@@ -158,14 +178,20 @@ build/bin/llama-bench -m model.gguf -ncmoe 999 -p 0 -n 128 --moe-cache-mib 4096,
 
 With one of these arguments:
 
-- Each test starts with a new cache. The repetitions do not reset it, and each one reads new tokens: they measure the steady state. All tests get the same tokens at the same positions.
-- The hit rate and the upload size cover the timed repetitions only. Ubatches of more than 32 tokens do not look up host experts, so they have no hit rate (`-` in Markdown, -1 in the other formats) and do not fill the cache.
+- Use `--token-file` for results that compare to real use. Random tokens, and `LLAMA_MOE_RANDOM_ROUTING=1`, select experts that no text would select.
 - With a large cache, 512 tokens can be too few: raise `--moe-cache-warmup` until the hit rate stops changing.
 - A token file that is too short for the depth, the warmup and the repetitions is an error.
-- Use `--token-file` for results that compare to real use. Random tokens, and `LLAMA_MOE_RANDOM_ROUTING=1`, select experts that no text would select.
 - Use `-lm none` when the host experts should be pinned.
+
+<details>
+<summary>What the numbers mean</summary>
+
+- Each test starts with a new cache. The repetitions do not reset it, and each one reads new tokens: they measure the steady state. All tests get the same tokens at the same positions.
+- The hit rate and the upload size cover the timed repetitions only. Ubatches of more than 32 tokens do not look up host experts, so they have no hit rate (`-` in Markdown, -1 in the other formats) and do not fill the cache.
 - The counters do not include the experts that the cache copies for large ubatches. Where the cache also uses the compute buffer (see above), it can hold more than `--moe-cache-mib`.
 - The output has the extra fields `moe_cache_mib`, `moe_cache_cpu_share`, `moe_warmup`, `token_source`, `moe_hit_rate` (percent) and `moe_upload_mib` (mean of a repetition). `-o sql` cannot add such results to a SQLite table that a run without these arguments created: use a new database.
+
+</details>
 
 ## Environment variables
 

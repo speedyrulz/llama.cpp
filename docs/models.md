@@ -49,9 +49,10 @@ If an extra shard holds only `per_layer_token_embd.weight`, it replaces the PLE 
 
 ## Converting ComfyUI INT8 and FP8 checkpoints
 
-`convert_hf_to_gguf.py` reads safetensors checkpoints whose weights are quantized by FP8, or by the INT8 or NVFP4 format of ComfyUI. The default `--outtype auto` keeps the quantized values where it can:
+`convert_hf_to_gguf.py` reads safetensors checkpoints whose weights are quantized by FP8, or by the INT8 or NVFP4 format of ComfyUI. The default `--outtype auto` keeps the quantized values where it can. Install the packages first:
 
 ```sh
+python3 -m pip install -r requirements/requirements-convert_hf_to_gguf.txt
 python3 convert_hf_to_gguf.py /path/to/model --outfile model.gguf
 ```
 
@@ -84,6 +85,11 @@ Not supported:
 
 ### Quantized weights
 
+With `--outtype auto`, INT8 weights become Q8_0, FP8 weights `F8_E4M3` and NVFP4 weights `NVFP4`, with the same values where the layout allows it. Other weights are dequantized, or rounded again.
+
+<details>
+<summary>How INT8, FP8 and NVFP4 weights are stored</summary>
+
 ComfyUI INT8 (`int8_tensorwise`):
 
 - Each quantized layer has an int8 `.weight`, a `.weight_scale` (one scale per tensor or per row) and a `.comfy_quant` tensor with a JSON config. Other formats of `.comfy_quant` stop the conversion with an error.
@@ -103,10 +109,17 @@ ComfyUI NVFP4 (`nvfp4`):
 - With `--outtype auto`, attention and feed-forward weights are stored as `NVFP4` with the same values, if the row size is a multiple of 64. They are marked to use 8-bit activations, because ComfyUI does not use 4-bit activations for text encoders. Other weights are dequantized to BF16 or F16.
 - With another `--outtype`, the weights are dequantized to that type. With `--fp8-as-q8`, they are dequantized and stored as Q8_0.
 
-Conversion needs the packages of `requirements/requirements-convert_hf_to_gguf.txt`. The tests use small synthetic weights:
+</details>
+
+<details>
+<summary>Tests</summary>
+
+The tests use small synthetic weights:
 
 ```sh
 python3 -m unittest discover -s tests -p 'test_conversion_comfy_int8.py' -v
 python3 -m unittest discover -s tests -p 'test_conversion_fp8.py' -v
 python3 -m unittest discover -s tests -p 'test_conversion_comfy_file.py' -v
 ```
+
+</details>

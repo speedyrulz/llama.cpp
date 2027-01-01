@@ -17,6 +17,19 @@
 
 </div>
 
+> [!IMPORTANT]
+> This is a fork of [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) that adds a few [features](#in-this-fork), such as additions to the MoE expert cache, runtime decensoring and the conversion of ComfyUI checkpoints. The fork has no releases: the install scripts, Docker images, packages (brew, winget) and release binaries below are upstream builds without these features. To get them, build from source:
+>
+> ```sh
+> git clone https://github.com/speedyrulz/llama.cpp
+> cd llama.cpp
+> cmake -B build
+> cmake --build build --config Release
+> build/bin/llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
+> ```
+>
+> The download with `-hf` needs OpenSSL: install its development package first (`libssl-dev` on Debian and Ubuntu). With Visual Studio the programs are in `build\bin\Release`. For a GPU, add the options of the [build guide](docs/build.md), but skip its `git clone` step. The web UI panel for the MoE cache needs [two more options](docs/moe-cache.md#the-panel-in-the-web-ui).
+
 ## Description
 
 The main goal of `llama.cpp` is to enable LLM (and MLLM) inference with minimal setup and state-of-the-art performance on a wide range of hardware - locally and in the cloud.
@@ -88,11 +101,14 @@ llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
 
 #### In this fork
 
-- [MoE expert cache](docs/moe-cache.md): keep the most used experts in device memory (`--moe-cache-mib`, `--moe-cache-fit`, `--moe-cache-file`, `POST /moe-cache`)
-- [n-gram suffix speculative decoding](docs/speculative.md#n-gram-suffix-ngram-suffix)
-- [Runtime decensoring](docs/decensor.md) (`--decensor`) and the `--cvec-mode` control vector modes
-- [Converting ComfyUI INT8 and FP8 checkpoints](docs/models.md#converting-comfyui-int8-and-fp8-checkpoints)
-- [PTQ1_0 quantization](tools/quantize/README.md#group-128-ternary-weights-ptq1_0)
+- [MoE expert cache](docs/moe-cache.md), additions to the upstream cache:
+  - a split per GPU (`--moe-cache-split`)
+  - the experts kept for the next start (`--moe-cache-file`)
+  - release and resize at runtime (`POST /moe-cache` and a web UI panel)
+  - `llama-bench` options (`--moe-cache-warmup`, `--token-file`)
+- [n-gram suffix speculative decoding](docs/speculative.md#n-gram-suffix-ngram-suffix) (`--spec-type ngram-suffix`)
+- [Runtime decensoring](docs/decensor.md) (`--decensor`), also with a strength per request, and the `--cvec-mode` control vector modes
+- [Converting ComfyUI INT8, FP8 and NVFP4 checkpoints](docs/models.md#converting-comfyui-int8-and-fp8-checkpoints), also a single text encoder file
 - [Dory 2.0 models](docs/models.md)
 
 ## Contributing

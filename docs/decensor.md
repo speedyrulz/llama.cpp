@@ -54,7 +54,7 @@ The cache file of a map is named from a hash of the model (its sizes, parts of i
 A request to `llama-server` can set its own strength, without a restart:
 
 ```sh
-curl http://localhost:8080/v1/chat/completions -d '{
+curl http://localhost:9931/v1/chat/completions -d '{
     "messages": [{"role": "user", "content": "Hello"}],
     "decensor_strength": 0.5
 }'
@@ -62,11 +62,17 @@ curl http://localhost:8080/v1/chat/completions -d '{
 
 - The field works for the completion, chat completion and infill endpoints. The value is a number from 0 to 2, and 0 gives the output of the model without a map. A request without the field (or with `null`) uses `--decensor-strength`.
 - The server must have an active map: start it with `--decensor`. Without one, and for a value out of the range, the request fails with error 400.
+
+<details>
+<summary>Batching, prompt cache and saved states</summary>
+
 - All slots share one map in the model context, so only requests with the same strength run in the same batch. Requests with other strengths take turns, which is slower than one batch for all. With `--no-cont-batching` they wait for each other instead.
 - The strength changes the hidden states of the whole prompt. A prompt that was processed with another strength is not reused from the slot, from the prompt cache or from another slot: it is processed again.
 - `--cache-disk` and the slot files (`/slots/{id_slot}?action=save`) only keep states made with the strength of the server. Saving a slot with another strength fails.
 
 In the C API, `llama_set_adapter_cvec_scale()` changes the strength of a loaded map.
+
+</details>
 
 ## Limits
 
@@ -74,6 +80,12 @@ In the C API, `llama_set_adapter_cvec_scale()` changes the strength of a loaded 
 - It is skipped, with a warning, for embedding models. For models with an encoder there is no extraction, but a map from a path, `hf:` or the cache is still applied. Extraction also fails when the architecture does not report the output of its layers.
 - If you give `--control-vector`, `--decensor` is skipped (with a warning): the two use the same slot.
 - If the map cannot be loaded, applied or extracted, the model runs without it (warning in the log). A map has to match the embedding size of the model; a map from `pull:FAMILY` is not checked against the exact model beyond that.
+
+<details>
+<summary>Cached maps, saved states and the strength</summary>
+
 - A cached map is made from the built-in prompts of the file `common/decensor.cpp`. The key of the cache has a version string, so a change of the extraction does not reuse old maps.
 - The compatibility check of `--cache-disk` includes the map and the strength: a state that was made with another map or strength, or without one, is not read back. A slot file does not store the map or the strength and is not checked: restore it only into a server that was started with the same ones.
 - The effect depends on the model and on the strength. Try `--decensor-strength` values below and above 1.0 for your model.
+
+</details>
