@@ -12,16 +12,18 @@
 #   define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 #if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__)) || defined (_WIN32)
 static void signal_handler(int) {
     if (cli_context::interrupted().load()) {
         // second Ctrl+C - exit immediately
-        // make sure to clear colors before exiting (not using LOG or console.cpp here to avoid deadlock)
+        // make sure to clear colors before exiting (not using LOG, console.cpp or the exit handlers here to avoid deadlock)
         fprintf(stdout, "\033[0m\n");
         fflush(stdout);
-        std::exit(130);
+        _exit(130);
     }
     cli_context::interrupted().store(true);
 }
