@@ -2587,11 +2587,6 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
         return -1;
     }
 
-    if (model.arch == LLM_ARCH_QWEN4EXP && hparams.ple_n_heads > 0 && balloc->has_coupled_seqs()) {
-        LLAMA_LOG_ERROR("%s: PLE n-gram embeddings do not support tokens shared by multiple sequences\n", __func__);
-        return -1;
-    }
-
     const uint32_t n_spans_max = llm_graph_n_spans_max(cparams);
     if (balloc->get_n_spans() > n_spans_max) {
         LLAMA_LOG_ERROR("%s: too many spans, n_spans = %u > %u\n", __func__, balloc->get_n_spans(), n_spans_max);
