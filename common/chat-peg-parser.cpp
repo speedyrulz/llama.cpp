@@ -716,9 +716,9 @@ common_peg_parser common_chat_peg_builder::build_json_tools_function_is_key(
         }
 
         auto tool_parser = tool(
-            tool_open(literal("{")) + space() +
-            literal("\"") + tool_name(literal(name)) + literal("\"") +
-            space() + literal(":") + space() +
+            atomic(tool_open(literal("{")) + space() +
+                   literal("\"") + tool_name(literal(name)) + literal("\"") +
+                   space() + literal(":")) + space() +
             inner_object +
             space() + tool_close(literal("}"))
         );

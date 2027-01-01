@@ -5572,6 +5572,19 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             })
             .run();
 
+        // A name that is the prefix of another one is not emitted early.
+        tst.test("</think>\n<tool_call>special_function\n<arg_key>arg1</arg_key>\n<arg_value>1</arg_value>\n</tool_call>\n"
+                 "<tool_call>special_function_with_opt<arg_key>arg1</arg_key><arg_value>2</arg_value></tool_call>")
+            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
+            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .parallel_tool_calls(true)
+            .expect_content("")
+            .expect_tool_calls({
+                { "special_function", R"({"arg1":1})", "" },
+                { "special_function_with_opt", R"({"arg1":2})", "" },
+            })
+            .run();
+
         // Argument values may contain marker-like strings.
         tst.test("check this\n</think>\n<tool_call>tool_2req_4opt\n"
                  "<arg_key>req1</arg_key>\n<arg_value>contains </think> and <tool_call> strings</arg_value>\n"
@@ -6893,6 +6906,17 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
         tst.test("<|tools_prefix|>[{\"special_function\": {\"arg1\": 1}}]<|tools_suffix|>")
             .tools({ special_function_tool })
             .expect(message_assist_call)
+            .expect_reconstruction()
+            .run();
+
+        // A name that is the prefix of another one is not emitted early.
+        tst.test("<|tools_prefix|>[{\"special_function\": {\"arg1\": 1}}, {\"special_function_with_opt\": {\"arg1\": 2}}]<|tools_suffix|>")
+            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .parallel_tool_calls(true)
+            .expect_tool_calls({
+                { "special_function", R"({"arg1":1})", "" },
+                { "special_function_with_opt", R"({"arg1":2})", "" },
+            })
             .expect_reconstruction()
             .run();
 
