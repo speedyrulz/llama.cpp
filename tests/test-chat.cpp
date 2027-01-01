@@ -7012,6 +7012,27 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
     }
 
+    // MiniMax-M1 tests - one JSON object per line
+    {
+        auto tst = peg_tester("models/templates/MiniMax-M1.jinja", detailed_debug);
+
+        tst.test("<tool_calls>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}\n</tool_calls>")
+            .tools({ special_function_tool })
+            .expect(message_assist_call)
+            .run();
+
+        tst.test("<tool_calls>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}\n"
+                 "{\"name\": \"special_function_with_opt\", \"arguments\": {\"arg1\": 2}}\n</tool_calls>")
+            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .parallel_tool_calls(true)
+            .expect_tool_calls({
+                { "special_function", R"({"arg1":1})", "" },
+                { "special_function_with_opt", R"({"arg1":2})", "" },
+            })
+            .expect_reconstruction()
+            .run();
+    }
+
     // MiniMax-M2 tests - XML invoke format with parameter tags
     // Format: <minimax:tool_call><invoke name="func"><parameter name="key">value</parameter></invoke></minimax:tool_call>
     {
@@ -7033,6 +7054,21 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .tools({ special_function_tool })
             .expect(message_assist_call)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
+            .run();
+
+        // Parallel calls are separated by a newline only
+        tst.test(
+               "\n</think>\n\n<minimax:tool_call>\n"
+               "<invoke name=\"special_function\">\n<parameter name=\"arg1\">1</parameter>\n</invoke>\n"
+               "<invoke name=\"special_function_with_opt\">\n<parameter name=\"arg1\">2</parameter>\n</invoke>\n"
+               "</minimax:tool_call>")
+            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .parallel_tool_calls(true)
+            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
+            .expect_tool_calls({
+                { "special_function", R"({"arg1":1})", "" },
+                { "special_function_with_opt", R"({"arg1":2})", "" },
+            })
             .run();
 
         // Continuation tests
