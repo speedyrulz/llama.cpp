@@ -2975,12 +2975,23 @@ void ggml_backend_rpc_start_server(const char * endpoint, const char * cache_dir
         LOG_ERROR("Failed to create server socket\n");
         return;
     }
+    // one accept can fail if the process has no free descriptors or if the client is already gone
+    const int max_accept_failures = 600;
+    int n_accept_failures = 0;
     while (true) {
         auto client_socket = server_socket->accept();
         if (client_socket == nullptr) {
-            LOG_ERROR("Failed to accept client connection\n");
-            return;
+            if (++n_accept_failures >= max_accept_failures) {
+                LOG_ERROR("Failed to accept client connection\n");
+                return;
+            }
+            if (n_accept_failures == 1) {
+                LOG_WARN("Failed to accept client connection, retrying\n");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
         }
+        n_accept_failures = 0;
         LOG_INFO("Accepted client connection\n");
         rpc_serve_client(backends, cache_dir, client_socket);
         LOG_INFO("Client connection closed\n");
