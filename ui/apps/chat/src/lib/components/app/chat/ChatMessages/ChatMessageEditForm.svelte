@@ -125,7 +125,7 @@
 				Update without re-sending
 			</label>
 		</div>
-	{:else if isAssistantMessage}
+	{:else if isAssistantMessage && editCtx.showBranchAfterEditOption}
 		<div class="flex items-center gap-2">
 			<Switch bind:checked={branchAfterEdit} class="scale-75" id="branch-after-edit" />
 

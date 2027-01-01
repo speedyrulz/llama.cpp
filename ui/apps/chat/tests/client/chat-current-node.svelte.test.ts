@@ -101,4 +101,30 @@ describe('current node of a streamed reply', () => {
 			id: reply.id
 		});
 	});
+
+	it('keeps the reasoning of a reply in a branch made by an edit', async () => {
+		await DatabaseService.createMessageBranch(
+			{
+				children: [],
+				content: 'answer',
+				convId: 'a',
+				reasoningContent: 'thinking',
+				role: MessageRole.ASSISTANT,
+				timestamp: 1,
+				toolCalls: '',
+				type: MessageType.TEXT
+			},
+			'a-user'
+		);
+		await conversationsStore.loadConversation('a');
+
+		const reply = conversationsStore.activeMessages.at(-1)!;
+
+		await chatStore.editAssistantMessage(reply.id, 'edited', true);
+
+		const branch = conversationsStore.activeMessages.at(-1)!;
+
+		expect(branch.id).not.toBe(reply.id);
+		expect(branch).toMatchObject({ content: 'edited', reasoningContent: 'thinking' });
+	});
 });

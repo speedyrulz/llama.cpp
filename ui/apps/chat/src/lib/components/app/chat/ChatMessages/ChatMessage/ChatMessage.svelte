@@ -9,7 +9,6 @@
 	import {
 		AGENTIC_TEXT_COPY_SEPARATOR,
 		HUGGING_FACE_ENABLED,
-		REASONING_TAGS,
 		ROUTES,
 		SYSTEM_MESSAGE_PLACEHOLDER
 	} from '#lib/constants/index.ts';
@@ -20,7 +19,7 @@
 	import { chatStore, conversationsStore, deviceStore, uiStore } from '#lib/stores/index.ts';
 	import type { ChatMessageActions, ChatMessageDeletionInfo } from '#lib/types/index.ts';
 	import { parseFilesToMessageExtras } from '#lib/utils/browser-only.ts';
-	import { deriveAgenticSections } from '#lib/utils/index.ts';
+	import { deriveAgenticSections, hasAgenticContent } from '#lib/utils/index.ts';
 	import { goto } from '#lib/utils/navigation.ts';
 	import { resolve } from '$app/paths';
 
@@ -47,13 +46,17 @@
 	}: Props = $props();
 
 	let deletionInfo = $state<ChatMessageDeletionInfo | null>(null);
+	// an agentic turn renders as one message: its editable text is the answer, in its last reply
+	let editedMessage = $derived(
+		toolMessages.findLast((m) => m.role === MessageRole.ASSISTANT) ?? message
+	);
 	// The system message placeholder must never surface as editable content; keeping
 	// it in the derived (not just in handleEdit) guards against prop invalidation
 	// reverting the override while editing
 	let editedContent = $derived(
 		message.role === MessageRole.SYSTEM && message.content === SYSTEM_MESSAGE_PLACEHOLDER
 			? ''
-			: message.content
+			: editedMessage.content
 	);
 
 	// Synthetic cwd-change messages render with the folder-row UI instead
@@ -61,51 +64,6 @@
 	let isSynthetic = $derived(Boolean(message.isSynthetic));
 	let isCompaction = $derived(message.type === MessageType.COMPACTION);
 
-	let rawEditContent = $derived.by(() => {
-		if (message.role !== MessageRole.ASSISTANT) return undefined;
-
-		const sections = deriveAgenticSections(message, toolMessages, [], false);
-		const parts: string[] = [];
-
-		for (const section of sections) {
-			switch (section.type) {
-				case AgenticSectionType.REASONING:
-				case AgenticSectionType.REASONING_PENDING:
-					parts.push(`${REASONING_TAGS.START}\n${section.content}\n${REASONING_TAGS.END}`);
-
-					break;
-
-				case AgenticSectionType.TEXT:
-					parts.push(section.content);
-
-					break;
-
-				case AgenticSectionType.TOOL_CALL:
-				case AgenticSectionType.TOOL_CALL_PENDING:
-				case AgenticSectionType.TOOL_CALL_STREAMING: {
-					const callObj: Record<string, unknown> = { name: section.toolName };
-
-					if (section.toolArgs) {
-						try {
-							callObj.arguments = JSON.parse(section.toolArgs);
-						} catch {
-							callObj.arguments = section.toolArgs;
-						}
-					}
-
-					parts.push(JSON.stringify(callObj, null, 2));
-
-					if (section.toolResult) {
-						parts.push(`[Tool Result]\n${section.toolResult}`);
-					}
-
-					break;
-				}
-			}
-		}
-
-		return parts.join('\n\n\n');
-	});
 	let editedExtras = $derived<DatabaseMessageExtra[]>(message.extra ? [...message.extra] : []);
 	let editedUploadedFiles = $state<ChatUploadedFile[]>([]);
 	let isEditing = $state(false);
@@ -115,7 +73,10 @@
 	let textareaElement: HTMLTextAreaElement | undefined = $state();
 
 	let showSaveOnlyOption = $derived(message.role === MessageRole.USER);
-	let showBranchAfterEditOption = $derived(message.role === MessageRole.ASSISTANT);
+	// a branch of an agentic turn would lose its tool results or hide the old answer
+	let showBranchAfterEditOption = $derived(
+		message.role === MessageRole.ASSISTANT && !hasAgenticContent(message, toolMessages)
+	);
 
 	setChatMessageEditContext({
 		cancel: handleCancelEdit,
@@ -135,15 +96,10 @@
 			return message.role;
 		},
 		get originalContent() {
-			return message.role === MessageRole.ASSISTANT
-				? (rawEditContent ?? message.content)
-				: message.content;
+			return editedMessage.content;
 		},
 		get originalExtras() {
 			return message.extra || [];
-		},
-		get rawEditContent() {
-			return rawEditContent;
 		},
 		save: handleSaveEdit,
 		saveOnly: handleSaveEditOnly,
@@ -231,10 +187,7 @@
 			return;
 		}
 
-		editedContent =
-			message.role === MessageRole.ASSISTANT
-				? rawEditContent || message.content || ''
-				: message.content;
+		editedContent = editedMessage.content;
 		editedExtras = message.extra ? [...message.extra] : [];
 		editedUploadedFiles = [];
 	}
@@ -286,10 +239,8 @@
 		// Clear temporary placeholder content for system messages
 		if (message.role === MessageRole.SYSTEM && message.content === SYSTEM_MESSAGE_PLACEHOLDER) {
 			editedContent = '';
-		} else if (message.role === MessageRole.ASSISTANT) {
-			editedContent = rawEditContent || message.content || '';
 		} else {
-			editedContent = message.content;
+			editedContent = editedMessage.content;
 		}
 
 		textareaElement?.focus({ preventScroll: true });
@@ -319,11 +270,11 @@
 		chatActions.continueAssistantMessage(message);
 	}
 
+	// an agentic turn renders as one message, so a fork or a share from it ends at its last step
 	function handleForkConversation(options: { name: string; includeAttachments: boolean }) {
-		chatActions.forkConversation(message, options);
+		chatActions.forkConversation(toolMessages.at(-1) ?? message, options);
 	}
 
-	// an agentic turn renders as one message, so a share from it ends at its last step
 	function handleShare() {
 		uiStore.openConversationShare({
 			conversationId: message.convId,
@@ -377,7 +328,7 @@
 		} else {
 			// For assistant messages, preserve exact content including trailing whitespace
 			// This is important for the Continue feature to work properly
-			chatActions.editWithReplacement(message, editedContent, shouldBranchAfterEdit);
+			chatActions.editWithReplacement(editedMessage, editedContent, shouldBranchAfterEdit);
 		}
 
 		isEditing = false;

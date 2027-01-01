@@ -362,7 +362,6 @@ export interface ChatMessageEditState {
 	readonly showBranchAfterEditOption: boolean;
 	readonly shouldBranchAfterEdit: boolean;
 	readonly messageRole: MessageRole;
-	readonly rawEditContent?: string;
 }
 
 export interface ChatMessageEditActions {
