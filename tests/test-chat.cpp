@@ -7057,6 +7057,28 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
     }
 
+    // Solar Open tests - the call id comes before the function name
+    {
+        auto tst = peg_tester("models/templates/upstage-Solar-Open-100B.jinja", detailed_debug);
+
+        tst.test("<|tool_calls|><|tool_call:begin|>a1b2c3d4e5<|tool_call:name|>special_function<|tool_call:args|>{\"arg1\": 1}<|tool_call:end|><|calls|>")
+            .tools({ special_function_tool })
+            .expect_tool_calls({ { "special_function", R"({"arg1":1})", "a1b2c3d4e5" } })
+            .expect_reconstruction()
+            .run();
+
+        tst.test("<|tool_calls|><|tool_call:begin|>a1b2c3d4e5<|tool_call:name|>special_function<|tool_call:args|>{\"arg1\": 1}<|tool_call:end|>"
+                 "<|tool_call:begin|>f6g7h8i9j0<|tool_call:name|>special_function_with_opt<|tool_call:args|>{\"arg1\": 2}<|tool_call:end|><|calls|>")
+            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .parallel_tool_calls(true)
+            .expect_tool_calls({
+                { "special_function", R"({"arg1":1})", "a1b2c3d4e5" },
+                { "special_function_with_opt", R"({"arg1":2})", "f6g7h8i9j0" },
+            })
+            .expect_reconstruction()
+            .run();
+    }
+
     // MiniMax-M2 tests - XML invoke format with parameter tags
     // Format: <minimax:tool_call><invoke name="func"><parameter name="key">value</parameter></invoke></minimax:tool_call>
     {

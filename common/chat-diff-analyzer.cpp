@@ -1653,6 +1653,16 @@ void analyze_tools::extract_call_id_markers() {
         format.per_call_end.find(call_id.suffix) == 0) {
         format.per_call_end.clear();
     }
+
+    // the text before the name holds the probe id, split it there so that any id is accepted
+    const size_t id_start = function.name_prefix.find(CALL_ID_001);
+    if (id_start != std::string::npos && id_start + CALL_ID_001.size() < function.name_prefix.size()) {
+        call_id.pos    = call_id_position::PRE_FUNC_NAME;
+        call_id.suffix = function.name_prefix.substr(id_start + CALL_ID_001.size());
+        function.name_prefix.resize(id_start);
+    } else if (call_id.pos == call_id_position::PRE_FUNC_NAME) {
+        call_id.suffix.clear();
+    }
 }
 
 }  // namespace autoparser

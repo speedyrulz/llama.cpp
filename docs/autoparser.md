@@ -346,6 +346,7 @@ Classification logic:
   - Function name in prefix only → `BETWEEN_FUNC_AND_ARGS` or `POST_ARGS` (further distinguished by where `{` appears)
   - Function name in suffix only → `PRE_FUNC_NAME`
 - Extracts `call_id.prefix` and `call_id.suffix` markers around the call ID value
+- For `PRE_FUNC_NAME`, splits `function.name_prefix` at the probe ID: the text before it stays the prefix, the text after it becomes `call_id.suffix`
 - Clears `per_call_end` if it incorrectly incorporated the call ID suffix
 
 ### Workarounds

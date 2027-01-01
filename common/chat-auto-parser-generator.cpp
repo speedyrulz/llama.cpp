@@ -284,12 +284,18 @@ common_peg_parser analyze_tools::build_func_parser(common_chat_peg_builder & p, 
                                                     const common_peg_parser & call_id_section, bool have_call_id,
                                                     const common_peg_parser & args,
                                                     std::optional<common_peg_parser> atomic_peek) const {
-    auto              open           = p.tool_open(function.name_prefix + p.tool_name(p.literal(name)) + function.name_suffix);
+    const bool        id_before_name = call_id.pos == call_id_position::PRE_FUNC_NAME && !call_id.suffix.empty();
+    auto              id_section     = id_before_name ? p.tool_id(p.until(call_id.suffix)) + call_id.suffix : p.eps();
+    auto              open           = p.tool_open(function.name_prefix + id_section + p.tool_name(p.literal(name)) + function.name_suffix);
     bool              matched_atomic = false;
     common_peg_parser func_parser    = p.eps();
 
     if (!function.args_separator.empty()) {
         open = open + p.space() + p.literal(function.args_separator);
+    }
+
+    if (id_before_name) {
+        open = p.atomic(open);
     }
 
     if (!function.name_suffix.empty()) {
