@@ -82,6 +82,9 @@ struct stream_pipe_producer : stream_pipe {
 
     bool write(const char * data, size_t len);
 
+    // drop the session from the live ones, unless a newer request has replaced it
+    void evict();
+
     static stream_pipe_producer * create(stream_session_ptr session);
 
 private:

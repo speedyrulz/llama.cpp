@@ -157,3 +157,62 @@ def test_stream_resumes_after_reload_during_model_load():
         time.sleep(0.1)
     assert saw_503, "resume during the load did not answer 503"
     assert replay is not None, "session never became resumable after the client disconnect"
+
+
+def test_stream_cancelled_request_keeps_session_of_next_request():
+    global server
+    server = ServerPreset.tinyllama2()
+    server.n_slots = 1
+    server.n_predict = -1
+    server.server_slots = True
+    server.enable_ctx_shift = True # the requests run until they are stopped
+    server.start()
+
+    def send(conv_id: str | None) -> socket.socket:
+        body = json.dumps({"prompt": "Once upon a time", "stream": True, "ignore_eos": True})
+        conv_header = f"X-Conversation-Id: {conv_id}\r\n" if conv_id else ""
+        sock = socket.create_connection((server.server_host, server.server_port))
+        sock.sendall((
+            f"POST /completion HTTP/1.1\r\n"
+            f"Host: {server.server_host}:{server.server_port}\r\n"
+            f"Content-Type: application/json\r\n"
+            f"{conv_header}"
+            f"Content-Length: {len(body)}\r\n"
+            f"Connection: close\r\n\r\n{body}"
+        ).encode())
+        return sock
+
+    def n_sessions() -> int:
+        return len(server.make_request("POST", "/v1/streams/lookup", data={"conversation_ids": ["c"]}).body)
+
+    def wait_for(cond) -> bool:
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def is_processing() -> bool:
+        return server.make_request("GET", "/slots").body[0]["is_processing"]
+
+    # the first request of the conversation waits for the slot when it is stopped
+    blocker = send(None)
+    assert wait_for(is_processing)
+    first = send("c")
+    assert wait_for(lambda: n_sessions() == 1)
+    assert server.make_request("DELETE", "/v1/stream?conv_id=c").status_code == 204
+    first.close()
+    second = send("c")
+    assert wait_for(lambda: n_sessions() == 1)
+
+    # the first request notices the closed connection within a second
+    time.sleep(2.0)
+    assert n_sessions() == 1
+
+    # the second request can still be stopped
+    blocker.close()
+    assert wait_for(lambda: server.make_request("POST", "/v1/streams/lookup", data={"conversation_ids": ["c"]}).body[0]["total_bytes"] > 0)
+    second.close()
+    assert server.make_request("DELETE", "/v1/stream?conv_id=c").status_code == 204
+    assert wait_for(lambda: not is_processing())
