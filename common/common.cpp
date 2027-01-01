@@ -775,24 +775,33 @@ static inline bool glob_class_match(const char c, const char * pattern, const ch
 
 // simple glob: * matches non-/ chars, ** matches anything including /, [] matches character class
 // only wildcards recurse, too many wildcards: no match
-static bool glob_match(const char * pattern, const char * str, int depth = 0) {
+// failed: for each wildcard, the last range of str where the rest of the pattern does not match, so nothing is tried twice
+struct glob_range {
+    const char * from = nullptr;
+    const char * to   = nullptr;
+};
+
+static bool glob_match(const char * pattern, const char * str, glob_range * failed, int depth = 0) {
     if (depth >= COMMON_RECURSIVE_LIMIT) {
         return false;
     }
     while (*pattern != '\0') {
-        if (pattern[0] == '*' && pattern[1] == '*') {
-            const char * p = pattern + 2;
-            for (;; str++) {
-                if (glob_match(p, str, depth + 1)) return true;
-                if (*str == '\0') return false;
-            }
-        }
         if (*pattern == '*') {
-            const char * p = pattern + 1;
-            for (; *str != '\0' && *str != '/'; str++) {
-                if (glob_match(p, str, depth + 1)) return true;
+            const bool any = pattern[1] == '*';
+            const char * p = pattern + (any ? 2 : 1);
+            glob_range & f = failed[depth];
+            const char * from = str;
+            for (;; str++) {
+                if (str >= f.from && str <= f.to) {
+                    f.from = from;
+                    return false;
+                }
+                if (glob_match(p, str, failed, depth + 1)) return true;
+                if (*str == '\0' || (!any && *str == '/')) {
+                    f = {from, str};
+                    return false;
+                }
             }
-            return glob_match(p, str, depth + 1);
         }
         if (*pattern == '?' && *str != '\0' && *str != '/') {
             pattern++;
@@ -827,7 +836,8 @@ static bool glob_match(const char * pattern, const char * str, int depth = 0) {
 }
 
 bool glob_match(const std::string & pattern, const std::string & str) {
-    return glob_match(pattern.c_str(), str.c_str());
+    glob_range failed[COMMON_RECURSIVE_LIMIT];
+    return glob_match(pattern.c_str(), str.c_str(), failed);
 }
 
 //
