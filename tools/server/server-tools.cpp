@@ -75,6 +75,14 @@ static size_t validate_utf8_output(const std::string & text) {
     return n_valid;
 }
 
+// the first position from pos that is not inside an UTF-8 character
+static size_t utf8_char_start(const std::string & text, size_t pos) {
+    for (int i = 0; i < 3 && pos < text.size() && ((unsigned char) text[pos] & 0xC0) == 0x80; i++) {
+        pos++;
+    }
+    return pos;
+}
+
 // a child process writes in the legacy console code page, so accented output would reach
 // the JSON layer as invalid bytes. run() spawns without a console, so the console
 // code page never applies
@@ -1818,14 +1826,19 @@ static tools_task_read tools_task_read_output(const tools_task & task, size_t of
         r.skipped = task.output.dropped_prefix() - offset;
         offset    = task.output.dropped_prefix();
         task.output.read_available(offset, r.text);
+        const size_t n_partial = utf8_char_start(r.text, 0);
+        r.text.erase(0, n_partial);
+        r.skipped += n_partial;
+        offset    += n_partial;
     }
     if (running) {
         r.text.resize(validate_utf8_output(r.text));
     }
     r.next = offset + r.text.size();
     if (r.text.size() > max_bytes) {
-        r.skipped += r.text.size() - max_bytes;
-        r.text.erase(0, r.text.size() - max_bytes);
+        const size_t n_cut = utf8_char_start(r.text, r.text.size() - max_bytes);
+        r.skipped += n_cut;
+        r.text.erase(0, n_cut);
     }
     return r;
 }

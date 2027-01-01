@@ -447,6 +447,32 @@ def test_tools_builtin_background_task_not_utf8():
     wait_task_exited(events)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX shell")
+@pytest.mark.parametrize("count", [9000, 90000]) # more than one read, more than the buffer of the task
+@pytest.mark.fresh_server
+def test_tools_builtin_background_task_cut_starts_with_a_whole_character(count: int):
+    global server
+    server.start()
+
+    # offsets of 0 to 2 bytes, so the cut is inside a character at least once
+    for prefix in ["", "x", "xx"]:
+        command = f"'{sys.executable}' -c \"import sys; sys.stdout.buffer.write(('{prefix}' + chr(0x20ac) * {count}).encode())\"; sleep 30"
+        res = call_tool_in_conversation("exec_shell_command", {"command": command, "background": True, "background_after_seconds": 0})
+        for _ in range(100):
+            output = server.make_request("GET", f"/tools/tasks/output?conv_id={BACKGROUND_CONV_ID}&id={res['task_id']}&from=0").body
+            if output["next"] == len(prefix) + 3 * count:
+                break
+            time.sleep(0.2)
+        assert output["skipped"] + len(output["output"].encode()) == output["next"] == len(prefix) + 3 * count
+        assert "\ufffd" not in output["output"]
+
+        text = call_tool_in_conversation("background_task", {"action": "output", "task_id": res["task_id"]})["plain_text_response"]
+        match = re.match(r"\[\d+ bytes skipped\]\n(\u20ac+)\n\[background task", text)
+        assert match is not None, text[:200]
+        assert len(match.group(1)) == 16 * 1024 // 3
+        call_tool_in_conversation("background_task", {"action": "stop", "task_id": res["task_id"]})
+
+
 def test_tools_builtin_background_task_ending_early_returns_like_any_command():
     global server
     server.start()
