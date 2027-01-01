@@ -1,15 +1,19 @@
-// edge cases of model, adapter and context creation that must not end the process
+// edge cases of model, adapter and context creation, and of decoding, that must not end the process or give wrong results
 
+#include "common.h"
 #include "ggml.h"
 #include "gguf.h"
 #include "llama.h"
 #include "llama-cpp.h"
 
 #undef NDEBUG
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <string>
+#include <vector>
 
 static void rewrite_gguf(const std::string & src, const std::string & dst, const std::function<void(gguf_context *)> & edit) {
     ggml_context * ctx_data = nullptr;
@@ -31,6 +35,143 @@ static llama_model_ptr load(const std::string & path) {
     llama_model_params params = llama_model_default_params();
     params.n_gpu_layers = 0;
     return llama_model_ptr(llama_model_load_from_file(path.c_str(), params));
+}
+
+static llama_context_ptr make_ctx(llama_model * model, const std::function<void(llama_context_params &)> & edit = {}) {
+    llama_context_params params = llama_context_default_params();
+    params.n_ctx           = 128;
+    params.n_seq_max       = 4;
+    params.kv_unified      = true;
+    params.n_threads       = 1;
+    params.n_threads_batch = 1;
+    if (edit) {
+        edit(params);
+    }
+    return llama_context_ptr(llama_init_from_model(model, params));
+}
+
+// decodes the positions [p0, p1) for all seqs, every token is shared by them
+static int32_t decode(llama_context * ctx, llama_pos p0, llama_pos p1, const std::vector<llama_seq_id> & seqs) {
+    common_batch batch(ctx);
+    for (llama_pos p = p0; p < p1; p++) {
+        batch.add((p*7 + 3) % 128, p, seqs, p == p1 - 1);
+    }
+    return llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+}
+
+static std::vector<float> last_logits(llama_context * ctx) {
+    const float * logits = llama_get_logits_ith(ctx, -1);
+    assert(logits != nullptr);
+    return { logits, logits + llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx))) };
+}
+
+static bool same_logits(const std::vector<float> & a, const std::vector<float> & b) {
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](float x, float y) { return std::fabs(x - y) < 1e-4f; });
+}
+
+static void test_invalid_hparams(const std::string & dir, const std::string & tmp) {
+    const auto set_u32 = [&](const std::string & arch, const char * key, uint32_t val) {
+        rewrite_gguf(dir + "/" + arch + "-moe.gguf", tmp, [&](gguf_context * gguf) {
+            gguf_set_val_u32(gguf, (arch + "." + key).c_str(), val);
+        });
+        printf("%s.%s = %u\n", arch.c_str(), key, val);
+        return load(tmp);
+    };
+
+    assert(set_u32("llama", "expert_group_count", 0) != nullptr);
+
+    assert(set_u32("llama", "block_count",                0) == nullptr);
+    assert(set_u32("llama", "block_count",             1000) == nullptr);
+    assert(set_u32("llama", "nextn_predict_layers",    1000) == nullptr);
+    assert(set_u32("llama", "expert_group_count",      1000) == nullptr);
+    assert(set_u32("deepseek2", "expert_gating_func",    99) == nullptr);
+
+    for (const char * key : { "classifier.activation", "rope.scaling.type" }) {
+        rewrite_gguf(dir + "/llama-dense.gguf", tmp, [&](gguf_context * gguf) {
+            gguf_set_val_str(gguf, (std::string("llama.") + key).c_str(), "unknown");
+        });
+        assert(load(tmp) == nullptr);
+    }
+}
+
+// more sequences than n_batch
+static void test_n_seq_max(llama_model * model) {
+    std::vector<float> logits[2];
+    for (const uint32_t n_batch : { 64, 8 }) {
+        llama_context_ptr ctx = make_ctx(model, [&](llama_context_params & params) {
+            params.n_ctx     = 512;
+            params.n_batch   = n_batch;
+            params.n_seq_max = 16;
+        });
+        assert(ctx != nullptr);
+        common_batch batch(ctx.get());
+        for (llama_seq_id s = 0; s < 16; s++) {
+            batch.add(s + 1, 0, s, true);
+            if (batch.size() == 8) {
+                assert(llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0);
+                batch.clear();
+            }
+        }
+        logits[n_batch == 8] = last_logits(ctx.get());
+    }
+    assert(same_logits(logits[0], logits[1]));
+
+    assert(make_ctx(model, [](llama_context_params & params) { params.n_batch = 0; }) == nullptr);
+}
+
+// a prefix that is shared by several sequences must give the same result as in one sequence
+static void test_shared_tokens(llama_model * model) {
+    std::vector<float> expected;
+    for (const std::vector<llama_seq_id> & seqs : std::vector<std::vector<llama_seq_id>> { { 0 }, { 0, 1 }, { 0, 2 }, { 1, 3 } }) {
+        llama_context_ptr ctx = make_ctx(model);
+        assert(decode(ctx.get(), 0, 10, seqs) == 0);
+        if (expected.empty()) {
+            expected = last_logits(ctx.get());
+        }
+        assert(same_logits(expected, last_logits(ctx.get())));
+    }
+}
+
+// after an abort, a decode that continues from seq_pos_max() + 1 must match a decode without an abort
+static void test_abort(llama_model * model, bool can_rm_tail, bool can_share, uint32_t n_rs_seq) {
+    const auto edit = [&](llama_context_params & params) { params.n_rs_seq = n_rs_seq; };
+    for (const std::vector<llama_seq_id> & seqs : std::vector<std::vector<llama_seq_id>> { { 0 }, { 0, 1 } }) {
+        if (seqs.size() > 1 && !can_share) {
+            continue;
+        }
+        llama_context_ptr ref = make_ctx(model, edit);
+        assert(decode(ref.get(), 0, 4, seqs) == 0);
+        assert(decode(ref.get(), 4, 7, seqs) == 0);
+        assert(decode(ref.get(), 7, 8, seqs) == 0);
+
+        llama_context_ptr ctx = make_ctx(model, edit);
+        assert(decode(ctx.get(), 0, 4, seqs) == 0);
+        llama_set_abort_callback(ctx.get(), [](void *) { return true; }, nullptr);
+        assert(decode(ctx.get(), 4, 7, seqs) == 2);
+        llama_set_abort_callback(ctx.get(), nullptr, nullptr);
+
+        const llama_pos pos_max = llama_memory_seq_pos_max(llama_get_memory(ctx.get()), 0);
+        for (const llama_seq_id s : seqs) {
+            assert(llama_memory_seq_pos_max(llama_get_memory(ctx.get()), s) == (can_rm_tail ? 3 : -1));
+        }
+        assert(decode(ctx.get(), pos_max + 1, 8, seqs) == 0);
+        assert(same_logits(last_logits(ref.get()), last_logits(ctx.get())));
+    }
+}
+
+static void test_state_seq_id(llama_model * model) {
+    for (const bool kv_unified : { true, false }) {
+        llama_context_ptr ctx = make_ctx(model, [&](llama_context_params & params) { params.kv_unified = kv_unified; });
+        assert(decode(ctx.get(), 0, 4, { 0 }) == 0);
+        std::vector<uint8_t> state(llama_state_seq_get_size(ctx.get(), 0));
+        assert(llama_state_seq_get_data(ctx.get(), state.data(), state.size(), 0) == state.size());
+
+        assert(llama_state_seq_set_data(ctx.get(), state.data(), state.size(), 1) == state.size());
+        for (const llama_seq_id s : { -2, 1000, kv_unified ? 1000 : 4 }) {
+            assert(llama_state_seq_set_data(ctx.get(), state.data(), state.size(), s) == 0);
+        }
+        assert(decode(ctx.get(), 4, 5, { 1 }) == 0);
+    }
 }
 
 int main(int argc, char ** argv) {
@@ -87,6 +228,50 @@ int main(int argc, char ** argv) {
         params.kv_unified = false;
         llama_context_ptr ctx(llama_init_from_model(model.get(), params));
         assert(ctx != nullptr);
+    }
+
+    test_invalid_hparams(dir, tmp);
+
+    model = load(dir + "/llama-dense.gguf");
+    test_n_seq_max(model.get());
+    {
+        // a model without an encoder cannot encode
+        llama_context_ptr ctx = make_ctx(model.get());
+        common_batch batch(ctx.get());
+        batch.add(1, 0, 0, true);
+        assert(llama_process(ctx.get(), LLAMA_PROCESS_TYPE_ENCODE, batch.get()) == -1);
+        assert(llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0);
+    }
+    {
+        // the n-gram embeddings cannot use shared tokens
+        llama_model_ptr model_ple = load(dir + "/qwen4exp-moe.gguf");
+        llama_context_ptr ctx = make_ctx(model_ple.get());
+        assert(decode(ctx.get(), 0, 4, { 0, 1 }) == -1);
+        assert(decode(ctx.get(), 0, 4, { 0 }) == 0);
+    }
+
+    const struct {
+        const char * name;
+        bool         can_rm_tail;
+        bool         can_share; // a recurrent memory without a KV cache does not support shared tokens
+    } models[] = {
+        { "llama-dense",     true,  true  },
+        { "mamba-dense",     false, false },
+        { "falcon-h1-dense", false, true  },
+        { "lfm2-dense",      false, true  },
+        { "minimax-01-moe",  false, true  },
+        { "deepseek4-moe",   false, true  },
+    };
+    for (const auto & m : models) {
+        printf("decode: %s\n", m.name);
+        model = load(dir + "/" + m.name + ".gguf");
+        assert(model != nullptr);
+        if (m.can_share) {
+            test_shared_tokens(model.get());
+        }
+        test_abort(model.get(), m.can_rm_tail, m.can_share, 0);
+        test_abort(model.get(), m.can_rm_tail, m.can_share, 4);
+        test_state_seq_id(model.get());
     }
 
     std::remove(tmp.c_str());

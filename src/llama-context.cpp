@@ -376,10 +376,15 @@ llama_context::llama_context(
 
     // with causal attention, the batch size is limited by the context size
     cparams.n_batch = cparams.causal_attn ? std::min(cparams.n_ctx, params.n_batch) : params.n_batch;
+    if (cparams.n_batch == 0) {
+        throw std::runtime_error("n_batch must be greater than 0");
+    }
 
     cparams.n_ubatch = std::min(cparams.n_batch, params.n_ubatch == 0 ? params.n_batch : params.n_ubatch);
 
     cparams.n_outputs_max = params.n_outputs_max == 0 || llama_model_has_encoder(&model) ? cparams.n_batch : params.n_outputs_max;
+    // the output buffer always holds at least one output per sequence, see output_reserve()
+    cparams.n_outputs_max = std::max(cparams.n_outputs_max, cparams.n_seq_max);
     cparams.n_outputs_max_per_seq = params.n_outputs_max_per_seq == 0 ?
             cparams.n_outputs_max : std::min(params.n_outputs_max_per_seq, cparams.n_outputs_max);
 
@@ -2423,6 +2428,9 @@ bool llama_context::set_adapter_cvec_ex(
         float scale) {
     LLAMA_LOG_DEBUG("%s: il_start = %d, il_end = %d, n_dir = %d, mode = %d, scale = %.3f\n",
             __func__, il_start, il_end, n_dir, (int) mode, scale);
+
+    // a decode that is still running reads the tensors that are changed or freed here
+    synchronize();
 
     bool res = cvec->apply_ex(model, data, len, n_embd, n_dir, il_start, il_end, mode, scale);
 
