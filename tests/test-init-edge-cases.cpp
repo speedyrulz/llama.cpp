@@ -167,9 +167,12 @@ static void test_state_seq_id(llama_model * model) {
         assert(llama_state_seq_get_data(ctx.get(), state.data(), state.size(), 0) == state.size());
 
         assert(llama_state_seq_set_data(ctx.get(), state.data(), state.size(), 1) == state.size());
-        for (const llama_seq_id s : { -2, 1000, kv_unified ? 1000 : 4 }) {
+        for (const llama_seq_id s : { -2, 1000 }) {
             assert(llama_state_seq_set_data(ctx.get(), state.data(), state.size(), s) == 0);
         }
+        // n_seq_max itself: only some memory types accept it with a unified KV cache
+        const size_t n_read = llama_state_seq_set_data(ctx.get(), state.data(), state.size(), 4);
+        assert(n_read == 0 || (kv_unified && n_read == state.size()));
         assert(decode(ctx.get(), 4, 5, { 1 }) == 0);
     }
 }

@@ -1755,6 +1755,10 @@ void llama_kv_cache_dsv4::state_read(llama_io_read_i & io, llama_seq_id seq_id, 
     uint32_t version;
     uint32_t mode = DSV4_STATE_MODE_FULL;
 
+    if (seq_id >= 0 && (uint32_t) seq_id >= n_seq_max) {
+        throw std::runtime_error("DSV4 state sequence id is out of range");
+    }
+
     io.read(&magic,   sizeof(magic));
     io.read(&version, sizeof(version));
 
@@ -1802,7 +1806,6 @@ void llama_kv_cache_dsv4::state_read(llama_io_read_i & io, llama_seq_id seq_id, 
     }
 
     if (seq_id >= 0) {
-        GGML_ASSERT((uint32_t) seq_id < n_seq_max);
         rs_idx[seq_id] = 0;
         rs_max[seq_id] = 0;
     } else {
