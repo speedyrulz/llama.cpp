@@ -1213,7 +1213,7 @@ A release stays in effect when the server sleeps and wakes up: the server then l
 curl http://localhost:9931/moe-cache -H 'Content-Type: application/json' -d '{"action": "resize", "size_mib": 4096}'
 ```
 
-The cache is allocated again and loads the experts that it held, as far as they fit. Running requests wait for that and then continue. `ok` is `false` if the server has no cache, if some experts are not in host memory, or if the size is too small or does not fit in the free device memory. The cache then keeps its old size. In the rare case that the old size cannot be allocated again either, the state is `released` and you can try a `restore` or a smaller size: check `moe_cache` in the response.
+The cache is allocated again and loads the experts that it held, as far as they fit, and a larger cache also the most used of the other experts. Running requests wait for that and then continue. `ok` is `false` if the server has no cache, if some experts are not in host memory, or if the size is too small or does not fit in the free device memory. The cache then keeps its old size. In the rare case that the old size cannot be allocated again either, the state is `released` and you can try a `restore` or a smaller size: check `moe_cache` in the response.
 
 A released cache stays released, and the next `restore` uses the new size. It accepts any size that is not too small, because the memory can be free later. Only the `restore` checks if the size fits, so it can fail after a `resize` with `ok: true`. Then resize to a smaller size and restore again.
 
