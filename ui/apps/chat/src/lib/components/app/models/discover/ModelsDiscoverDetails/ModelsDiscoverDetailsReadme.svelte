@@ -9,7 +9,8 @@
 </script>
 
 {#if readme}
-	<section class="p-3 rounded-3xl bg-muted/60 elevated-control">
+	<!-- a card is text from strangers: paint containment keeps what it positions inside the section -->
+	<section class="p-3 rounded-3xl bg-muted/60 elevated-control contain-paint">
 		<MarkdownContent allowHtml class="prose-sm max-w-none" content={readme} />
 	</section>
 {/if}

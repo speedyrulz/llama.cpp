@@ -2,8 +2,10 @@
 // renders HuggingFace model cards, which are third-party content, so every
 // payload below must come out neutralized - both right after sanitize and
 // after an innerHTML re-parse, which is where mutation XSS would surface.
+import '../../src/app.css';
 import MarkdownContent from '#lib/components/app/content/MarkdownContent/MarkdownContent.svelte';
 import { SAFE_HTML_CONFIG } from '#lib/components/app/content/MarkdownContent/safe-html-config.ts';
+import ModelsDiscoverDetailsReadme from '#lib/components/app/models/discover/ModelsDiscoverDetails/ModelsDiscoverDetailsReadme.svelte';
 import DOMPurify from 'dompurify';
 import { mount, unmount } from 'svelte';
 import { describe, expect, it } from 'vitest';
@@ -156,5 +158,34 @@ describe('MarkdownContent end to end', () => {
 		target.remove();
 
 		if (component) unmount(component);
+	});
+});
+
+describe('model card section', () => {
+	it.each([
+		['a CSS comment', 'style="position:/**/fixed;inset:0"'],
+		['a CSS escape', 'style="p\\6fsition:fixed;inset:0"'],
+		['utility classes', 'class="fixed inset-0 z-50"']
+	])('holds an overlay hidden from the scrub by %s', async (_, attributes) => {
+		const target = document.createElement('div');
+
+		target.style.width = '200px';
+		document.body.appendChild(target);
+		const component = mount(ModelsDiscoverDetailsReadme, {
+			props: { readme: `<a href="https://example.com" ${attributes}>Session expired</a>` },
+			target
+		});
+
+		await expect.poll(() => target.querySelector('a')).not.toBeNull();
+
+		const overlay = target.querySelector('a')!;
+		const card = target.querySelector('section')!.getBoundingClientRect();
+
+		expect(getComputedStyle(overlay).position).toBe('fixed');
+		expect(overlay.getBoundingClientRect().bottom).toBeLessThanOrEqual(card.bottom);
+		expect(document.elementFromPoint(card.left + 5, card.bottom + 20)).not.toBe(overlay);
+
+		await unmount(component);
+		target.remove();
 	});
 });
