@@ -303,10 +303,8 @@ static void common_string_mark(const value & val, uint32_t & mark, bool & has_st
     }
 }
 
-value value_to_output_string(const context & ctx, const value & val) {
-    if (ctx.is_get_stats) {
-        value_t::stats_t::mark_used(val, true);
-    }
+value value_to_output_string(const value & val) {
+    // items are not marked as used: a template that only prints the tool arguments needs them as a JSON string, see caps_get()
     uint32_t mark = ~0u;
     bool has_string = false;
     common_string_mark(val, mark, has_string, /* input_only */ true); // also throws on a value that contains itself

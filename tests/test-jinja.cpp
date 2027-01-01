@@ -3525,6 +3525,18 @@ static void test_caps(testing & t) {
         t.assert_true("supports typed content", caps.supports_typed_content);
     });
 
+    t.test("printed arguments are not object arguments", [](testing & t) {
+        // the template prints them as they are, so they must stay a JSON string
+        auto caps = get_caps(
+            "{% for message in messages %}"
+            "{{ message['content'] }}"
+            "{% for call in message['tool_calls'] or [] %}{{ call['function']['arguments'] }}{% endfor %}"
+            "{% endfor %}"
+        );
+        t.assert_true("supports tool calls", caps.supports_tool_calls);
+        t.assert_true("does not support object arguments", !caps.supports_object_arguments);
+    });
+
     t.test("string and typed content, behind a truthiness check", [](testing & t) {
         // an empty content array is falsy, the parts are only read when there are some (LFM3 case)
         auto caps = get_caps(

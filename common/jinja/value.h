@@ -203,7 +203,7 @@ value apply_filter_by_name(context & ctx, std::string filter_id, value input, co
 std::string value_to_json(const value & val, int indent = -1, const std::string_view item_sep = ", ", const std::string_view key_sep = ": ", bool sort_keys = false);
 
 // text of an array or object printed by {{ }}, like python's str(); marked as input if any string inside is input
-value value_to_output_string(const context & ctx, const value & val);
+value value_to_output_string(const value & val);
 
 // Note: only used for debugging purposes
 std::string value_to_string_repr(const value & val);

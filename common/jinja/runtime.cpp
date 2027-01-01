@@ -126,7 +126,7 @@ value identifier::execute_impl(context & ctx) const {
 
 value output_statement::execute_impl(context & ctx) const {
     value res = val->execute(ctx);
-    return is_val<value_array>(res) || is_val<value_object>(res) ? value_to_output_string(ctx, res) : res;
+    return is_val<value_array>(res) || is_val<value_object>(res) ? value_to_output_string(res) : res;
 }
 
 value object_literal::execute_impl(context & ctx) const {
