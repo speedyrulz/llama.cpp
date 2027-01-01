@@ -86,9 +86,14 @@ jobs:
           GGML_SCHED_DEBUG_REALLOC: 0 # the graphs of the cache reallocate
           OMP_WAIT_POLICY: passive # the CPU backends of the test and of the RPC server share the cores
         run: |
-          build/bin/ggml-rpc-server -H 127.0.0.1 -p 50052 -d CPU -t 1 &
+          build/bin/ggml-rpc-server -H 127.0.0.1 -p 50052 -d CPU -t 1 > rpc-server.log 2>&1 &
+          trap "kill $! || true" EXIT
           timeout 30 bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/50052) 2>/dev/null; do sleep 0.5; done'
           build/bin/test-llama-archs --rpc 127.0.0.1:50052 --moe-cache-release
+
+      - name: RPC server log
+        if: ${{ failure() }}
+        run: tail -n 200 rpc-server.log
 
   server:
     if: ${{ github.repository == 'speedyrulz/llama.cpp' }}
@@ -178,9 +183,14 @@ jobs:
           PYTEST_WORKERS: 1 # the RPC server has one client at a time
         run: |
           [ -n "$HF_TOKEN" ] || unset HF_TOKEN
-          build/bin/ggml-rpc-server -H 127.0.0.1 -p 50052 -d CPU -t 1 &
+          build/bin/ggml-rpc-server -H 127.0.0.1 -p 50052 -d CPU -t 1 > rpc-server.log 2>&1 &
+          trap "kill $! || true" EXIT
           timeout 30 bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/50052) 2>/dev/null; do sleep 0.5; done'
           tools/server/tests/tests.sh -v unit/test_moe_cache.py
+
+      - name: RPC server log
+        if: ${{ failure() }}
+        run: tail -n 200 rpc-server.log
 
       - name: Save models
         if: ${{ always() && github.event_name == 'push' && steps.models.outputs.cache-hit != 'true' }}
