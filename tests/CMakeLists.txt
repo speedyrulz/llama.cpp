@@ -413,6 +413,8 @@ llama_build(test-backend-ops/main.cpp
             LINK ggml Threads::Threads)
 # every test case must be registered from the file of its group
 llama_test(test-backend-ops NAME test-backend-ops-groups ARGS --check-groups)
+# the CPU backend is skipped by default
+llama_test(test-backend-ops NAME test-backend-ops-view-src ARGS test -b CPU -o VIEW_SRC)
 unset(LLAMA_TEST_NAME)
 llama_build(test-backend-allreduce.cpp LINK ggml)
 

@@ -3127,6 +3127,70 @@ struct test_leaky_relu : public test_case {
     }
 };
 
+// op(view) - op(cont(view)), must be zero: the CPU reference can have the same bug as the tested backend
+struct test_view_src : public test_case {
+    const ggml_op   op;
+    const ggml_type type; // of the view
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "VIEW_SRC";
+    }
+
+    std::string vars() override {
+        return "op=" + std::string(ggml_op_name(op)) + "," + VARS_TO_STR1(type);
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    test_group group(ggml_tensor *) override { return TEST_GROUP_OTHER; }
+
+    double max_nmse_err() override { return 1e-5; }
+
+    double err(const float * a, const float * b, size_t n) override {
+        double res = 0.0;
+        for (size_t i = 0; i < n; i++) {
+            res = std::max<double>(res, std::max(std::fabs(a[i]), std::fabs(b[i])));
+        }
+        return res;
+    }
+
+    test_view_src(ggml_op op, ggml_type type = GGML_TYPE_F32) : op(op), type(type) {}
+
+    ggml_tensor * build_op(ggml_context * ctx, ggml_tensor * view, ggml_tensor * other) {
+        switch (op) {
+            case GGML_OP_LEAKY_RELU:        return ggml_leaky_relu(ctx, view, 0.1f, false);
+            case GGML_OP_IM2COL:            return ggml_im2col(ctx, other, view, 1, 1, 1, 1, 1, 1, true, type);
+            case GGML_OP_CONV_TRANSPOSE_2D: return ggml_conv_transpose_2d_p0(ctx, view, other, 2);
+            default: GGML_ABORT("fatal error");
+        }
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        // a gap after each row and after each plane
+        ggml_tensor * a = ggml_new_tensor_4d(ctx, type, 9, 8, 4, 2);
+        ggml_set_name(a, "a");
+        ggml_tensor * view = ggml_view_4d(ctx, a, 6, 5, 4, 2, a->nb[1], a->nb[2], a->nb[3], 0);
+        ggml_set_name(view, "view_of_a");
+
+        // the kernel of im2col or the input of conv_transpose_2d
+        ggml_tensor * other = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 3, 3, op == GGML_OP_IM2COL ? 4 : 2, 1);
+        ggml_set_name(other, "other");
+
+        ggml_tensor * res      = build_op(ctx, view, other);
+        ggml_tensor * res_cont = build_op(ctx, ggml_cont(ctx, view), other);
+        if (res->type != GGML_TYPE_F32) {
+            res      = ggml_cast(ctx, res,      GGML_TYPE_F32);
+            res_cont = ggml_cast(ctx, res_cont, GGML_TYPE_F32);
+        }
+
+        ggml_tensor * out = ggml_sub(ctx, res, res_cont);
+        ggml_set_name(out, "out");
+
+        return out;
+    }
+};
+
 // GGML_OP_CROSS_ENTROPY_LOSS
 struct test_cross_entropy_loss : public test_case {
     const ggml_type type;
@@ -5027,6 +5091,12 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 256, 10000));
     test_cases.emplace_back(new test_leaky_relu());
     test_cases.emplace_back(new test_leaky_relu(GGML_TYPE_F32, {33, 2, 1, 1}, -0.25f));
+
+    for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16}) {
+        for (ggml_op op : {GGML_OP_LEAKY_RELU, GGML_OP_IM2COL, GGML_OP_CONV_TRANSPOSE_2D}) {
+            test_cases.emplace_back(new test_view_src(op, type));
+        }
+    }
 
     test_cases.emplace_back(new test_cumsum(GGML_TYPE_F32, { 10, 5, 4, 3 }));
     test_cases.emplace_back(new test_cumsum(GGML_TYPE_F32, { 127, 5, 4, 3 }));
