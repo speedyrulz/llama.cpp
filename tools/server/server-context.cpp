@@ -2565,7 +2565,7 @@ private:
 
         // initialize samplers
         if (task.need_sampling()) {
-            // the samplers allocate memory for the whole window, a larger one than the context is never filled
+            // the samplers allocate memory for the whole window, so do not let a request set a larger one than the context
             auto & sampling = task.params.sampling;
             sampling.penalty_last_n     = std::min(sampling.penalty_last_n,     slot.n_ctx);
             sampling.dry_penalty_last_n = std::min(sampling.dry_penalty_last_n, slot.n_ctx);
@@ -6899,7 +6899,7 @@ void server_routes::init_routes() {
 
         // validate input
         json data = json::parse(req.body);
-        if (data.contains("prompt") && !data.at("prompt").is_string()) {
+        if (data.contains("prompt") && !data.at("prompt").is_null() && !data.at("prompt").is_string()) {
             // prompt is optional
             res->error(format_error_response("\"prompt\" must be a string", ERROR_TYPE_INVALID_REQUEST));
             return res;
