@@ -466,7 +466,9 @@ static void test_decensor_math_and_cache() {
         parallel_diffs[(size_t) 1 * n_embd + 10] = 3.0f;   // mode 1: parallel to mode 0, so it collapses
         parallel_diffs[(size_t) 2 * n_embd + 12] = 1.0f;   // mode 2
 
-        std::vector<float> packed((size_t) n_modes * n_embd, 0.0f);
+        // the caller reuses one buffer for every layer, so start from a dirty one: a zeroed buffer
+        // passes the tail check below whether or not the basis clears it
+        std::vector<float> packed((size_t) n_modes * n_embd, -7.0f);
         int32_t nv_packed = common_decensor_compute_layer_basis(
                 harmless.data(), n_harmless, parallel_diffs.data(), n_modes, n_embd, n_pc, packed.data());
         CHECK(nv_packed == 2, "a collapsed mode is not counted");
@@ -479,6 +481,19 @@ static void test_decensor_math_and_cache() {
         CHECK(packed[(size_t) 1 * n_embd + 12] > 0.999f, "mode 2 did not move down into the free column");
         for (int32_t i = 0; i < n_embd; ++i) {
             CHECK(packed[(size_t) 2 * n_embd + i] == 0.0f, "the column after the valid ones is not zero");
+        }
+
+        // the same buffer again, now with one valid mode: no direction of the call above may survive
+        std::vector<float> one_diff((size_t) n_modes * n_embd, 0.0f);
+        one_diff[(size_t) 0 * n_embd + 10] = 1.0f;
+        int32_t nv_one = common_decensor_compute_layer_basis(
+                harmless.data(), n_harmless, one_diff.data(), n_modes, n_embd, n_pc, packed.data());
+        CHECK(nv_one == 1, "one valid mode is not counted");
+        CHECK(packed[(size_t) 0 * n_embd + 10] > 0.999f, "the only direction is not the first column");
+        for (int32_t j = 1; j < n_modes; ++j) {
+            for (int32_t i = 0; i < n_embd; ++i) {
+                CHECK(packed[(size_t) j * n_embd + i] == 0.0f, "a direction of the previous call survives");
+            }
         }
     }
 
