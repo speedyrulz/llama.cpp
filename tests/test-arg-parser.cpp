@@ -399,6 +399,14 @@ static void test(void) {
     assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_SPECULATIVE));
     assert(params.speculative.draft.n_max == 123);
 
+    for (const auto ex : {LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}) {
+        common_params range_params;
+        argv = {"binary_name", "-m", "model_file.gguf", "--spec-draft-cpu-range-batch", "0-1"};
+        assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), range_params, ex));
+        const auto & cpuparams = range_params.speculative.draft.cpuparams_batch;
+        assert(cpuparams.mask_valid && cpuparams.cpumask[0] && cpuparams.cpumask[1] && !cpuparams.cpumask[2]);
+    }
+
     {
         common_params synth_params;
         argv = {"binary_name", "--spec-synth-len", "3.4"};
