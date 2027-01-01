@@ -2398,7 +2398,8 @@ int llama_bench(int argc, char ** argv) {
     if (!params.moe.token_file.empty()) {
         std::ifstream file(params.moe.token_file, std::ios::binary);
         // reading a directory throws
-        if (!fs_is_directory(params.moe.token_file)) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(params.moe.token_file, ec)) {
             token_text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
         }
         if (!file || token_text.empty()) {

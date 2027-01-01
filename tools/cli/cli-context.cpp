@@ -81,7 +81,8 @@ static std::string format_error_message(const std::string & err) {
 
 static bool read_file(const std::string & fname, std::string & content) {
     // an ifstream can open a directory, and then throws on the first read
-    if (fs_is_directory(fname)) {
+    std::error_code ec;
+    if (std::filesystem::is_directory(fname, ec)) {
         return false;
     }
     std::ifstream file(fname, std::ios::binary);

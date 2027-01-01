@@ -51,10 +51,11 @@ class TestExitCodes(unittest.TestCase):
         for _ in range(20):
             self.check(1, "missing.gguf", "llama-tokenize", "-m", self.tmp / "missing.gguf", "-p", "hi")
 
-    def test_cli_read_directory(self):
-        code, out = self.run_cli(stdin=f"/read {self.tmp}\nhello\n/exit\n")
+    def test_cli_read_bad_path(self):
+        # a directory and a name that is too long
+        code, out = self.run_cli(stdin=f"/read {self.tmp}\n/read {'a' * 5000}\nhello\n/exit\n")
         self.assertEqual(code, 0, out)
-        self.assertEqual(out.count("cannot be opened"), 1, out)
+        self.assertEqual(out.count("cannot be opened"), 2, out)
         self.assertEqual(out.count("Generation:"), 1, out)
 
     def test_cli_failed_request(self):
@@ -141,7 +142,8 @@ class TestExitCodes(unittest.TestCase):
         self.assertNotIn("failed to write", self.check(0, "", *args))
 
     def test_bench_token_file(self):
-        self.check(1, "failed to read token file", "llama-bench", "-m", MODEL, "--token-file", self.tmp, "-p", 8, "-n", 4, "-r", 1)
+        for path in (self.tmp, "a" * 5000):
+            self.check(1, "failed to read token file", "llama-bench", "-m", MODEL, "--token-file", path, "-p", 8, "-n", 4, "-r", 1)
 
     def test_rpc_server(self):
         for args in (("-p", "abc"), ("-t", "abc"), ("-p", "99999")):
