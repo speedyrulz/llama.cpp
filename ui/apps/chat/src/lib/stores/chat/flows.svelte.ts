@@ -772,6 +772,7 @@ export class ChatMessageFlows {
 				userMessageId
 			);
 
+			activeConv.currNode = assistantMessage.id;
 			conversationsStore.addMessageToActive(assistantMessage);
 
 			await this.host.streamChatCompletion(conversationPath, assistantMessage);

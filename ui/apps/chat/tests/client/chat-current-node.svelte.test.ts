@@ -102,6 +102,30 @@ describe('current node of a streamed reply', () => {
 		});
 	});
 
+	it('keeps a stopped reply to an edited question in the chat after an edit', async () => {
+		const stream = holdStream();
+
+		await conversationsStore.loadConversation('a');
+		const sent = chatStore.editMessageWithBranching('a-user', 'hello again');
+		const { end, onChunk } = await stream;
+
+		onChunk?.('half an ans');
+		await chatStore.stopGenerationForChat('a');
+		end();
+		await sent;
+
+		const reply = conversationsStore.activeMessages.at(-1)!;
+
+		expect(reply.content).toBe('half an ans');
+
+		await chatStore.editAssistantMessage(reply.id, 'edited', false);
+
+		expect(conversationsStore.activeMessages.at(-1)).toMatchObject({
+			content: 'edited',
+			id: reply.id
+		});
+	});
+
 	it('keeps the reasoning of a reply in a branch made by an edit', async () => {
 		await DatabaseService.createMessageBranch(
 			{
