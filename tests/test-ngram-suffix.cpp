@@ -191,6 +191,32 @@ static void test_map_k_min_hits() {
     }
 }
 
+// ngram-map-k4v drafts the value seen most often after the key, not the latest one
+static void test_map_k4v_most_frequent() {
+    common_ngram_map map(4, 4, false, 1);
+
+    tokens hist;
+    llama_token filler = 1000;
+    auto add = [&](const tokens & value) {
+        hist.insert(hist.end(), { 1, 2, 3, 4 });
+        hist.insert(hist.end(), value.begin(), value.end());
+        for (int32_t i = 0; i < 5; ++i) {
+            hist.push_back(filler++);
+        }
+    };
+    hist.push_back(filler++);
+    for (int32_t i = 0; i < 5; ++i) {
+        add({ 100, 101, 102, 103 });
+    }
+    add({ 200, 201, 202, 203 });
+    hist.insert(hist.end(), { 1, 2, 3 });
+    common_ngram_map_begin(map, hist);
+
+    tokens out;
+    common_ngram_map_draft(map, hist, 4, out);
+    assert((out == tokens{ 100, 101, 102, 103 }));
+}
+
 // ngram-simple drafts only when the key is in the history min_hits times
 static void test_simple_min_hits() {
     for (const int32_t min_hits : { 1, 2, 3 }) {
@@ -369,6 +395,7 @@ static void test_suffix_shift_shared() {
 
 int main() {
     test_map_k_min_hits();
+    test_map_k4v_most_frequent();
     test_simple_min_hits();
 
     test_map_shift(COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K);
