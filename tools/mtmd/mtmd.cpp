@@ -2017,7 +2017,7 @@ struct mtmd_tokenizer {
                 }
             }
 
-            if (add_special && llama_vocab_get_add_eos(vocab)) {
+            if (add_special && llama_vocab_get_add_eos(vocab) && llama_vocab_eos(vocab) != LLAMA_TOKEN_NULL) {
                 // if last chunk is text, we add EOS token to it
                 add_text({llama_vocab_eos(vocab)});
             }

@@ -1172,7 +1172,7 @@ server_tokens tokenize_chat_prompt(
             auto tmp = common_tokenize(vocab, part.text, /* add_special */ false, /* parse_special */ !part.is_input());
             tokens.insert(tokens.end(), tmp.begin(), tmp.end());
         }
-        if (llama_vocab_get_add_eos(vocab)) {
+        if (llama_vocab_get_add_eos(vocab) && llama_vocab_eos(vocab) != LLAMA_TOKEN_NULL) {
             tokens.push_back(llama_vocab_eos(vocab));
         }
         return server_tokens(tokens, false);
