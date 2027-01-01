@@ -1012,6 +1012,26 @@ def test_completion_json_schema_with_empty_grammar(fields):
     assert res.body["content"] == '"zq"'
 
 
+@pytest.mark.parametrize("field,fields", [
+    ("repeat_last_n", {"repeat_penalty": 1.1}),
+    ("dry_penalty_last_n", {"dry_multiplier": 0.5}),
+])
+def test_completion_penalty_window_limited_to_context(field, fields):
+    global server
+    server.start()
+    n_ctx = server.make_request("GET", "/props").body["default_generation_settings"]["n_ctx"]
+    # the samplers allocate memory for the whole window, so it must not follow the request value
+    for value, expected in [(1000000, n_ctx), (n_ctx - 1, n_ctx - 1), (0, 0)]:
+        res = server.make_request("POST", "/completion", data={
+            "prompt": "Once upon a time",
+            "n_predict": 4,
+            field: value,
+            **fields,
+        })
+        assert res.status_code == 200
+        assert res.body["generation_settings"][field] == expected
+
+
 def test_completion_multipart_invalid_utf8():
     global server
     server.start()

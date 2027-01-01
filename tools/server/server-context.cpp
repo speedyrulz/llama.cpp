@@ -2565,6 +2565,11 @@ private:
 
         // initialize samplers
         if (task.need_sampling()) {
+            // the samplers allocate memory for the whole window, a larger one than the context is never filled
+            auto & sampling = task.params.sampling;
+            sampling.penalty_last_n     = std::min(sampling.penalty_last_n,     slot.n_ctx);
+            sampling.dry_penalty_last_n = std::min(sampling.dry_penalty_last_n, slot.n_ctx);
+
             try {
                 slot.smpl.reset(common_sampler_init(model_tgt, task.params.sampling));
             } catch (std::exception & e) {
