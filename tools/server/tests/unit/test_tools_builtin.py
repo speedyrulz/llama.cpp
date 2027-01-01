@@ -88,6 +88,89 @@ def test_tools_builtin_grep_search_long_line(tmp_path):
     assert server.make_request("GET", "/health").status_code == 200
 
 
+def test_tools_builtin_grep_search_output_size(tmp_path):
+    global server
+    server.start()
+
+    path = tmp_path / "min.js"
+    path.write_text("a" * 1000000 + "needle" + "b" * 1000000 + "\nneedle short\n")
+    params = {"path": str(path), "pattern": "needle"}
+    text = call_tool("grep_search", params)["plain_text_response"]
+    assert len(text) < 2000
+    assert "aaaneedlebbb" in text
+    assert "[line truncated]" in text
+    assert "needle short\n" in text
+    assert "Total matches: 2" in text
+
+    # a cut in the middle of a character moves to the next one
+    for n in range(1000, 1003):
+        path.write_text("x" * n + "\u20ac" * 1000 + "needle" + "\u20ac" * 1000, encoding="utf-8")
+        text = call_tool("grep_search", params)["plain_text_response"]
+        assert "\u20acneedle\u20ac" in text
+        assert "\ufffd" not in text
+
+    # paging continues where the size limit stopped
+    path.write_text("".join(f"needle-{i:03d} {'x' * 400}\n" for i in range(100)))
+    found = []
+    offset = 0
+    while True:
+        text = call_tool("grep_search", {**params, "offset": offset})["plain_text_response"]
+        assert len(text) < 20000
+        page = re.findall(r"needle-(\d+)", text)
+        assert page
+        found += page
+        continuation = re.search(r"Continue with offset=(\d+)", text)
+        if continuation is None:
+            break
+        offset = int(continuation.group(1))
+    assert found == [f"{i:03d}" for i in range(100)]
+
+    text = call_tool("grep_search", {"path": str(path), "pattern": "needle-050", "context_lines": 1000000})["plain_text_response"]
+    assert len(text) < 20000
+    for identity in ["needle-049", "needle-050", "needle-051", "[context truncated]"]:
+        assert identity in text
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs the regex matcher of libstdc++")
+def test_tools_builtin_grep_search_slow_pattern(tmp_path):
+    global server
+    server.start()
+
+    (tmp_path / "a.txt").write_text("a" * 40 + "!\nabab\n")
+    for pattern, total in [("(a+)+$", 0), (r"(ab)\1", 1)]:
+        res = server.make_request("POST", "/tools", data={
+            "tool": "grep_search", "params": {"path": str(tmp_path), "pattern": pattern},
+        }, timeout=20)
+        assert f"Total matches: {total}" in res.body["plain_text_response"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs the regex matcher of libstdc++")
+def test_tools_builtin_grep_search_stops_when_the_client_leaves(tmp_path):
+    global server
+    server.start()
+
+    (tmp_path / "a.txt").write_text(("a" * 4000 + "!\n") * 200)
+    with pytest.raises(requests.exceptions.ReadTimeout):
+        server.make_request("POST", "/tools", data={
+            "tool": "grep_search", "params": {"path": str(tmp_path), "pattern": "(a+)+$"},
+        }, timeout=1)
+    # the server only ends once the search did
+    assert server.process is not None
+    server.process.terminate()
+    server.process.wait(timeout=20)
+    server.stop()
+
+
+def test_tools_builtin_grep_search_crlf(tmp_path):
+    global server
+    server.start()
+
+    (tmp_path / "a.txt").write_bytes(b"foo\r\nbar\r\n")
+    text = call_tool("grep_search", {"path": str(tmp_path), "pattern": "foo$"})["plain_text_response"]
+    assert "a.txt:foo\n" in text
+    assert "Total matches: 1" in text
+
+
 def _grep_matches(text: str) -> list[tuple[str, int, str]]:
     matches = []
     for line in text.splitlines():
