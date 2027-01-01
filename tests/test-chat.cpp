@@ -9256,6 +9256,8 @@ static void test_template_generation_prompt() {
         auto tool_parser = common_chat_templates_apply(tmpls.get(), tool_inputs);
         assert_equals(false, tool_parser.grammar_lazy);
         assert_equals(true, tool_parser.grammar_triggers.empty());
+        // the grammar must also be active for a call that ends the thinking
+        assert_equals(json(std::vector<std::string>{ "<|inner_suffix|>", "<|tools_prefix|>[", "<|tools_prefix|>[{\"" }).dump(), json(tool_parser.thinking_end_tags).dump());
         const std::string complete_call = R"(<|tools_prefix|>[{"special_function":{"arg1":1}}]<|tools_suffix|>)";
         auto accepts_grammar = [&](const std::string & output) {
             auto grammar = build_grammar(tool_parser.grammar);

@@ -119,6 +119,12 @@ common_chat_params apertus_1_5_dialect::init(
     const bool extract_reasoning   = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
     const bool include_grammar     = has_response_format || has_tools;
 
+    // a tool call also ends the thinking, the tags are matched by token and the vocab may merge the JSON start
+    if (has_tools && !has_response_format) {
+        data.thinking_end_tags.push_back(TOOLS_START + "[");
+        data.thinking_end_tags.push_back(TOOLS_START + "[{\"");
+    }
+
     data.parser = build_chat_peg_parser([&](common_chat_peg_builder & p) {
         auto generation_prompt = p.literal(ASSISTANT_START);
         auto end               = p.end();
