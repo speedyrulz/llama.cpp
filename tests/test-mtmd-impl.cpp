@@ -1000,6 +1000,39 @@ MAKE_TEST(test_helper_image_too_large) {
     mtmd_bitmap_free(result.bitmap);
 }
 
+MAKE_TEST(test_input_chunk_load_corrupt) {
+    for (const bool has_slices : { false, true }) {
+        const std::string name = has_slices ? "sliced" : "overview only";
+        mtmd::input_chunk_ptr chunk(mtmd_test_create_canvas_chunk(5, 2, has_slices ? 2 : 0, has_slices ? 2 : 0, 7, 2));
+        size_t size = 0;
+        t.assert_equal(name + " size", 0, mtmd_input_chunk_save(chunk.get(), nullptr, 0, &size));
+        std::vector<char> buf(size);
+        t.assert_equal(name + " save", 0, mtmd_input_chunk_save(chunk.get(), buf.data(), buf.size(), nullptr));
+
+        mtmd::input_chunk_ptr loaded(mtmd_input_chunk_load(buf.data(), buf.size()));
+        if (!t.assert_true(name + " load", loaded != nullptr)) {
+            continue;
+        }
+        t.assert_equal(name + " n_tokens", mtmd_input_chunk_get_n_tokens(chunk.get()), mtmd_input_chunk_get_n_tokens(loaded.get()));
+        t.assert_equal(name + " n_pos",    mtmd_input_chunk_get_n_pos(chunk.get()),    mtmd_input_chunk_get_n_pos(loaded.get()));
+
+        // a corrupt chunk is rejected or still has valid counts
+        int n_rejected = 0;
+        for (size_t i = 0; i + 4 <= buf.size(); i++) {
+            std::vector<char> bad = buf;
+            std::fill_n(bad.begin() + i, 4, 0);
+            loaded.reset(mtmd_input_chunk_load(bad.data(), bad.size()));
+            if (loaded) {
+                mtmd_input_chunk_get_n_tokens(loaded.get());
+                mtmd_input_chunk_get_n_pos(loaded.get());
+            } else {
+                n_rejected++;
+            }
+        }
+        t.assert_true(name + " rejected", n_rejected > 0);
+    }
+}
+
 //
 // mtmd_audio
 //

@@ -376,6 +376,23 @@ struct mtmd_image_tokens {
         n_temporal_merge = ser.read<uint32_t>();
         id = ser.read<std::string>();
         batch_f32.deserialize(ser);
+
+        const auto & entries = batch_f32.entries;
+        if (nx == 0 || ny == 0 || entries.empty()) {
+            throw std::runtime_error("empty image chunk");
+        }
+        if (pos == MTMD_POS_TYPE_CANVAS) {
+            // the positions divide by the entry sizes and by the grid, see mtmd_canvas_assign_suffixes()
+            const bool has_slices = entries.size() > 1;
+            bool ok = entries[0].suffix_type == (has_slices ? MTMD_SUFFIX_MINICPMV_OV_SLICE : MTMD_SUFFIX_MINICPMV_OV) &&
+                (!has_slices || entries[0].anyres.is_tiled());
+            for (const auto & entry : entries) {
+                ok = ok && entry.nx() > 0 && entry.ny() > 0;
+            }
+            if (!ok) {
+                throw std::runtime_error("invalid canvas layout");
+            }
+        }
     }
 };
 using mtmd_image_tokens_ptr = std::unique_ptr<mtmd_image_tokens>;
