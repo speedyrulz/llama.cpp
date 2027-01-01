@@ -21,6 +21,7 @@ from safetensors.torch import save_file
 
 import convert_hf_to_gguf
 from conversion.base import gguf
+from conversion.dory2 import Dory2Model
 from conversion.llama import LlamaModel
 
 HPARAMS = {
@@ -70,6 +71,19 @@ class TestConversionErrors(unittest.TestCase):
                 convert_hf_to_gguf.main()
             set_vocab.assert_called_once()
             self.assertTrue((path / "out.gguf").is_file())
+
+    def test_quantized_dory2_is_reported(self):
+        hparams = {**HPARAMS, "architectures": ["Dory2ForCausalLM"], "per_tensor_quantization": {"version": 1}}
+        name = "model.layers.0.mixer.down_proj.weight"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "config.json").write_text(json.dumps(hparams))
+            save_file({name: torch.ones(4, 32).to(torch.float8_e4m3fn), name + "_scale": torch.full((4, 1), 127, dtype=torch.uint8)}, str(path / "model.safetensors"))
+            model = Dory2Model(path, gguf.LlamaFileType.GUESSED, path / "out.gguf", hparams=hparams)
+            with self.assertRaisesRegex(ValueError, "Dory 2.0 checkpoint is not supported.*-BF16") as cm:
+                model.prepare_tensors()
+            traceback.clear_frames(cm.exception.__traceback__)
+            del model
 
     def test_all_shards_present(self):
         with tempfile.TemporaryDirectory() as directory:
