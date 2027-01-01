@@ -317,6 +317,41 @@ static void test_grammar(const std::string & tmp) {
     assert(llama_sampler_init_grammar_lazy_patterns(vocab, "root ::= \"a\"", "root", &pattern, 1, nullptr, 0) == nullptr);
 }
 
+// a model without data has the same number of tokens, but not the tokens
+static void test_no_alloc(const std::string & src, const std::string & tmp) {
+    rewrite_gguf(src, tmp, [](gguf_context * gguf) {
+        const int64_t n_vocab = gguf_get_val_u32(gguf, gguf_find_key(gguf, "llama.vocab_size"));
+        std::vector<std::string> texts = { "<unk>", "<s>", "</s>" };
+        for (int64_t i = texts.size(); i < n_vocab; i++) {
+            texts.push_back("t" + std::to_string(i));
+        }
+        std::vector<const char *> ptrs;
+        for (const auto & text : texts) {
+            ptrs.push_back(text.c_str());
+        }
+        gguf_set_val_str(gguf, "tokenizer.ggml.model", "llama");
+        gguf_set_arr_str(gguf, "tokenizer.ggml.tokens", ptrs.data(), ptrs.size());
+    });
+    llama_model_ptr model = load(tmp);
+    assert(model != nullptr);
+    const llama_vocab * vocab = llama_model_get_vocab(model.get());
+    assert(llama_vocab_type(vocab) == LLAMA_VOCAB_TYPE_SPM);
+
+    for (const bool vocab_only : { false, true }) {
+        llama_model_params params = llama_model_default_params();
+        params.n_gpu_layers = 0;
+        params.load_mode    = LLAMA_LOAD_MODE_NONE;
+        params.no_alloc     = true;
+        params.vocab_only   = vocab_only;
+        llama_model_ptr measured(llama_model_load_from_file(tmp.c_str(), params));
+        assert(measured != nullptr);
+        const llama_vocab * vocab_measured = llama_model_get_vocab(measured.get());
+        assert(llama_vocab_n_tokens(vocab_measured) == llama_vocab_n_tokens(vocab));
+        assert(llama_vocab_type(vocab_measured) == (vocab_only ? LLAMA_VOCAB_TYPE_SPM : LLAMA_VOCAB_TYPE_NONE));
+        assert(llama_model_size(measured.get()) == llama_model_size(model.get()));
+    }
+}
+
 int main(int argc, char ** argv) {
     assert(argc == 2);
     const std::string dir = argv[1];
@@ -341,6 +376,7 @@ int main(int argc, char ** argv) {
 
     test_vocab(tmp);
     test_grammar(tmp);
+    test_no_alloc(dir + "/llama-dense.gguf", tmp);
 
     llama_model_ptr model = load(dir + "/llama-dense.gguf");
     assert(model != nullptr);

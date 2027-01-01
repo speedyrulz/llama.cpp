@@ -1864,7 +1864,7 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
 void llama_model_base::load_vocab(llama_model_loader & ml) {
     const auto kv = LLM_KV(arch);
 
-    vocab.load(ml, kv);
+    vocab.load(ml, kv, /*n_tokens_only =*/ ml.no_alloc && !hparams.vocab_only);
 }
 
 void llama_model_base::load_prec_policy(llama_model_loader & ml) {

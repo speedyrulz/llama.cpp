@@ -2521,7 +2521,7 @@ struct llama_vocab::impl {
 
     ~impl() = default;
 
-    void load(llama_model_loader & ml, const LLM_KV & kv);
+    void load(llama_model_loader & ml, const LLM_KV & kv, bool n_tokens_only);
 
     enum llama_vocab_type get_type() const;
 
@@ -2617,7 +2617,7 @@ bool llama_vocab::impl::load_bpe_ranks(const gguf_context * ctx, const LLM_KV & 
     return true;
 }
 
-void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
+void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv, bool n_tokens_only) {
     struct gguf_context * ctx = ml.metadata;
 
     // determine vocab type
@@ -2627,7 +2627,10 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
 
         ml.get_key(LLM_KV_TOKENIZER_TOKEN_TYPE_COUNT, n_token_types, false);
 
-        if (tokenizer_model == "no_vocab" || tokenizer_model == "none") {
+        const int tokens_keyidx = gguf_find_key(ctx, kv(LLM_KV_TOKENIZER_LIST).c_str());
+        n_tokens_only = n_tokens_only && tokens_keyidx != -1 && gguf_get_kv_type(ctx, tokens_keyidx) == GGUF_TYPE_ARRAY && gguf_get_arr_n(ctx, tokens_keyidx) > 0;
+
+        if (tokenizer_model == "no_vocab" || tokenizer_model == "none" || n_tokens_only) {
             type = LLAMA_VOCAB_TYPE_NONE;
 
             // default special tokens
@@ -2641,7 +2644,9 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
 
             // read vocab size from metadata
             uint32_t n_tokens = 0;
-            if (ml.get_key(LLM_KV_VOCAB_SIZE, n_tokens, false)) {
+            if (n_tokens_only) {
+                id_to_token.resize(gguf_get_arr_n(ctx, tokens_keyidx));
+            } else if (ml.get_key(LLM_KV_VOCAB_SIZE, n_tokens, false)) {
                 LLAMA_LOG_WARN("%s: adding %u dummy tokens\n", __func__, n_tokens);
                 id_to_token.resize(n_tokens);
             }
@@ -4725,8 +4730,8 @@ llama_vocab::llama_vocab() : pimpl(new impl(*this)) {
 
 llama_vocab::~llama_vocab() = default;
 
-void llama_vocab::load(llama_model_loader & ml, const LLM_KV & kv) {
-    pimpl->load(ml, kv);
+void llama_vocab::load(llama_model_loader & ml, const LLM_KV & kv, bool n_tokens_only) {
+    pimpl->load(ml, kv, n_tokens_only);
 }
 
 std::string llama_vocab::get_tokenizer_model() const {
