@@ -3381,9 +3381,10 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv, bool n_
                 LLAMA_LOG_WARN("%s: the vocab has no BOS token, it will not be added\n", __func__);
                 add_bos = false;
             }
-            // keep add_eos: the SEP token can take the place of the EOS token
             if (add_eos && special_eos_id == LLAMA_TOKEN_NULL) {
                 LLAMA_LOG_WARN("%s: the vocab has no EOS token, it will not be added\n", __func__);
+                // a rerank prompt can use the SEP token in place of the EOS token
+                add_eos = special_sep_id != LLAMA_TOKEN_NULL;
             }
         }
 

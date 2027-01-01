@@ -228,6 +228,7 @@ static void test_vocab(const std::string & tmp) {
     llama_model_ptr model = load_vocab(tmp, "llama", { { "a", normal } }, add_bos_eos);
     assert(model != nullptr);
     assert(!llama_vocab_get_add_bos(llama_model_get_vocab(model.get())));
+    assert(!llama_vocab_get_add_eos(llama_model_get_vocab(model.get())));
     assert(tokenize(model, "a").back() == 0);
 
     model = load_vocab(tmp, "gpt2", { { "a", normal }, { "b", normal }, { "ab", normal } }, [&](gguf_context * gguf) {
