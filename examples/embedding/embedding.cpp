@@ -175,7 +175,7 @@ int main(int argc, char ** argv) {
 
     // get added sep and eos token, if any
     const std::string added_sep_token = llama_vocab_get_add_sep(vocab) ? llama_vocab_get_text(vocab, llama_vocab_sep(vocab)) : "";
-    const std::string added_eos_token = llama_vocab_get_add_eos(vocab) ? llama_vocab_get_text(vocab, llama_vocab_eos(vocab)) : "";
+    const std::string added_eos_token = llama_vocab_get_add_eos(vocab) && llama_vocab_eos(vocab) != LLAMA_TOKEN_NULL ? llama_vocab_get_text(vocab, llama_vocab_eos(vocab)) : "";
     const char * rerank_prompt = llama_model_chat_template(model, "rerank");
 
     // tokenize the prompts and trim
@@ -409,7 +409,7 @@ int main(int argc, char ** argv) {
     // clean up
     llama_backend_free();
 
-    // the logger is not flushed at exit
+    // the logger is not flushed at exit on Windows
     common_log_flush(common_log_main());
 
     return 0;

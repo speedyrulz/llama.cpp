@@ -38,6 +38,9 @@ int main() {
     common_log_flush(common_log_main());
     // We explicitly free the logger singleton to avoid hanging on Windows
     // related to timing issues of thread startup and DLL teardown
+    // (elsewhere the logger is still used at exit)
+#ifdef _WIN32
     common_log_free(common_log_main());
+#endif
     return 0;
 }

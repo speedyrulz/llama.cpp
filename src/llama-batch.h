@@ -212,6 +212,9 @@ public:
     bool     has_spans()   const;
     uint32_t get_n_spans() const;
 
+    // true if a token belongs to more than one sequence
+    bool has_coupled_seqs() const;
+
     // the array of output indices in the order they were encountered during the ubatch splitting
     std::vector<int32_t> & get_out_ids();
 

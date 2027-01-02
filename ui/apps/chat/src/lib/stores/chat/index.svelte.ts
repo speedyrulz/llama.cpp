@@ -355,7 +355,7 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 
 		if (!activeConv) throw new Error('No active conversation');
 
-		return await DatabaseService.createMessageBranch(
+		const message = await DatabaseService.createMessageBranch(
 			{
 				children: [],
 				content: '',
@@ -368,6 +368,11 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 			},
 			parentId || null
 		);
+
+		// the database moved the node already; a stopped or failed reply has no later update
+		activeConv.currNode = message.id;
+
+		return message;
 	}
 
 	async deleteMessage(messageId: string): Promise<void> {
@@ -1427,8 +1432,14 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
 
 					if (resolvedModel) uiUpdate.model = resolvedModel;
 
-					conversationsStore.updateMessageAtIndex(idx, uiUpdate);
-					await conversationsStore.updateCurrentNode(currentMessageId);
+					// the user can have opened another conversation while this one streamed
+					if (conversationsStore.activeConversation?.id === convId) {
+						conversationsStore.updateMessageAtIndex(idx, uiUpdate);
+						await conversationsStore.updateCurrentNode(currentMessageId);
+					} else {
+						await DatabaseService.updateCurrentNode(convId, currentMessageId);
+					}
+
 					cleanupStreamingState();
 
 					// Pre-encode conversation in KV cache for faster next turn

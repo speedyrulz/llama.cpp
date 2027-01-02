@@ -164,4 +164,24 @@ describe('settings in ui.json', () => {
 
 		expect(settingsStore.config.theme).toBe('dark');
 	});
+
+	it('writes the change another tab made while the server was away', async () => {
+		const changed = !SETTING_CONFIG_DEFAULT.showMessageStats;
+		const file = serveFile({ open: true, settings: {} });
+
+		await settingsStore.syncWithFile();
+
+		// the other tab shares localStorage, not this tab's memory
+		const saved = JSON.parse(localStorage.getItem(CONFIG_LOCALSTORAGE_KEY) ?? '{}');
+
+		localStorage.setItem(
+			CONFIG_LOCALSTORAGE_KEY,
+			JSON.stringify({ ...saved, showMessageStats: changed })
+		);
+		localStorage.setItem(SETTINGS_FILE_PENDING_LOCALSTORAGE_KEY, '["showMessageStats"]');
+		window.dispatchEvent(new Event('focus'));
+		await vi.waitFor(() => expect(file.settings).toEqual({ showMessageStats: changed }));
+
+		expect(settingsStore.config.showMessageStats).toBe(changed);
+	});
 });

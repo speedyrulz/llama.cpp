@@ -68,3 +68,13 @@ def test_detokenize_invalid_id(token):
     res = server.make_request("POST", "/detokenize", data={"tokens": [token]})
     assert res.status_code == 400
     assert "invalid token id" in res.body["error"]["message"]
+
+
+@pytest.mark.parametrize("with_pieces", [False, True])
+@pytest.mark.parametrize("token", [-1, 10000000])
+def test_tokenize_invalid_id(token, with_pieces):
+    global server
+    server.start()
+    res = server.make_request("POST", "/tokenize", data={"content": ["a", token], "with_pieces": with_pieces})
+    assert res.status_code == 400
+    assert "invalid token id" in res.body["error"]["message"]

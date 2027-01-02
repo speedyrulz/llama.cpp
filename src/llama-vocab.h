@@ -117,7 +117,8 @@ struct llama_vocab {
     llama_vocab();
     ~llama_vocab();
 
-    void load(llama_model_loader & ml, const LLM_KV & kv);
+    // n_tokens_only: do not read the tokens, a model that is only measured needs just their number
+    void load(llama_model_loader & ml, const LLM_KV & kv, bool n_tokens_only = false);
 
     std::string get_tokenizer_model() const;
     std::string get_tokenizer_pre() const;

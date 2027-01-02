@@ -102,6 +102,11 @@ int32_t llama_adapter_cvec::orthonormalize_layer(
         float * dst = out_d + (size_t) j * n_embd;
         std::memcpy(dst, col_src, (size_t) n_embd * sizeof(float));
 
+        double norm2_in = 0.0;
+        for (int32_t i = 0; i < n_embd; ++i) {
+            norm2_in += (double) dst[i] * (double) dst[i];
+        }
+
         for (int32_t p = 0; p < j; ++p) {
             const float * prev = out_d + (size_t) p * n_embd;
             double dot = 0.0;
@@ -119,7 +124,8 @@ int32_t llama_adapter_cvec::orthonormalize_layer(
         for (int32_t i = 0; i < n_embd; ++i) {
             norm2 += (double) dst[i] * (double) dst[i];
         }
-        if (norm2 > 1e-12) {
+        // relative to the input: what is left of a dependent direction is only rounding noise
+        if (norm2_in > 0.0 && norm2 > 1e-8 * norm2_in) {
             const double inv_norm = 1.0 / std::sqrt(norm2);
             for (int32_t i = 0; i < n_embd; ++i) {
                 dst[i] = (float) ((double) dst[i] * inv_norm);

@@ -341,6 +341,12 @@ llama_test_cmd(python3
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     ARGS -m unittest discover -s tests -p test_moe_cache_tune.py -v
 )
+llama_test_cmd(python3
+    NAME test-compare-llama-bench
+    LABEL "python behavior"
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+    ARGS -m unittest discover -s tests -p test_compare_llama_bench.py -v
+)
 llama_build_and_test(test-json-schema.cpp  LABEL behavior)
 llama_build_and_test(test-chat-auto-parser.cpp  LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 llama_build_and_test(test-chat-template.cpp  LABEL behavior)
@@ -384,6 +390,19 @@ set_tests_properties(test-llama-context-model PROPERTIES FIXTURES_REQUIRED test-
 llama_build_and_test(test-thread-safety.cpp  LABEL "main backend"  ARGS -m "${MODEL_DEST}" -ngl 99 -p "The meaning of life is" -n 128 -c 256 -ub 32 -np 4 -t 2)
 set_tests_properties(test-thread-safety PROPERTIES FIXTURES_REQUIRED test-download-model)
 
+if (LLAMA_BUILD_TOOLS)
+    llama_test_cmd(python3
+        NAME test-tool-exit-codes
+        LABEL "python model behavior"
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        ARGS -m unittest discover -s tests -p test_tool_exit_codes.py -v
+    )
+    set_tests_properties(test-tool-exit-codes PROPERTIES
+        FIXTURES_REQUIRED test-download-model
+        ENVIRONMENT "LLAMA_BIN_DIR=$<TARGET_FILE_DIR:test-thread-safety>;LLAMA_TEST_MODEL=${MODEL_DEST};LLAMA_ARG_THREADS=2"
+    )
+endif()
+
 llama_build_and_test(test-arg-parser.cpp  LABEL behavior)
 llama_build_and_test(test-quantize-target.cpp  LABEL quantize  LINK llama)
 llama_build_and_test(test-model-resolution.cpp  LABEL behavior)
@@ -413,6 +432,9 @@ llama_build(test-backend-ops/main.cpp
             LINK ggml Threads::Threads)
 # every test case must be registered from the file of its group
 llama_test(test-backend-ops NAME test-backend-ops-groups ARGS --check-groups)
+# the CPU backend is skipped by default
+llama_test(test-backend-ops NAME test-backend-ops-view-src ARGS test -b CPU -o VIEW_SRC)
+llama_test(test-backend-ops NAME test-backend-ops-grad     ARGS grad -b CPU -o PERMUTE_GRAD,ROPE -p "transpose=|n_offs=4,")
 unset(LLAMA_TEST_NAME)
 llama_build(test-backend-allreduce.cpp LINK ggml)
 

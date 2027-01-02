@@ -11,7 +11,7 @@ $ export GRANITE_MODEL=./granite-vision-3.2-2b
 ### 1. Running llava surgery v2.
 First, we need to run the llava surgery script as shown below:
 
-`python llava_surgery_v2.py -C -m $GRANITE_MODEL`
+`python tools/mtmd/legacy-models/llava_surgery_v2.py -C -m $GRANITE_MODEL`
 
 You should see two new files (`llava.clip` and `llava.projector`) written into your model's directory, as shown below.
 

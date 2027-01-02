@@ -78,7 +78,7 @@ common_chat_params apertus_1_5_dialect::init(
 
     auto adjusted_messages = apertus_1_5_adjust_messages(inputs.messages);
     data.prompt             = common_chat_template_direct_apply_impl(tmpl, inputs, adjusted_messages);
-    data.generation_prompt  = common_chat_template_generation_prompt_impl(tmpl, inputs, adjusted_messages);
+    data.generation_prompt  = common_chat_template_generation_prompt_impl(tmpl, inputs, adjusted_messages, {}, {}, &data.prompt);
     data.format             = COMMON_CHAT_FORMAT_PEG_NATIVE;
     data.supports_thinking  = true;
     data.thinking_start_tag = INNER_START;
@@ -119,14 +119,28 @@ common_chat_params apertus_1_5_dialect::init(
     const bool extract_reasoning   = inputs.reasoning_format != COMMON_REASONING_FORMAT_NONE;
     const bool include_grammar     = has_response_format || has_tools;
 
+    // a tool call also ends the thinking, the tags are matched by token and the vocab may merge the JSON start
+    if (has_tools && !has_response_format) {
+        data.thinking_end_tags.push_back(TOOLS_START + "[");
+        data.thinking_end_tags.push_back(TOOLS_START + "[{\"");
+    }
+
     data.parser = build_chat_peg_parser([&](common_chat_peg_builder & p) {
         auto generation_prompt = p.literal(ASSISTANT_START);
         auto end               = p.end();
 
         auto reasoning = p.eps();
         if (extract_reasoning) {
-            reasoning = p.optional(
-                p.literal(INNER_START) + p.reasoning(p.until(INNER_END)) + p.literal(INNER_END));
+            if (has_tools && !has_response_format) {
+                // the template does not close the thinking before a tool call
+                const std::string call_start = TOOLS_START + "[";
+                reasoning = p.optional(
+                    p.literal(INNER_START) + p.reasoning(p.until_one_of({ INNER_END, call_start })) +
+                    p.choice({ p.literal(INNER_END), p.peek(p.literal(call_start)) }));
+            } else {
+                reasoning = p.optional(
+                    p.literal(INNER_START) + p.reasoning(p.until(INNER_END)) + p.literal(INNER_END));
+            }
         }
 
         if (has_response_format) {

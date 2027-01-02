@@ -96,6 +96,10 @@ int main(int argc, char ** argv) {
             };
             gguf_ctx.reset(gguf_init_from_file(params.out_file.c_str(), gguf_params));
         }
+        if (!gguf_ctx || gguf_find_key(gguf_ctx.get(), "path_model") < 0) {
+            LOG_ERR("%s: failed to load results from %s\n", __func__, params.out_file.c_str());
+            return 1;
+        }
         const std::string path_model_disk = gguf_get_val_str(gguf_ctx.get(), gguf_find_key(gguf_ctx.get(), "path_model"));
         GGML_ASSERT(path_model_disk == params.model.path); // TODO better checks
 
@@ -174,7 +178,10 @@ int main(int argc, char ** argv) {
         gguf_add_tensor(gguf_ctx.get(), t_logits);
     }
     LOG_INF("%s: writing results to %s...\n", __func__, params.out_file.c_str());
-    gguf_write_to_file(gguf_ctx.get(), params.out_file.c_str(), /*only_meta =*/ false);
+    if (!gguf_write_to_file(gguf_ctx.get(), params.out_file.c_str(), /*only_meta =*/ false)) {
+        LOG_ERR("%s: failed to write results to %s\n", __func__, params.out_file.c_str());
+        return 1;
+    }
     return 0;
 }
 

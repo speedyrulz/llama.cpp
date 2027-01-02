@@ -46,5 +46,8 @@ int main(int argc, char ** argv){
     }
 
     fprintf(stderr, "lookup-merge: saving file %s\n", args.back().c_str());
-    common_ngram_cache_save(ngram_cache_merged, args.back());
+    if (!common_ngram_cache_save(ngram_cache_merged, args.back())) {
+        fprintf(stderr, "lookup-merge: failed to write %s\n", args.back().c_str());
+        return 1;
+    }
 }

@@ -866,7 +866,7 @@ void server_http_context::post(const std::string & path, const server_http_conte
                     form_json[key] = field.content;
                 }
             }
-            body = form_json.dump();
+            body = safe_json_to_str(form_json); // the fields may hold invalid UTF-8
 
             // populate files from multipart form
             for (const auto & [key, file] : req.form.files) {

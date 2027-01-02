@@ -195,7 +195,7 @@ void common_ngram_cache_draft(
     }
 }
 
-void common_ngram_cache_save(common_ngram_cache & ngram_cache, const std::string & filename) {
+bool common_ngram_cache_save(common_ngram_cache & ngram_cache, const std::string & filename) {
     std::ofstream file_out(filename, std::ios::binary);
     for (std::pair<common_ngram, common_ngram_cache_part> item : ngram_cache) {
         const common_ngram      ngram        = item.first;
@@ -215,6 +215,8 @@ void common_ngram_cache_save(common_ngram_cache & ngram_cache, const std::string
             file_out.write(reinterpret_cast<const char *>(&count), sizeof(int32_t));
         }
     }
+    file_out.close();
+    return !file_out.fail();
 }
 
 common_ngram_cache common_ngram_cache_load(const std::string & filename) {

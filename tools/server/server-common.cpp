@@ -1172,7 +1172,7 @@ server_tokens tokenize_chat_prompt(
             auto tmp = common_tokenize(vocab, part.text, /* add_special */ false, /* parse_special */ !part.is_input());
             tokens.insert(tokens.end(), tmp.begin(), tmp.end());
         }
-        if (llama_vocab_get_add_eos(vocab)) {
+        if (llama_vocab_get_add_eos(vocab) && llama_vocab_eos(vocab) != LLAMA_TOKEN_NULL) {
             tokens.push_back(llama_vocab_eos(vocab));
         }
         return server_tokens(tokens, false);
@@ -1675,12 +1675,12 @@ json oaicompat_chat_params_parse(
         throw std::invalid_argument("Cannot continue an assistant message that contains tool calls.");
     }
     inputs.reasoning_format = opt.reasoning_format;
-    if (body.contains("reasoning_format")) {
+    if (body.contains("reasoning_format") && !body.at("reasoning_format").is_null()) {
         inputs.reasoning_format = common_reasoning_format_from_name(body.at("reasoning_format").get<std::string>());
     }
     inputs.enable_thinking = opt.enable_thinking;
     if (!inputs.tools.empty() && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE) {
-        if (body.contains("grammar")) {
+        if (!grammar.empty()) {
             throw std::invalid_argument("Cannot use custom grammar constraints with tools.");
         }
         if (!json_schema.is_null()) {

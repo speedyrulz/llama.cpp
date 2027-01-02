@@ -6,6 +6,8 @@
 
 namespace server_schema {
 
+static bool has_value(const json & data, const char * n);
+
 //
 // llama.cpp-specific completion schema
 //
@@ -283,10 +285,10 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
     // handle both "json_schema" and "grammar"
     add((new field_json("json_schema"))
         ->add_alias("grammar")
-        ->set_desc("Set a JSON schema (json_schema) or GBNF grammar string (grammar) for constrained generation. json_schema takes precedence if both are provided")
+        ->set_desc("Set a JSON schema (json_schema) or GBNF grammar string (grammar) for constrained generation. A non-empty grammar takes precedence if both are provided")
         ->set_handler([&](field_eval_context & ctx, const json & data) {
             auto & params = ctx.params;
-            if (data.contains("json_schema") && !data.contains("grammar")) {
+            if (has_value(data, "json_schema") && json_value(data, "grammar", std::string()).empty()) {
                 try {
                     auto schema                  = json_value(data, "json_schema", json::object());
                     if (schema.is_object() && schema.empty()) {

@@ -775,24 +775,33 @@ static inline bool glob_class_match(const char c, const char * pattern, const ch
 
 // simple glob: * matches non-/ chars, ** matches anything including /, [] matches character class
 // only wildcards recurse, too many wildcards: no match
-static bool glob_match(const char * pattern, const char * str, int depth = 0) {
+// failed: for each wildcard, the last range of str where the rest of the pattern does not match, so nothing is tried twice
+struct glob_range {
+    const char * from = nullptr;
+    const char * to   = nullptr;
+};
+
+static bool glob_match(const char * pattern, const char * str, glob_range * failed, int depth = 0) {
     if (depth >= COMMON_RECURSIVE_LIMIT) {
         return false;
     }
     while (*pattern != '\0') {
-        if (pattern[0] == '*' && pattern[1] == '*') {
-            const char * p = pattern + 2;
-            for (;; str++) {
-                if (glob_match(p, str, depth + 1)) return true;
-                if (*str == '\0') return false;
-            }
-        }
         if (*pattern == '*') {
-            const char * p = pattern + 1;
-            for (; *str != '\0' && *str != '/'; str++) {
-                if (glob_match(p, str, depth + 1)) return true;
+            const bool any = pattern[1] == '*';
+            const char * p = pattern + (any ? 2 : 1);
+            glob_range & f = failed[depth];
+            const char * from = str;
+            for (;; str++) {
+                if (str >= f.from && str <= f.to) {
+                    f.from = from;
+                    return false;
+                }
+                if (glob_match(p, str, failed, depth + 1)) return true;
+                if (*str == '\0' || (!any && *str == '/')) {
+                    f = {from, str};
+                    return false;
+                }
             }
-            return glob_match(p, str, depth + 1);
         }
         if (*pattern == '?' && *str != '\0' && *str != '/') {
             pattern++;
@@ -827,7 +836,8 @@ static bool glob_match(const char * pattern, const char * str, int depth = 0) {
 }
 
 bool glob_match(const std::string & pattern, const std::string & str) {
-    return glob_match(pattern.c_str(), str.c_str());
+    glob_range failed[COMMON_RECURSIVE_LIMIT];
+    return glob_match(pattern.c_str(), str.c_str(), failed);
 }
 
 //
@@ -2047,9 +2057,16 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     pimpl->samplers.resize(cparams.n_seq_max);
     pimpl->samplers_seq_config.resize(cparams.n_seq_max);
 
-    for (int i = 0; i < (int) cparams.n_seq_max; ++i) {
-        pimpl->samplers[i].reset(common_sampler_init(model, params.sampling));
-        pimpl->samplers_seq_config[i] = { i, common_sampler_get(pimpl->samplers[i].get()) };
+    try {
+        for (int i = 0; i < (int) cparams.n_seq_max; ++i) {
+            pimpl->samplers[i].reset(common_sampler_init(model, params.sampling));
+            pimpl->samplers_seq_config[i] = { i, common_sampler_get(pimpl->samplers[i].get()) };
+        }
+    } catch (const std::exception & e) {
+        COM_ERR("failed to create the samplers: %s\n", e.what());
+        pimpl->samplers.clear();
+        pimpl->samplers_seq_config.clear();
+        return;
     }
 
     if (params.sampling.backend_sampling) {
@@ -2733,6 +2750,10 @@ static common_control_vector_data common_control_vector_load_one(
     }
 
     const bool is_project = (mode != LLAMA_CVEC_MODE_ADD);
+    const int64_t kid_mode = gguf_find_key(ctx_gguf, "controlvector.mode_hint");
+    if (!is_project && kid_mode >= 0 && gguf_get_kv_type(ctx_gguf, kid_mode) == GGUF_TYPE_STRING && strcmp(gguf_get_val_str(ctx_gguf, kid_mode), "project") == 0) {
+        COM_WRN("%s is made for --cvec-mode project, but it is added\n", load_info.fname.c_str());
+    }
     int32_t max_layer = 0;
     int32_t max_dir   = 1;
     struct parsed_dir {

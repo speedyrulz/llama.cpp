@@ -376,10 +376,15 @@ llama_context::llama_context(
 
     // with causal attention, the batch size is limited by the context size
     cparams.n_batch = cparams.causal_attn ? std::min(cparams.n_ctx, params.n_batch) : params.n_batch;
+    if (cparams.n_batch == 0) {
+        throw std::runtime_error("n_batch must be greater than 0");
+    }
 
     cparams.n_ubatch = std::min(cparams.n_batch, params.n_ubatch == 0 ? params.n_batch : params.n_ubatch);
 
     cparams.n_outputs_max = params.n_outputs_max == 0 || llama_model_has_encoder(&model) ? cparams.n_batch : params.n_outputs_max;
+    // the output buffer always holds at least one output per sequence, see output_reserve()
+    cparams.n_outputs_max = std::max(cparams.n_outputs_max, cparams.n_seq_max);
     cparams.n_outputs_max_per_seq = params.n_outputs_max_per_seq == 0 ?
             cparams.n_outputs_max : std::min(params.n_outputs_max_per_seq, cparams.n_outputs_max);
 
@@ -2424,6 +2429,9 @@ bool llama_context::set_adapter_cvec_ex(
     LLAMA_LOG_DEBUG("%s: il_start = %d, il_end = %d, n_dir = %d, mode = %d, scale = %.3f\n",
             __func__, il_start, il_end, n_dir, (int) mode, scale);
 
+    // a decode that is still running reads the tensors that are changed or freed here
+    synchronize();
+
     bool res = cvec->apply_ex(model, data, len, n_embd, n_dir, il_start, il_end, mode, scale);
 
     sched_need_reserve = true;
@@ -2542,6 +2550,12 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
 int llama_context::encode(const llama_batch_ext & batch_inp) {
     if (batch_inp.tokens.empty()) {
         LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
+        return -1;
+    }
+
+    // the decoder graph reads the memory, which is not available here
+    if (memory && !llama_model_has_encoder(&model)) {
+        LLAMA_LOG_ERROR("%s: this model has no encoder, use decode instead\n", __func__);
         return -1;
     }
 
@@ -2905,6 +2919,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         return -1;
     }
 
+    if (model.arch == LLM_ARCH_QWEN4EXP && hparams.ple_n_heads > 0 && balloc->has_coupled_seqs()) {
+        LLAMA_LOG_ERROR("%s: PLE n-gram embeddings do not support tokens shared by multiple sequences\n", __func__);
+        return -1;
+    }
+
     const uint32_t n_spans_max = llm_graph_n_spans_max(cparams);
     if (balloc->get_n_spans() > n_spans_max) {
         LLAMA_LOG_ERROR("%s: too many spans, n_spans = %u > %u\n", __func__, balloc->get_n_spans(), n_spans_max);
@@ -3071,9 +3090,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             }
 
             for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
-                const auto & seq_id = ubatch.seq_id[i][0];
+                for (int32_t k = 0; k < ubatch.n_seq_id[i]; ++k) {
+                    const auto & seq_id = ubatch.seq_id[i][k];
 
-                pos_min[seq_id] = std::min(pos_min[seq_id], ubatch.pos[i]);
+                    pos_min[seq_id] = std::min(pos_min[seq_id], ubatch.pos[i]);
+                }
             }
 
             for (int s = 0; s < LLAMA_MAX_SEQ; ++s) {
@@ -3083,7 +3104,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
                 LLAMA_LOG_WARN("%s: removing memory module entries for seq_id = %d, pos = [%d, +inf)\n", __func__, s, pos_min[s]);
 
-                memory->seq_rm(s, pos_min[s], -1);
+                // the rollback snapshots cannot be used, the failed ubatch had to write them
+                if (cparams.n_rs_seq > 0 || !memory->seq_rm(s, pos_min[s], -1)) {
+                    // e.g. a recurrent state cannot go back, the whole sequence has to be processed again
+                    LLAMA_LOG_WARN("%s: partial removal is not possible, removing all memory module entries for seq_id = %d\n", __func__, s);
+
+                    memory->seq_rm(s, -1, -1);
+                }
             }
 
             switch (status) {
@@ -4885,6 +4912,12 @@ size_t llama_context::state_seq_write_data(llama_io_write_i & io, llama_seq_id s
 }
 
 size_t llama_context::state_seq_read_data(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
+    // same limit as for the batches
+    const uint32_t n_seq_max = cparams.kv_unified ? LLAMA_MAX_SEQ : cparams.n_seq_max;
+    if (seq_id != -1 && (seq_id < 0 || (uint32_t) seq_id >= n_seq_max)) {
+        throw std::runtime_error(format("invalid seq_id %d, n_seq_max = %u", seq_id, n_seq_max));
+    }
+
     if (memory) {
         memory->state_read(io, seq_id, flags);
     }

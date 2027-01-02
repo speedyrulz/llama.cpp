@@ -239,7 +239,7 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `--cache-prompt, --no-cache-prompt` | whether to enable prompt caching (default: enabled)<br/>(env: LLAMA_ARG_CACHE_PROMPT) |
 | `--cache-reuse N` | min chunk size to attempt reusing from the cache via KV shifting, requires prompt caching to be enabled (default: 0)<br/>[(card)](https://ggml.ai/f0.png)<br/>(env: LLAMA_ARG_CACHE_REUSE) |
 | `--metrics` | enable prometheus compatible metrics endpoint (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_METRICS) |
-| `--moe-cache-file FNAME` | file that keeps which experts the MoE cache holds: the cache starts with them, and the file is written when the server stops or sleeps and by POST /moe-cache (default: none, the cache starts empty)<br/>(env: LLAMA_ARG_MOE_CACHE_FILE) |
+| `--moe-cache-file FNAME` | file that keeps which experts the MoE cache holds: the cache starts with them, and the file is written when the server stops or sleeps and by POST /moe-cache (default: none, the cache starts with whole layers, front to back)<br/>(env: LLAMA_ARG_MOE_CACHE_FILE) |
 | `--endpoint-moe-cache` | enable the /moe-cache endpoint, which frees the MoE cache at runtime and allocates it again (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_MOE_CACHE) |
 | `--props` | enable changing global properties via POST /props (default: disabled)<br/>(env: LLAMA_ARG_ENDPOINT_PROPS) |
 | `--slots, --no-slots` | expose slots monitoring endpoint (default: enabled)<br/>(env: LLAMA_ARG_ENDPOINT_SLOTS) |
@@ -278,6 +278,7 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `--spec-draft-prio, --prio-draft N` | set draft process/thread priority : 0-normal, 1-medium, 2-high, 3-realtime (default: 0) |
 | `--spec-draft-poll, --poll-draft <0\|1>` | Use polling to wait for draft model work (default: same as --poll) |
 | `--spec-draft-cpu-mask-batch, -Cbd, --cpu-mask-batch-draft M` | Draft model CPU affinity mask. Complements cpu-range-draft (default: same as --cpu-mask) |
+| `--spec-draft-cpu-range-batch, -Crbd, --cpu-range-batch-draft lo-hi` | Ranges of CPUs for affinity. Complements --cpu-mask-batch-draft |
 | `--spec-draft-cpu-strict-batch, --cpu-strict-batch-draft <0\|1>` | Use strict CPU placement for draft model (default: --cpu-strict-batch) |
 | `--spec-draft-prio-batch, --prio-batch-draft N` | set draft process/thread priority : 0-normal, 1-medium, 2-high, 3-realtime (default: 0) |
 | `--spec-draft-poll-batch, --poll-batch-draft <0\|1>` | Use polling to wait for draft model work (default: --poll-batch) |
@@ -588,7 +589,7 @@ Multiple prompts are also supported. In this case, the completion result will be
   - Strings, JSON objects, and sequences of tokens: `["string1", [12, 34, 56], { "prompt_string": "string", "multimodal_data": ["base64"]}]`
   - Mixed types: `[[12, 34, "string", 56, 78], [12, 34, 56], "string", { "prompt_string": "string" }]`
 
-Note for `multimodal_data` in JSON object prompts. This should be an array of strings, containing base64 encoded multimodal data such as images and audio. There must be an identical number of MTMD media markers in the string prompt element which act as placeholders for the data provided to this parameter. The multimodal data files will be substituted in order. The marker string (e.g. `<__media__>`) can be found by calling `mtmd_default_marker()` defined in [the MTMD C API](https://github.com/ggml-org/llama.cpp/blob/5fd160bbd9d70b94b5b11b0001fd7f477005e4a0/tools/mtmd/mtmd.h#L87). A client *must not* specify this field unless the server has the multimodal capability. Clients should check `/models` or `/v1/models` for the `multimodal` capability before a multimodal request.
+Note for `multimodal_data` in JSON object prompts. This should be an array of strings, containing base64 encoded multimodal data such as images and audio. There must be an identical number of MTMD media markers in the string prompt element which act as placeholders for the data provided to this parameter. The multimodal data files will be substituted in order. The marker string is random and changes at each server start: read it from the `media_marker` field of `GET /props` (in router mode, `GET /props?model=NAME`), or set a fixed one with the `LLAMA_MEDIA_MARKER` environment variable. The default marker of the MTMD C API (`<__media__>`) is rejected, unless `LLAMA_MEDIA_MARKER` is set to it. A client *must not* specify this field unless the server has the multimodal capability. Clients should check `/models` or `/v1/models` for the `multimodal` capability before a multimodal request.
 
 `temperature`: Adjust the randomness of the generated text. Default: `0.8`
 
@@ -601,6 +602,8 @@ Note for `multimodal_data` in JSON object prompts. This should be an array of st
 `top_p`: Limit the next token selection to a subset of tokens with a cumulative probability above a threshold P. Default: `0.95`
 
 `min_p`: The minimum probability for a token to be considered, relative to the probability of the most likely token. Default: `0.05`
+
+`top_n_sigma`: Keep only the tokens whose logit is at most this many standard deviations below the highest one. Default: `-1.0`, which is disabled.
 
 `n_predict`: Set the maximum number of tokens to predict when generating text. **Note:** May exceed the set limit slightly if the last token is a partial multibyte character. When 0, no tokens will be generated but the prompt is evaluated into the cache. Default: `-1`, where `-1` is infinity.
 
@@ -620,9 +623,9 @@ These words will not be included in the completion, so make sure to add them to 
 
 `typical_p`: Enable locally typical sampling with parameter p. Default: `1.0`, which is disabled.
 
-`repeat_penalty`: Control the repetition of token sequences in the generated text (alias: `repetition_penalty`). Default: `1.1`
+`repeat_penalty`: Control the repetition of token sequences in the generated text (alias: `repetition_penalty`). Default: `1.0`, which is disabled.
 
-`repeat_last_n`: Last n tokens to consider for penalizing repetition. Default: `64`, where `0` is disabled.
+`repeat_last_n`: Last n tokens to consider for penalizing repetition. Values above the context size of the slot are reduced to it. Default: `64`, where `0` is disabled.
 
 `presence_penalty`: Repeat alpha presence penalty. Default: `0.0`, which is disabled.
 
@@ -634,13 +637,17 @@ These words will not be included in the completion, so make sure to add them to 
 
 `dry_allowed_length`: Tokens that extend repetition beyond this receive exponentially increasing penalty: multiplier * base ^ (length of repeating sequence before token - allowed length). Default: `2`
 
-`dry_penalty_last_n`: How many tokens to scan for repetitions. Default: `64`, where `0` is disabled.
+`dry_penalty_last_n`: How many tokens to scan for repetitions. Values above the context size of the slot are reduced to it. Default: `64`, where `0` is disabled.
 
 `dry_sequence_breakers`: Specify an array of sequence breakers for DRY sampling. Only a JSON array of strings is accepted. At most 64 distinct breakers, duplicates are ignored. Default: `['\n', ':', '"', '*']`
 
 `xtc_probability`: Set the chance for token removal via XTC sampler. Default: `0.0`, which is disabled.
 
 `xtc_threshold`: Set a minimum probability threshold for tokens to be removed via XTC sampler. Default: `0.1` (> `0.5` disables XTC)
+
+`adaptive_target`: Target probability of the tokens that adaptive-p sampling selects, from `0.0` to `1.0`. It has an effect only with `adaptive_p` in `samplers`. Default: `-1.0`, which is disabled.
+
+`adaptive_decay`: Decay of the moving average of adaptive-p sampling, from `0.0` to `0.99`. A lower value reacts faster. It has an effect only with `adaptive_p` in `samplers`. Default: `0.9`
 
 `mirostat`: Enable Mirostat sampling, controlling perplexity during text generation. Default: `0`, where `0` is disabled, `1` is Mirostat, and `2` is Mirostat 2.0.
 
@@ -670,7 +677,7 @@ These words will not be included in the completion, so make sure to add them to 
 
 `return_tokens`: Return the raw generated token ids in the `tokens` field. Otherwise `tokens` remains empty. Default: `false`
 
-`samplers`: The order the samplers should be applied in. An array of strings representing sampler type names. If a sampler is not set, it will not be used. If a sampler is specified more than once, it will be applied multiple times. Default: `["dry", "top_k", "typ_p", "top_p", "min_p", "xtc", "temperature"]` - these are all the available values.
+`samplers`: The order the samplers should be applied in. An array of strings representing sampler type names. If a sampler is not set, it will not be used. If a sampler is specified more than once, it will be applied multiple times. Default: `["penalties", "dry", "top_n_sigma", "top_k", "typ_p", "top_p", "min_p", "xtc", "temperature"]`. Also available: `infill`, `adaptive_p`. Without `penalties` in the list, `repeat_penalty`, `presence_penalty` and `frequency_penalty` have no effect.
 
 `timings_per_token`: Include prompt processing and text generation speed information in each response.  Default: `false`
 
@@ -696,7 +703,7 @@ These words will not be included in the completion, so make sure to add them to 
     "content": "<the generated completion text>",
     "tokens": [ generated token ids if requested ],
     ...
-    "probs": [
+    "completion_probabilities": [
       {
         "id": <token id>,
         "logprob": float,
@@ -743,7 +750,7 @@ These words will not be included in the completion, so make sure to add them to 
 - `content`: Completion result as a string (excluding `stopping_word` if any). In case of streaming mode, will contain the next token as a string.
 - `tokens`: Same as `content` but represented as raw token ids. Only populated if `"return_tokens": true` or `"stream": true` in the request.
 - `stop`: Boolean for use with `stream` to check whether the generation has stopped (Note: This is not related to stopping words array `stop` from input options)
-- `generation_settings`: The provided options above excluding `prompt` but including `n_ctx`, `model`. These options may differ from the original ones in some way (e.g. bad values filtered out, strings converted to tokens, etc.).
+- `generation_settings`: The provided options above excluding `prompt`. These options may differ from the original ones in some way (e.g. bad values filtered out, strings converted to tokens, etc.).
 - `model`: The model alias (for model path, please use `/props` endpoint)
 - `prompt`: The processed `prompt` (special tokens may be added)
 - `stop_type`: Indicating whether the completion has stopped. Possible values are:
@@ -753,7 +760,7 @@ These words will not be included in the completion, so make sure to add them to 
   - `word`: Stopped due to encountering a stopping word from `stop` JSON array provided
 - `stopping_word`: The stopping word encountered which stopped the generation (or "" if not stopped due to a stopping word)
 - `timings`: Hash of timing information about the completion such as the number of tokens `predicted_per_second`
-- `tokens_cached`: Number of tokens from the prompt which could be re-used from previous completion
+- `tokens_cached`: Number of tokens in the slot after the request (prompt and generated). The number of prompt tokens that were reused from the cache is in `timings.cache_n`
 - `tokens_evaluated`: Number of tokens evaluated in total from the prompt
 - `truncated`: Boolean indicating if the context size was exceeded during generation, i.e. the number of tokens provided in the prompt (`tokens_evaluated`) plus tokens generated (`tokens predicted`) exceeded the context size (`n_ctx`)
 
@@ -1039,11 +1046,7 @@ By default, it is read-only. To make POST request to change global properties, y
 ```json
 {
   "default_generation_settings": {
-    "id": 0,
-    "id_task": -1,
     "n_ctx": 1024,
-    "speculative": false,
-    "is_processing": false,
     "params": {
       "n_predict": -1,
       "seed": 4294967295,
@@ -1083,7 +1086,9 @@ By default, it is read-only. To make POST request to change global properties, y
       "min_keep": 0,
       "grammar": "",
       "samplers": [
+        "penalties",
         "dry",
+        "top_n_sigma",
         "top_k",
         "typ_p",
         "top_p",
@@ -1091,18 +1096,8 @@ By default, it is read-only. To make POST request to change global properties, y
         "xtc",
         "temperature"
       ],
-      "speculative.n_max": 16,
-      "speculative.n_min": 5,
-      "speculative.p_min": 0.8999999761581421,
+      "speculative.types": "none",
       "timings_per_token": false
-    },
-    "prompt": "",
-    "next_token": {
-      "has_next_token": true,
-      "has_new_line": false,
-      "n_remain": -1,
-      "n_decoded": 0,
-      "stopping_word": ""
     }
   },
   "total_slots": 1,
@@ -1114,18 +1109,25 @@ By default, it is read-only. To make POST request to change global properties, y
   },
   "media_marker": "<__media_YoNhud46VdDqbuFmKYEO9PY7A4ARzRfg__>",
   "build_info": "b(build number)-(build commit hash)",
-  "is_sleeping": false
+  "is_sleeping": false,
+  "endpoint_slots": true,
+  "endpoint_props": false,
+  "endpoint_metrics": false,
+  "endpoint_moe_cache": false,
+  "moe_cache": {"state": "disabled", "configured_mib": 0, "reclaimed_mib": 0}
 }
 ```
 
-- `default_generation_settings` - the default generation settings for the `/completion` endpoint, which has the same fields as the `generation_settings` response object from the `/completion` endpoint.
+- `default_generation_settings` - the default generation settings for the `/completion` endpoint: `params` has the same fields as the `generation_settings` response object from the `/completion` endpoint, `n_ctx` is the context size of a slot.
 - `total_slots` - the total number of slots for process requests (defined by `--parallel` option)
 - `voices` - the predefined voices of an audio generation model, to pass as `voice` to `/tts`. Only present when the model has some (e.g. LFM3-Audio, Pocket TTS without voice cloning)
 - `model_path` - the path to model file (same with `-m` argument)
 - `chat_template` - the model's original Jinja2 prompt template
 - `chat_template_caps` - capabilities of the chat template (see `common/jinja/caps.h` for more info), `reasoning_effort_levels` lists the `reasoning_effort` values the template renders distinctly, from lowest to highest, and `reasoning_effort_rejected` the ones it raises on, which are answered with a 400
 - `modalities` - the list of supported modalities
+- `media_marker` - the string that stands for one media file in a `prompt_string`, see [POST `/completion`](#post-completion-given-a-prompt-it-returns-the-predicted-completion). It changes at each server start
 - `is_sleeping` - sleeping status, see [Sleeping on idle](#sleeping-on-idle)
+- `endpoint_slots`, `endpoint_props`, `endpoint_metrics` - whether the server takes `GET /slots`, `POST /props` and `GET /metrics` requests
 - `endpoint_moe_cache` - whether the server takes `/moe-cache` requests (`--endpoint-moe-cache`)
 - `moe_cache` - state of the MoE expert cache, see [GET `/moe-cache`](#get-moe-cache-report-the-state-of-the-moe-expert-cache)
 
@@ -1200,12 +1202,30 @@ curl http://localhost:9931/moe-cache -H 'Content-Type: application/json' -d '{"a
 {"applied": true, "ok": true, "moe_cache": {"state": "released", "configured_mib": 8192, "reclaimed_mib": 8190}}
 ```
 
-- `ok`: `true` if the cache is now in the requested state, also if it was before the request. Check it, the HTTP status is 200 in both cases
+- `ok`: `true` if the cache is now in the requested state, also if it was before the request
 - `applied`: `false` only while the server sleeps. A `restore` is then accepted (`ok` is `true`), the state stays `released` and the cache comes back when the server wakes up. A `resize` is refused (`ok` is `false`)
+
+> [!IMPORTANT]
+> Check `ok`: the HTTP status is 200 also when the cache did not reach the requested state.
+
+| `action` | Effect | `ok` is `false` when |
+|---|---|---|
+| `release` | frees the device memory of the cache | there is no cache, or some experts are not in host memory |
+| `restore` | allocates it again, with the experts that it held | there is no cache, or it does not fit in the free device memory. The server then continues without it |
+| `resize` | changes the size to `size_mib` | there is no cache, some experts are not in host memory, the size is too small or does not fit (not checked while the cache is released), or the server sleeps. The old size then stays, or the state is `released` if it cannot be allocated again |
+| `save` | writes the `--moe-cache-file` (status 501 without one) | the cache has no experts to save, or the file cannot be written |
+
+<details>
+<summary>Release and restore in detail</summary>
 
 `release` fails if some experts are not in host memory, because only the cache can read them. `restore` fails if the cache does not fit in the free device memory. The server then continues without the cache, and you can try again later. A restored cache loads the experts that it held at the release, so the request takes longer than a release. Layers that the cache keeps in the compute buffer start empty and fill during generation. A cache that comes back when the server wakes up starts as after a server start.
 
 A release stays in effect when the server sleeps and wakes up: the server then loads the model without the cache. `--fit` uses the context size and the placement of the last load with the cache again, or smaller ones if these do not fit anymore. It does not reserve the memory of the cache, so a later `restore` can fail if another program uses it. Without a release, a wake-up allocates the cache again and needs its device memory.
+
+</details>
+
+<details>
+<summary>Resize in detail</summary>
 
 `resize` changes the size of the cache to `size_mib`, a whole number of MiB from 1:
 
@@ -1213,15 +1233,17 @@ A release stays in effect when the server sleeps and wakes up: the server then l
 curl http://localhost:9931/moe-cache -H 'Content-Type: application/json' -d '{"action": "resize", "size_mib": 4096}'
 ```
 
-The cache is allocated again and loads the experts that it held, as far as they fit. Running requests wait for that and then continue. `ok` is `false` if the server has no cache, if some experts are not in host memory, or if the size is too small or does not fit in the free device memory. The cache then keeps its old size. In the rare case that the old size cannot be allocated again either, the state is `released` and you can try a `restore` or a smaller size: check `moe_cache` in the response.
+The cache is allocated again and loads the experts that it held, as far as they fit, and a larger cache also the most used of the other experts. Running requests wait for that and then continue. `ok` is `false` if the server has no cache, if some experts are not in host memory, or if the size is too small or does not fit in the free device memory. The cache then keeps its old size. In the rare case that the old size cannot be allocated again either, the state is `released` and you can try a `restore` or a smaller size: check `moe_cache` in the response.
 
 A released cache stays released, and the next `restore` uses the new size. It accepts any size that is not too small, because the memory can be free later. Only the `restore` checks if the size fits, so it can fail after a `resize` with `ok: true`. Then resize to a smaller size and restore again.
 
 The new size stays in effect when the server sleeps and wakes up, but it is not kept for the next start: change `--moe-cache-mib` for that. With `--fit`, a wake-up reserves the memory of the new size, so the context size or the placement can change.
 
+</details>
+
 The compute buffers are not freed. With several GPUs and no `--tensor-split`, a restore splits the cache by the memory that is free at that time.
 
-`save` writes the file of `--moe-cache-file`, so that the next start loads the same experts (see [Keeping the experts for the next start](../../docs/moe-cache.md#keeping-the-experts-for-the-next-start)). The cache stays as it is. Without `--moe-cache-file` the request fails with status 501. `ok` is `false` if the cache was not used yet or the file cannot be written, an existing file is then kept. While the server sleeps, `ok` tells whether the file was written before it went to sleep. The server also writes the file when it stops or sleeps.
+`save` writes the file of `--moe-cache-file`, so that the next start loads the same experts (see [Keeping the experts for the next start](../../docs/moe-cache.md#keeping-the-experts-for-the-next-start)). The cache stays as it is. Without `--moe-cache-file` the request fails with status 501. `ok` is `false` if the cache has no experts to save or the file cannot be written, an existing file is then kept. While the server sleeps, `ok` tells whether the file was written before it went to sleep. The server also writes the file when it stops or sleeps, if it has processed a request since it loaded the model.
 
 In router mode, name the model: `"model"` in the POST body, or the `model` query parameter of `GET /moe-cache`. A model that is not loaded is loaded for the request, unless the query has `autoload=false` or the router runs with `--no-models-autoload`: the request then fails with status 400.
 
@@ -1275,6 +1297,8 @@ If query param `?fail_on_no_slot=1` is set, this endpoint will respond with stat
 
 **Response format**
 
+`next_token` is an array with one object. A slot that was not used yet has only `id`, `n_ctx`, `speculative` and `is_processing`. `n_prompt_tokens` is the number of tokens in the slot, and it includes the generated tokens. `n_prompt_tokens_cache` is the number of prompt tokens that were reused from the cache.
+
 <details>
 <summary>Example with 2 slots</summary>
 
@@ -1286,6 +1310,9 @@ If query param `?fail_on_no_slot=1` is set, this endpoint will respond with stat
     "n_ctx": 65536,
     "speculative": false,
     "is_processing": true,
+    "n_prompt_tokens": 5,
+    "n_prompt_tokens_processed": 5,
+    "n_prompt_tokens_cache": 0,
     "params": {
       "n_predict": -1,
       "seed": 4294967295,
@@ -1324,6 +1351,7 @@ If query param `?fail_on_no_slot=1` is set, this endpoint will respond with stat
       "samplers": [
         "penalties",
         "dry",
+        "top_n_sigma",
         "top_k",
         "typ_p",
         "top_p",
@@ -1331,19 +1359,19 @@ If query param `?fail_on_no_slot=1` is set, this endpoint will respond with stat
         "xtc",
         "temperature"
       ],
-      "speculative.n_max": 16,
-      "speculative.n_min": 0,
-      "speculative.p_min": 0.75,
+      "speculative.types": "none",
       "timings_per_token": false,
       "post_sampling_probs": false,
       "lora": []
     },
-    "next_token": {
-      "has_next_token": true,
-      "has_new_line": false,
-      "n_remain": -1,
-      "n_decoded": 0
-    }
+    "next_token": [
+      {
+        "has_next_token": true,
+        "has_new_line": false,
+        "n_remain": -1,
+        "n_decoded": 0
+      }
+    ]
   },
   {
     "id": 1,
@@ -1351,6 +1379,9 @@ If query param `?fail_on_no_slot=1` is set, this endpoint will respond with stat
     "n_ctx": 65536,
     "speculative": false,
     "is_processing": true,
+    "n_prompt_tokens": 140,
+    "n_prompt_tokens_processed": 5,
+    "n_prompt_tokens_cache": 0,
     "params": {
       "n_predict": -1,
       "seed": 4294967295,
@@ -1389,6 +1420,7 @@ If query param `?fail_on_no_slot=1` is set, this endpoint will respond with stat
       "samplers": [
         "penalties",
         "dry",
+        "top_n_sigma",
         "top_k",
         "typ_p",
         "top_p",
@@ -1396,19 +1428,19 @@ If query param `?fail_on_no_slot=1` is set, this endpoint will respond with stat
         "xtc",
         "temperature"
       ],
-      "speculative.n_max": 16,
-      "speculative.n_min": 0,
-      "speculative.p_min": 0.75,
+      "speculative.types": "none",
       "timings_per_token": false,
       "post_sampling_probs": false,
       "lora": []
     },
-    "next_token": {
-      "has_next_token": true,
-      "has_new_line": true,
-      "n_remain": -1,
-      "n_decoded": 136
-    }
+    "next_token": [
+      {
+        "has_next_token": true,
+        "has_new_line": true,
+        "n_remain": -1,
+        "n_decoded": 136
+      }
+    ]
   }
 ]
 ```
@@ -1425,7 +1457,8 @@ In *router mode* the query param `?model={model_id}` has to be set. This endpoin
 
 | Metric | Type | Description |
 | ------ | ---------------------- | ----------- |
-| `llamacpp:prompt_tokens_total` | Counter | Number of prompt tokens processed. |
+| `llamacpp:prompt_tokens_total` | Counter | Number of prompt tokens processed, without cached tokens. |
+| `llamacpp:prompt_tokens_cached_total` | Counter | Number of prompt tokens reused from the cache. |
 | `llamacpp:prompt_seconds_total` | Counter | Prompt process time in seconds. |
 | `llamacpp:prompt_tokens_seconds` | Gauge | Average prompt throughput in tokens/s. |
 | `llamacpp:tokens_predicted_total` | Counter | Number of generation tokens processed. |
@@ -1436,6 +1469,8 @@ In *router mode* the query param `?model={model_id}` has to be set. This endpoin
 | `llamacpp:n_tokens_max` | Counter | High watermark of the context size observed. |
 | `llamacpp:n_decode_total` | Counter | Total Number of llama_decode() calls. |
 | `llamacpp:n_busy_slots_per_decode` | Gauge | Average number of busy slots per llama_decode() call. |
+| `llamacpp:kv_preemptions_total` | Counter | Number of requests paused because the KV cache was full, they are recomputed later. |
+| `llamacpp:kv_preempted_tokens_total` | Counter | Number of tokens that these pauses removed from the KV cache, they must be recomputed. |
 | `llamacpp:spec_decode_num_draft_tokens_total` | Counter | Total draft tokens generated (0 when spec-decode is off). |
 | `llamacpp:spec_decode_num_accepted_tokens_total` | Counter | Total draft tokens accepted by the target model (0 when spec-decode is off). |
 | `llamacpp:spec_decode_num_drafts_total` | Counter | Total speculative decoding verification steps (0 when spec-decode is off). |
@@ -1859,6 +1894,30 @@ Tools go into the system prompt with the chat template, and the tool calls are p
 Full duplex models, like Hibiki (French to English speech translation), speak while they listen on the same endpoint. There are no turns: the first `input_audio_buffer.append` opens a response, then every 80 ms of input audio gives 80 ms of output audio (`response.output_audio.delta`) and the text of the translation (`response.output_text.delta`). `response.cancel` ends the response with `response.done`, the next audio opens another one. Audio input and output are PCM16 mono, as for a realtime conversation.
 
 The model attends to the last 120 s of the stream, so the context of each slot only needs to hold that window (1500 frames for Hibiki, `-c` divided by `-np`). The model is trained on streams no longer than its window, so once the window is full the first frames of the stream stay in context and the oldest frames after them are dropped, 20 s at a time. This keeps Hibiki-1B going on long streams; Hibiki-2B still degrades after about 2 minutes, as the reference implementation does, cancel the response between long segments of speech. `input_audio_buffer.commit`, `conversation.item.create` and `response.create` are rejected. The text and the audio are sampled with the settings of the model, the text settings can be overridden with the server sampling options.
+
+### POST `/v1/audio/transcriptions`: OpenAI-compatible Transcriptions API
+
+Transcribes an audio file, for models with audio input. The request is `multipart/form-data`.
+
+*Options:*
+
+`file`: (Required) The audio file.
+
+`language`: The language of the audio.
+
+`prompt`: Replaces the default instruction (`Transcribe audio to text`), or gives context to the models that take one.
+
+`response_format`: Only `json`, the default.
+
+`stream`, `temperature`, `max_tokens`: As in `/v1/chat/completions`.
+
+*Examples:*
+
+```shell
+curl http://127.0.0.1:9931/v1/audio/transcriptions \
+    -F file=@audio.wav \
+    -F language=en
+```
 
 ### POST `/v1/audio/speech`: OpenAI-compatible Speech API
 
@@ -2354,7 +2413,7 @@ models_directory
 You may also specify default arguments that will be passed to every model instance:
 
 ```sh
-llama-server -ctx 8192 -n 1024 -np 2
+llama-server -c 8192 -n 1024 -np 2
 ```
 
 Note: model instances inherit both command line arguments and environment variables from the router server.
@@ -2493,7 +2552,7 @@ Listing all models in cache. The model metadata will also include a field to ind
     "path": "/Users/REDACTED/Library/Caches/llama.cpp/ggml-org_gemma-3-4b-it-GGUF_gemma-3-4b-it-Q4_K_M.gguf",
     "status": {
       "value": "loaded",
-      "args": ["llama-server", "-ctx", "4096"]
+      "args": ["llama-server", "-c", "4096"]
     },
     "architecture": {
       "input_modalities": [
@@ -2558,14 +2617,14 @@ The `status` object can be:
 ```json
 "status": {
   "value": "loading",
-  "args": ["llama-server", "-ctx", "4096"]
+  "args": ["llama-server", "-c", "4096"]
 }
 ```
 
 ```json
 "status": {
   "value": "unloaded",
-  "args": ["llama-server", "-ctx", "4096"],
+  "args": ["llama-server", "-c", "4096"],
   "failed": true,
   "exit_code": 1
 }
@@ -2574,14 +2633,14 @@ The `status` object can be:
 ```json
 "status": {
   "value": "loaded",
-  "args": ["llama-server", "-ctx", "4096"]
+  "args": ["llama-server", "-c", "4096"]
 }
 ```
 
 ```json
 "status": {
   "value": "sleeping",
-  "args": ["llama-server", "-ctx", "4096"]
+  "args": ["llama-server", "-c", "4096"]
 }
 ```
 
@@ -2674,6 +2733,7 @@ This endpoint is also available in single-model mode (`-m`, `-hf`, ...), where i
 Example events:
 
 ```js
+// router only, sent once when the process of the model is started; all later changes are "status_change"
 {
   "model": "...",
   "event": "model_status",
@@ -2696,7 +2756,7 @@ Example events:
 
 {
   "model": "...",
-  "event": "model_status",
+  "event": "status_change",
   "data": {
     "status": "loading",
     "progress": {
@@ -2712,7 +2772,7 @@ Example events:
 
 {
   "model": "...",
-  "event": "model_status",
+  "event": "status_change",
   "data": {
     "status": "loaded",
     "info": {
@@ -2724,9 +2784,18 @@ Example events:
 
 {
   "model": "...",
-  "event": "model_status",
+  "event": "status_change",
   "data": {
     "status": "sleeping"
+  }
+}
+
+{
+  "model": "...",
+  "event": "status_change",
+  "data": {
+    "status": "unloaded",
+    "exit_code": 0
   }
 }
 
@@ -2922,39 +2991,6 @@ Example of an error:
 }
 ```
 
-## Sleeping on Idle
-
-The server supports an automatic sleep mode that activates after a specified period of inactivity (no incoming tasks). This feature, introduced in [PR #18228](https://github.com/ggml-org/llama.cpp/pull/18228), can be enabled using the `--sleep-idle-seconds` command-line argument. It works seamlessly in both single-model and multi-model configurations.
-
-When the server enters sleep mode, the model and its associated memory (including the KV cache) are unloaded from RAM to conserve resources. Any new incoming task will automatically trigger the model to reload.
-
-The sleeping status can be retrieved from the `GET /props` endpoint (or `/props?model=(model_name)` in router mode).
-
-Note that the following endpoints are exempt from being considered as incoming tasks. They do not trigger model reloading and do not reset the idle timer:
-- `GET /health`
-- `GET /props`
-- `GET /models`
-- `GET /metrics`
-
-## More examples
-
-### Interactive mode
-
-Check the sample in `chat.mjs`.
-Run with NodeJS version 16 or later:
-
-```sh
-node chat.mjs
-```
-
-Another sample in `chat.sh`.
-Requires [bash](https://www.gnu.org/software/bash/), [curl](https://curl.se) and [jq](https://jqlang.github.io/jq/).
-Run with bash:
-
-```sh
-bash chat.sh
-```
-
 Apart from error types supported by OAI, we also have custom types that are specific to functionalities of llama.cpp:
 
 **When /metrics or /slots endpoint is disabled**
@@ -2980,6 +3016,25 @@ Apart from error types supported by OAI, we also have custom types that are spec
     }
 }
 ```
+
+## Sleeping on Idle
+
+The server supports an automatic sleep mode that activates after a specified period of inactivity (no incoming tasks). This feature, introduced in [PR #18228](https://github.com/ggml-org/llama.cpp/pull/18228), can be enabled using the `--sleep-idle-seconds` command-line argument. It works seamlessly in both single-model and multi-model configurations.
+
+When the server enters sleep mode, the model and its associated memory (including the KV cache) are unloaded from RAM to conserve resources. Any new incoming task will automatically trigger the model to reload.
+
+The sleeping status can be retrieved from the `GET /props` endpoint (or `/props?model=(model_name)` in router mode).
+
+Note that the following endpoints are exempt from being considered as incoming tasks. They do not trigger model reloading and do not reset the idle timer:
+- `GET /health`
+- `GET /props`
+- `GET /models`
+- `GET /metrics`
+- `GET /moe-cache`
+
+`POST /moe-cache` does not wake up a sleeping server either, but it resets the idle timer of a server that is awake.
+
+## More examples
 
 ### Custom default Llama Chat preferences
 

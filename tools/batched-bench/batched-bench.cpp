@@ -247,7 +247,7 @@ int llama_batched_bench(int argc, char ** argv) {
 
     llama_backend_free();
 
-    // the logger is not flushed at exit
+    // the logger is not flushed at exit on Windows
     common_log_flush(common_log_main());
 
     return 0;

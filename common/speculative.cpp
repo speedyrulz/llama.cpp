@@ -2907,7 +2907,9 @@ struct common_speculative_impl_ngram_cache : public common_speculative_impl {
         }
 
         SPC_INF("saving dynamic lookup cache at %s\n", params.lookup_cache_dynamic.c_str());
-        common_ngram_cache_save(dynamic_cache, params.lookup_cache_dynamic);
+        if (!common_ngram_cache_save(dynamic_cache, params.lookup_cache_dynamic)) {
+            SPC_ERR("failed to write dynamic lookup cache: %s\n", params.lookup_cache_dynamic.c_str());
+        }
     }
 
     void begin(llama_seq_id seq_id, const llama_tokens & /*prompt*/) override {

@@ -12,6 +12,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import shlex
 import signal
 import socket
@@ -485,9 +486,9 @@ def expert_mib(path, shards=()):
 
 # server runs
 
-def http(port, endpoint, body=None, timeout=3600):
+def http(port, endpoint, body=None, timeout=3600, api_key=""):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{endpoint}", data=json.dumps(body).encode() if body else None,
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read())
 
@@ -527,8 +528,14 @@ def run_server(cmd, out, mib, share, n_predict, seed, label, warm, trace=True):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         args = cmd + ["--host", "127.0.0.1", "--port", str(port), "-lv", "4", "--moe-cache-mib", str(mib), "--moe-cache-cpu-share", str(share)]
+        # added to the keys of the command, which can also come from a file or the environment
+        api_key = secrets.token_hex(16)
+        args += ["--api-key", api_key]
+        # the file must not get the experts of the test prompt
+        if "--moe-cache-file" in cmd:
+            args += ["--moe-cache-file", ""]
         timings: list = []
-        env = {k: v for k, v in os.environ.items() if k != "LLAMA_MOE_CACHE_TRACE"}  # the trace turns off the lookup within the graph
+        env = {k: v for k, v in os.environ.items() if k not in ("LLAMA_MOE_CACHE_TRACE", "LLAMA_ARG_MOE_CACHE_FILE")}  # the trace turns off the lookup within the graph
         if trace:
             env["LLAMA_MOE_CACHE_TRACE"] = base + ".trace"
         for attempt in range(2):
@@ -544,9 +551,9 @@ def run_server(cmd, out, mib, share, n_predict, seed, label, warm, trace=True):
                     except OSError:
                         pass
                     time.sleep(1)
-                n = min(n_predict, http(port, "/props")["default_generation_settings"]["n_ctx"] - 256)
+                n = min(n_predict, http(port, "/props", api_key=api_key)["default_generation_settings"]["n_ctx"] - 256)
                 timings = [http(port, "/completion", {"prompt": PROMPT, "n_predict": n, "ignore_eos": True, "cache_prompt": False,
-                                                      "temperature": 0.8, "top_p": 0.95, "seed": seed + k})["timings"] for k in (0, 1)]
+                                                      "temperature": 0.8, "top_p": 0.95, "seed": seed + k}, api_key=api_key)["timings"] for k in (0, 1)]
             finally:
                 try:
                     proc.send_signal(STOP_SIGNAL)

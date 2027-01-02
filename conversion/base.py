@@ -175,6 +175,9 @@ class ModelBase:
     mtp_only: bool = False
     no_mtp: bool = False
 
+    # weight files that the index names can be missing
+    weights_optional: bool = False
+
     # a single ComfyUI weights file to read instead of the files in dir_model; set by main() before instantiation
     weights_file: Path | None = None
     weights_file_indexed: bool = False
@@ -357,6 +360,9 @@ class ModelBase:
             weight_map = {}
 
         missing_parts = [p for p in part_names if not (self.dir_model / p).is_file()]
+        if missing_parts and self.weights_optional:
+            logger.info(f"gguf: no weights loaded, missing model files: {missing_parts}")
+            return {}
         if missing_parts:
             raise ValueError(f"Missing or incomplete model files: {missing_parts}")
 
@@ -1602,7 +1608,13 @@ class ModelBase:
     def _repack_nvfp4(self, name: str, weight: Tensor, scale: Tensor, scale2: Tensor, input_scale: Tensor):
         new_name = self.map_tensor_name(name)
 
-        raw, shape = self._nvfp4_pack(weight, scale)
+        # pack at write time, so only the tensor being written is in memory
+        shape = [weight.shape[0], scale.shape[1] * 16]
+        raw = gguf.LazyNumpyTensor(
+            meta=gguf.LazyNumpyTensor.meta_with_dtype_and_shape(np.uint8, gguf.quant_shape_to_byte_shape(shape, gguf.GGMLQuantizationType.NVFP4)),
+            args=(weight, scale),
+            func=lambda w, s: self._nvfp4_pack(w, s)[0],
+        )
         logger.info(f"Repacked {new_name} with shape {shape} and quantization NVFP4")
         self.gguf_writer.add_tensor(new_name, raw, raw_dtype=gguf.GGMLQuantizationType.NVFP4)
         self._tag_prec_a4(name, new_name)
@@ -1641,8 +1653,6 @@ class ModelBase:
 
             if scale2_name not in self.model_tensors:
                 raise ValueError(f"Cannot convert NVFP4 weight {name!r}: source weight scale is missing ({scale2_name!r})")
-            weight = LazyTorchTensor.to_eager(weight)
-            scale = LazyTorchTensor.to_eager(scale)
             scale2 = LazyTorchTensor.to_eager(self.model_tensors[scale2_name]())
             input_scale = LazyTorchTensor.to_eager(self.model_tensors.get(input_scale_name, lambda: torch.tensor(1.0))())
 
@@ -1662,7 +1672,7 @@ class ModelBase:
                 bid = int(bid_m.group(1)) if bid_m else 0
                 key = (bid, proj_type)
 
-                raw, shape = self._nvfp4_pack(weight, scale)
+                raw, shape = self._nvfp4_pack(LazyTorchTensor.to_eager(weight), LazyTorchTensor.to_eager(scale))
 
                 if key not in expert_blocks:
                     expert_blocks[key] = []

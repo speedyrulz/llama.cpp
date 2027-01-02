@@ -220,16 +220,44 @@ static void test_fewer_slots(std::mt19937 & rng, int32_t n_slots) {
     run({ &dst }, rng, 100, true);
 }
 
-static void test_more_slots(std::mt19937 & rng) {
+static void test_more_slots(std::mt19937 & rng, int n_steps) {
     const std::vector<int32_t> ils = { 0, 1, 2, 3 };
     test_cache src(4, ils, 24);
-    run({ &src }, rng, 100, false);
+    run({ &src }, rng, n_steps, false);
 
     llama_moe_cache_snapshot snap;
     src.lru.save(snap, src.ils);
     test_cache dst(4, ils, 40);
     dst.check_refilled(dst.lru.refill(snap, dst.ils));
-    CHECK(dst.lists() == src.lists());
+
+    // the cached experts stay, and the most used of the others are added
+    const std::vector<int32_t> old  = src.keys();
+    const std::vector<int32_t> keys = dst.keys();
+    CHECK(std::includes(keys.begin(), keys.end(), old.begin(), old.end()));
+    const moe_cache_lru & lru = src.lru;
+    int32_t n_used_experts = 0;
+    float   min_added      = INFINITY;
+    float   max_left       = 0.0f;
+    for (int32_t key = 0; key < 4*n_expert; ++key) {
+        if (lru.last_use[key] < 0) {
+            CHECK(!std::binary_search(keys.begin(), keys.end(), key));
+            continue;
+        }
+        n_used_experts++;
+        const float crf = lru.crf[key]*moe_cache_lru::decay(lru.clock[lru.key_layer(key)] - lru.last_use[key]);
+        if (!std::binary_search(keys.begin(), keys.end(), key)) {
+            max_left = std::max(max_left, crf);
+        } else if (!std::binary_search(old.begin(), old.end(), key)) {
+            min_added = std::min(min_added, crf);
+        }
+    }
+    CHECK(min_added >= max_left);
+    CHECK(dst.lru.n_filled == std::min(n_used_experts, 40));
+    for (const auto & list : dst.lists()) {
+        for (size_t i = 1; i < list.size(); ++i) {
+            CHECK(snap.age({ lru.key_layer(list[i - 1]), lru.key_expert(list[i - 1]) }) >= snap.age({ lru.key_layer(list[i]), lru.key_expert(list[i]) }));
+        }
+    }
 
     // the misses take the empty slots first
     while (dst.lru.n_filled < dst.lru.n_slots) {
@@ -482,7 +510,8 @@ int main() {
         for (int32_t n_slots : { 39, 25, 13 }) {
             test_fewer_slots(rng, n_slots);
         }
-        test_more_slots(rng);
+        test_more_slots(rng, 100);
+        test_more_slots(rng, 2); // mostly fewer used experts than slots
         test_other_groups(rng);
         test_empty(rng);
     }

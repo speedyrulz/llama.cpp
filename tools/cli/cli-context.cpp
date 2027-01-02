@@ -79,6 +79,20 @@ static std::string format_error_message(const std::string & err) {
     return err;
 }
 
+static bool read_file(const std::string & fname, std::string & content) {
+    // an ifstream can open a directory, and then throws on the first read
+    std::error_code ec;
+    if (std::filesystem::is_directory(fname, ec)) {
+        return false;
+    }
+    std::ifstream file(fname, std::ios::binary);
+    if (!file) {
+        return false;
+    }
+    content.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    return true;
+}
+
 static std::string media_type_from_ext(const std::string & fname) {
     std::string ext = std::filesystem::path(fname).extension().string();
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
@@ -304,11 +318,10 @@ void cli_context::push_user_message(const std::string & text) {
 }
 
 bool cli_context::stage_media_file(const std::string & fname, const std::string & type) {
-    std::ifstream file(fname, std::ios::binary);
-    if (!file) {
+    std::string data;
+    if (!read_file(fname, data)) {
         return false;
     }
-    std::string data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     std::string encoded = base64::encode(data);
 
     if (type == "audio") {
@@ -461,12 +474,11 @@ int cli_context::run() {
     std::string cur_msg;
 
     auto add_text_file = [&](const std::string & fname) -> bool {
-        std::ifstream file(fname, std::ios::binary);
-        if (!file) {
+        std::string content;
+        if (!read_file(fname, content)) {
             ui::show_error(string_format("file does not exist or cannot be opened: '%s'", fname.c_str()));
             return false;
         }
-        std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         cur_msg += "--- File: ";
         cur_msg += fname;
         cur_msg += " ---\n";
@@ -487,7 +499,7 @@ int cli_context::run() {
                 for (auto & fname : params.image) {
                     if (!stage_media_file(fname, media_type_from_ext(fname))) {
                         ui::show_error(string_format("file does not exist or cannot be opened: '%s'", fname.c_str()));
-                        break;
+                        return 1;
                     }
                     ui::show_message(string_format("Loaded media from '%s'", fname.c_str()));
                 }
@@ -518,6 +530,7 @@ int cli_context::run() {
         }
 
         bool add_user_msg = true;
+        json regen_msg; // the message that /regen replaces
 
         // process commands
         if (string_starts_with(buffer, "/exit")) {
@@ -525,6 +538,7 @@ int cli_context::run() {
         } else if (string_starts_with(buffer, "/regen")) {
             if (impl->messages.size() >= 2) {
                 size_t last_idx = impl->messages.size() - 1;
+                regen_msg = impl->messages.at(last_idx);
                 impl->messages.erase(last_idx);
                 add_user_msg = false;
             } else {
@@ -554,8 +568,9 @@ int cli_context::run() {
             continue;
         } else if (string_starts_with(buffer, "/read ")) {
             std::string fname = string_strip(buffer.substr(6));
-            add_text_file(fname);
-            write_output_file(string_format("User: Added text file: %s\n", fname.c_str()));
+            if (add_text_file(fname)) {
+                write_output_file(string_format("User: Added text file: %s\n", fname.c_str()));
+            }
             continue;
         } else if (string_starts_with(buffer, "/glob ")) {
             std::error_code ec;
@@ -626,7 +641,20 @@ int cli_context::run() {
 
         cli_timings timings;
         generated_content content;
-        generate_completion(content, timings);
+        const bool ok = generate_completion(content, timings);
+
+        if (!ok && content.content.empty() && content.reasoning.empty()) {
+            if (params.single_turn) {
+                return 1;
+            }
+            // restore the history, or the next messages can fail for the same reason
+            if (add_user_msg) {
+                impl->messages.erase(impl->messages.size() - 1);
+            } else {
+                impl->messages.push_back(std::move(regen_msg));
+            }
+            continue;
+        }
 
         json assistant_msg = {
             {"role",    "assistant"},
@@ -661,6 +689,9 @@ int cli_context::run() {
         }
 
         if (params.single_turn) {
+            if (!ok) {
+                return 1;
+            }
             break;
         }
     }

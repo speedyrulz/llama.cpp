@@ -4671,6 +4671,8 @@ struct ggml_tensor * ggml_im2col_back(
         int                   d0,
         int                   d1,
         bool                  is_2D) {
+    GGML_ASSERT(a->ne[0] == (is_2D ? ne[2]*b->ne[1] : ne[1])*b->ne[0]);
+
     struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
     int32_t params[] = { s0, s1, p0, p1, d0, d1, (is_2D ? 1 : 0) };
     ggml_set_op_params(result, params, sizeof(params));
@@ -7341,12 +7343,14 @@ static void ggml_compute_backward(
                 axb[axis1] = 1;
                 axb[axis2] = 2;
                 axb[axis3] = 3;
-                ggml_add_or_set(ctx, cgraph, isrc0, ggml_permute(ctx, grad, axb[0], axb[1], axb[2], axb[3]));
+                struct ggml_tensor * grad_perm = ggml_permute(ctx, grad, axb[0], axb[1], axb[2], axb[3]);
+                // the gradients of other ops need a contiguous grad
+                ggml_add_or_set(ctx, cgraph, isrc0, ggml_is_contiguous(grad_perm) ? grad_perm : ggml_cont(ctx, grad_perm));
             }
         } break;
         case GGML_OP_TRANSPOSE: {
             if (src0_needs_grads) {
-                ggml_add_or_set(ctx, cgraph, isrc0, ggml_transpose(ctx, grad));
+                ggml_add_or_set(ctx, cgraph, isrc0, ggml_cont(ctx, ggml_transpose(ctx, grad)));
             }
         } break;
         case GGML_OP_GET_ROWS: {
@@ -7397,6 +7401,10 @@ static void ggml_compute_backward(
                     ggml_rope_multi_back(ctx, grad, src1, src2, n_dims, sections,
                         mode, n_ctx_orig, freq_base, freq_scale, ext_factor, attn_factor, beta_fast, beta_slow);
                 ggml_rope_set_truncate(rope_back, ggml_rope_get_truncate(tensor));
+                const int n_offs = ggml_get_op_params_i32(tensor, 15);
+                if (n_offs != 0) {
+                    ggml_rope_set_offset(rope_back, n_offs);
+                }
                 ggml_add_or_set(ctx, cgraph, isrc0, rope_back);
             }
             GGML_ASSERT((!src2 || !src2_needs_grads) && "gradients for freq factors not implemented");

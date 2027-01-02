@@ -254,19 +254,17 @@
 			</div>
 
 			{#if stats}
-				<div class="border-b border-divider py-2.5">
-					<div class="flex items-center gap-3">
-						<dt class="text-body-sm text-muted-foreground" id="{uid}-experts">
-							{MOE_CACHE_LABELS.EXPERTS}
-						</dt>
+				<div class="flex flex-wrap items-center gap-x-3 border-b border-divider py-2.5">
+					<dt class="text-body-sm text-muted-foreground" id="{uid}-experts">
+						{MOE_CACHE_LABELS.EXPERTS}
+					</dt>
 
-						<dd class="ml-auto text-body-sm tabular-nums">
-							{MOE_CACHE_EXPERTS_LABEL(formatNumber(stats.slots_used), formatNumber(stats.slots))}
-						</dd>
-					</div>
+					<dd class="ml-auto text-body-sm tabular-nums">
+						{MOE_CACHE_EXPERTS_LABEL(formatNumber(stats.slots_used), formatNumber(stats.slots))}
+					</dd>
 
 					{#if stats.slots > 0}
-						<dd class="flex pt-2">
+						<dd class="flex w-full pt-2">
 							<meter
 								aria-labelledby="{uid}-experts"
 								class="moe-cache-meter h-1 w-full"

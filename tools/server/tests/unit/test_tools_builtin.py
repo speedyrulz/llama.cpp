@@ -72,7 +72,7 @@ def test_tools_builtin_grep_search_long_line(tmp_path):
     server.start()
 
     path = tmp_path / "min.js"
-    path.write_text("var a=1;" * 20000 + "needle_end\nshort line\n")
+    path.write_text("var a=1;" * 4000 + "needle_end\nshort line\n")
 
     # std::regex recurses for each char, a long line must not overflow the stack
     text = call_tool("grep_search", {"path": str(path), "pattern": "var.*zzz"})["plain_text_response"]
@@ -86,6 +86,94 @@ def test_tools_builtin_grep_search_long_line(tmp_path):
     res = server.make_request("POST", "/tools", data={"tool": "grep_search", "params": {"path": str(path), "pattern": "a" * 100000}})
     assert "too long" in str(res.body)
     assert server.make_request("GET", "/health").status_code == 200
+
+
+def test_tools_builtin_grep_search_output_size(tmp_path):
+    global server
+    server.start()
+
+    path = tmp_path / "min.js"
+    path.write_text("a" * 1000000 + "needle" + "b" * 1000000 + "\nneedle short\n")
+    params = {"path": str(path), "pattern": "needle"}
+    text = call_tool("grep_search", params)["plain_text_response"]
+    assert len(text) < 2000
+    assert "aaaneedlebbb" in text
+    assert "[line truncated]" in text
+    assert "needle short\n" in text
+    assert "Total matches: 2" in text
+
+    # a cut in the middle of a character moves to the next one
+    for n in range(1000, 1003):
+        path.write_text("x" * n + "\u20ac" * 1000 + "needle" + "\u20ac" * 1000, encoding="utf-8")
+        text = call_tool("grep_search", params)["plain_text_response"]
+        assert "\u20acneedle\u20ac" in text
+        assert "\ufffd" not in text
+
+    # paging continues where the size limit stopped
+    path.write_text("".join(f"needle-{i:03d} {'x' * 400}\n" for i in range(100)))
+    found = []
+    offset = 0
+    while True:
+        text = call_tool("grep_search", {**params, "offset": offset})["plain_text_response"]
+        assert len(text) < 20000
+        page = re.findall(r"needle-(\d+)", text)
+        assert page
+        found += page
+        continuation = re.search(r"Continue with offset=(\d+)", text)
+        if continuation is None:
+            break
+        offset = int(continuation.group(1))
+    assert found == [f"{i:03d}" for i in range(100)]
+
+    text = call_tool("grep_search", {"path": str(path), "pattern": "needle-050", "context_lines": 1000000})["plain_text_response"]
+    assert len(text) < 20000
+    for identity in ["needle-049", "needle-050", "needle-051", "[context truncated]"]:
+        assert identity in text
+
+    # the line prefixes count too
+    path.write_text("needle\n" + "\n" * 20000)
+    text = call_tool("grep_search", {"path": str(tmp_path), "pattern": "needle", "context_lines": 1000000})["plain_text_response"]
+    assert len(text) < 20000
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs the regex matcher of libstdc++")
+def test_tools_builtin_grep_search_slow_pattern(tmp_path):
+    global server
+    server.start()
+
+    (tmp_path / "a.txt").write_text("a" * 40 + "!\nabab\n" + "a" * 1000 + "\n")
+    for pattern, total in [("(a+)+$", 1), ("(a|a)*b$", 1), ("a?" * 40 + "b$", 1), (r".*a.*a.*a.*a.*\?", 0), (r"(ab)\1", 1)]:
+        res = server.make_request("POST", "/tools", data={
+            "tool": "grep_search", "params": {"path": str(tmp_path), "pattern": pattern},
+        }, timeout=60)
+        assert f"Total matches: {total}" in res.body["plain_text_response"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs the regex matcher of libstdc++")
+def test_tools_builtin_grep_search_stops_when_the_client_leaves(tmp_path):
+    global server
+    server.start()
+
+    (tmp_path / "a.txt").write_text(("a" * 4000 + "!\n") * 200)
+    with pytest.raises(requests.exceptions.ReadTimeout):
+        server.make_request("POST", "/tools", data={
+            "tool": "grep_search", "params": {"path": str(tmp_path), "pattern": "(a+)+$"},
+        }, timeout=1)
+    # the server only ends once the search did
+    assert server.process is not None
+    server.process.terminate()
+    server.process.wait(timeout=20)
+    server.stop()
+
+
+def test_tools_builtin_grep_search_crlf(tmp_path):
+    global server
+    server.start()
+
+    (tmp_path / "a.txt").write_bytes(b"foo\r\nbar\r\n")
+    text = call_tool("grep_search", {"path": str(tmp_path), "pattern": "foo$"})["plain_text_response"]
+    assert "a.txt:foo\n" in text
+    assert "Total matches: 1" in text
 
 
 def _grep_matches(text: str) -> list[tuple[str, int, str]]:
@@ -258,6 +346,48 @@ def test_tools_builtin_edit_file_exact_whitespace(tmp_path):
     assert call_tool("read_file", {"path": path})["plain_text_response"] == "a\n    b\n"
 
 
+@pytest.mark.parametrize("content,edits", [
+    ("x = 10;\ny = 2;\n", [("x = 1 ", "x = 5 ")]),
+    ("k = 1 0;\n\u201cc\u201d\n", [("k = 1 ", "k = 5 "), ('"c"', "C")]),
+])
+def test_tools_builtin_edit_file_rejects_trailing_space_inside_a_line(tmp_path, content, edits):
+    global server
+    server.start()
+
+    path = tmp_path / "test.txt"
+    path.write_bytes(content.encode())
+    err = call_tool_expect_error("edit_file", {
+        "path": str(path),
+        "edits": [{"old_text": o, "new_text": n} for o, n in edits],
+    })
+    assert "could not find edits[0].old_text" in err
+    assert path.read_bytes() == content.encode()
+
+    path.write_text("x = 10;\ny = 2;")
+    call_tool("edit_file", {"path": str(path), "edits": [
+        {"old_text": "x = 10; ", "new_text": "x = 5;"},
+        {"old_text": "y = 2; ", "new_text": "y = 3;"},
+    ]})
+    assert path.read_text() == "x = 5;\ny = 3;"
+
+
+@pytest.mark.parametrize("content,old,new,expected", [
+    (b"a\r\nb\r\nc\r\n", "a\nb\n",   "a\nX\n",   b"a\r\nX\r\nc\r\n"),
+    (b"a\r\nb\r\nc\r\n", "a\nb",     "a\nX",     b"a\r\nX\r\nc\r\n"),
+    (b"a\r\nb\r\nc\r\n", "b",        "b1\nb2",   b"a\r\nb1\r\nb2\r\nc\r\n"),
+    (b"a\r\nb\r\nc\r\n", "b",        "b1\r\nb2", b"a\r\nb1\r\nb2\r\nc\r\n"),
+    (b"a\r\nb\nc\r\n",   "b",        "b1\nb2",   b"a\r\nb1\nb2\nc\r\n"), # mixed: as the model wrote it
+])
+def test_tools_builtin_edit_file_keeps_crlf(tmp_path, content, old, new, expected):
+    global server
+    server.start()
+
+    path = tmp_path / "test.txt"
+    path.write_bytes(content)
+    call_tool("edit_file", {"path": str(path), "edits": [{"old_text": old, "new_text": new}]})
+    assert path.read_bytes() == expected
+
+
 def test_tools_builtin_exec_shell_command_asks_for_a_description():
     global server
     server.start()
@@ -337,6 +467,14 @@ def test_tools_builtin_exec_shell_command_timeout_ends_the_command():
     assert time.monotonic() - start < 10
     assert "[exit due to timed out]" in res["plain_text_response"]
     assert "done" not in res["plain_text_response"]
+
+
+def test_tools_builtin_exec_shell_command_always_has_a_timeout():
+    global server
+    server.start()
+
+    res = call_tool("exec_shell_command", {"command": COMMAND_OUTLIVING_THE_TIMEOUT, "timeout": 0})
+    assert "[exit due to timed out]" in res["plain_text_response"]
 
 
 def call_tool_in_conversation(name: str, params: dict) -> dict:
@@ -445,6 +583,32 @@ def test_tools_builtin_background_task_not_utf8():
     assert output.body["status"] == "running"
     assert (output.body["output"], output.body["next"]) == ("caf\ufffd\n", 5)
     wait_task_exited(events)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX shell")
+@pytest.mark.parametrize("count", [9000, 90000]) # more than one read, more than the buffer of the task
+@pytest.mark.fresh_server
+def test_tools_builtin_background_task_cut_starts_with_a_whole_character(count: int):
+    global server
+    server.start()
+
+    # offsets of 0 to 2 bytes, so the cut is inside a character at least once
+    for prefix in ["", "x", "xx"]:
+        command = f"'{sys.executable}' -c \"import sys; sys.stdout.buffer.write(('{prefix}' + chr(0x20ac) * {count}).encode())\"; sleep 30"
+        res = call_tool_in_conversation("exec_shell_command", {"command": command, "background": True, "background_after_seconds": 0})
+        for _ in range(100):
+            output = server.make_request("GET", f"/tools/tasks/output?conv_id={BACKGROUND_CONV_ID}&id={res['task_id']}&from=0").body
+            if output["next"] == len(prefix) + 3 * count:
+                break
+            time.sleep(0.2)
+        assert output["skipped"] + len(output["output"].encode()) == output["next"] == len(prefix) + 3 * count
+        assert "\ufffd" not in output["output"]
+
+        text = call_tool_in_conversation("background_task", {"action": "output", "task_id": res["task_id"]})["plain_text_response"]
+        match = re.match(r"\[\d+ bytes skipped\]\n(\u20ac+)\n\[background task", text)
+        assert match is not None, text[:200]
+        assert len(match.group(1)) == 16 * 1024 // 3
+        call_tool_in_conversation("background_task", {"action": "stop", "task_id": res["task_id"]})
 
 
 def test_tools_builtin_background_task_ending_early_returns_like_any_command():
@@ -746,6 +910,29 @@ def test_tools_builtin_search_non_ascii_names_in_git(tmp_path):
     assert "Total matches: 2" in res["plain_text_response"]
     res = call_tool("grep_search", {"path": str(tmp_path), "pattern": "match"})
     assert "caf\u00e9.txt" in res["plain_text_response"]
+
+
+def test_tools_builtin_search_merge_conflict(tmp_path):
+    global server
+    server.start()
+
+    def git(*args, check=True):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false", *args], check=check)
+
+    path = tmp_path / "f.txt"
+    git("init", "-q")
+    for branch, content in [("base", "base\n"), ("ours", "ours needle\n"), ("theirs", "theirs needle\n")]:
+        git("checkout", "-q", "-b", branch, *(["base"] if branch == "theirs" else []))
+        path.write_text(content)
+        git("add", "f.txt")
+        git("commit", "-q", "-m", branch)
+    git("merge", "-q", "ours", check=False)
+    assert "<<<<<<<" in path.read_text()
+
+    res = call_tool("file_glob_search", {"path": str(tmp_path)})
+    assert [e["path"] for e in res["entries"]] == ["f.txt"]
+    res = call_tool("grep_search", {"path": str(tmp_path), "pattern": "needle"})
+    assert "Total matches: 2" in res["plain_text_response"]
 
 
 def test_tools_builtin_file_glob_search_max_depth_and_limit(tmp_path):

@@ -216,7 +216,6 @@ struct common_sampler * common_sampler_init(
 
     llama_sampler * grmr = nullptr;
     llama_sampler * rbudget = nullptr;
-    llama_sampler * chain = llama_sampler_chain_init(lparams);
 
     std::vector<llama_sampler *> samplers;
 
@@ -312,10 +311,11 @@ struct common_sampler * common_sampler_init(
                 llama_sampler_accept(grmr, token);
                 LOG_DBG("%s: grammar accepted prefill token (%d)\n", __func__, token);
             }
-        } catch (std::exception &e) {
+        } catch (const std::exception &) {
             LOG_ERR("%s: error initializing grammar sampler for grammar:\n%s\n\nGeneration prompt:\n'%s'\n", __func__,
                 common_grammar_value(params.grammar).c_str(), params.generation_prompt.c_str());
-            throw e;
+            llama_sampler_free(grmr);
+            throw;
         }
     }
 
@@ -423,6 +423,7 @@ struct common_sampler * common_sampler_init(
         GGML_ASSERT(false && "unknown mirostat version");
     }
 
+    llama_sampler * chain = llama_sampler_chain_init(lparams);
     for (auto * smpl : samplers) {
         llama_sampler_chain_add(chain, smpl);
     }

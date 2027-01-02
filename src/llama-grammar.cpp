@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <limits>
 #include <set>
@@ -34,15 +35,15 @@ static std::pair<uint32_t, const char *> decode_utf8(const char * src) {
     return std::make_pair(value, pos);
 }
 
-std::pair<std::vector<uint32_t>, llama_partial_utf8> llama_grammar_decode_utf8(
-        const std::string  & src,
-        llama_partial_utf8   partial_start) {
+// appends the code points and a terminating 0 to code_points, at most src.size() + 1 elements
+static llama_partial_utf8 decode_utf8_append(
+        const std::string     & src,
+        llama_partial_utf8      partial_start,
+        std::vector<uint32_t> & code_points) {
     static const int      lookup[] = { 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 2, 2, 3, 4 };
     const char          * pos      = src.c_str();
-    std::vector<uint32_t> code_points;
+    const size_t          n_start  = code_points.size();
 
-    // common english strings have the same number of codepoints and bytes. `+ 1` for the terminating 0.
-    code_points.reserve(src.size() + 1);
     uint32_t value    = partial_start.value;
     int      n_remain = partial_start.n_remain;
 
@@ -52,7 +53,7 @@ std::pair<std::vector<uint32_t>, llama_partial_utf8> llama_grammar_decode_utf8(
         if ((next_byte >> 6) != 2) {
             // invalid sequence, abort
             code_points.push_back(0);
-            return std::make_pair(std::move(code_points), llama_partial_utf8{ 0, -1 });
+            return llama_partial_utf8{ 0, -1 };
         }
         value = (value << 6) + (next_byte & 0x3F);
         ++pos;
@@ -71,9 +72,9 @@ std::pair<std::vector<uint32_t>, llama_partial_utf8> llama_grammar_decode_utf8(
 
         if (n_remain < 0) {
             // invalid sequence, abort
-            code_points.clear();
+            code_points.resize(n_start);
             code_points.push_back(0);
-            return std::make_pair(std::move(code_points), llama_partial_utf8{ 0, n_remain });
+            return llama_partial_utf8{ 0, n_remain };
         }
 
         uint8_t mask  = (1 << (7 - n_remain)) - 1;
@@ -91,7 +92,19 @@ std::pair<std::vector<uint32_t>, llama_partial_utf8> llama_grammar_decode_utf8(
     }
     code_points.push_back(0);
 
-    return std::make_pair(std::move(code_points), llama_partial_utf8{ value, n_remain });
+    return llama_partial_utf8{ value, n_remain };
+}
+
+std::pair<std::vector<uint32_t>, llama_partial_utf8> llama_grammar_decode_utf8(
+        const std::string  & src,
+        llama_partial_utf8   partial_start) {
+    std::vector<uint32_t> code_points;
+
+    // common english strings have the same number of codepoints and bytes. `+ 1` for the terminating 0.
+    code_points.reserve(src.size() + 1);
+    const auto partial = decode_utf8_append(src, partial_start, code_points);
+
+    return std::make_pair(std::move(code_points), partial);
 }
 
 static bool is_digit_char(char c) {
@@ -439,7 +452,56 @@ static void print_rule(
 // Regex utilities
 //
 
+std::string llama_grammar_regex_literal_prefix(const std::string & regex) {
+    // with an alternation outside of a group, a match can start in another way
+    int  depth     = 0;
+    bool has_class = false;
+    for (size_t i = 0; i < regex.size(); i++) {
+        switch (regex[i]) {
+            case '\\': i++; break;
+            case '(':  depth++; break;
+            case ')':  depth--; break;
+            case '[':  has_class = true; break;
+            case '|':
+                // a class can contain parentheses, so the depth is not reliable after one
+                if (depth <= 0 || has_class) {
+                    return "";
+                }
+                break;
+            default: break;
+        }
+    }
+
+    std::string prefix;
+    for (size_t i = 0; i < regex.size(); i++) {
+        char c = regex[i];
+        if (c == '*' || c == '?' || c == '{' || c == '+') {
+            // the last character can be optional, also with '+' because some regex implementations accept "a+*"
+            if (!prefix.empty()) {
+                prefix.pop_back();
+            }
+            break;
+        }
+        if (c == '\\') {
+            // an escaped letter or digit is not a literal
+            if (i + 1 >= regex.size() || isalnum(static_cast<unsigned char>(regex[i + 1]))) {
+                break;
+            }
+            c = regex[++i];
+        } else if (std::string("^$.[]()|}").find(c) != std::string::npos) {
+            break;
+        }
+        prefix += c;
+    }
+    return prefix;
+}
+
 size_t llama_grammar_trigger_pattern::find(const std::string & input) const {
+    // the regex search is slow, and the input is searched again after each token
+    if (!prefix.empty() && input.find(prefix) == std::string::npos) {
+        return std::string::npos;
+    }
+
     auto find_start_pos = [](const std::smatch & match) {
         // get from the first matched capturing group to the end of the string
         size_t start = std::string::npos;
@@ -1647,7 +1709,13 @@ struct llama_grammar * llama_grammar_init_impl(
         GGML_ASSERT(trigger_patterns != nullptr);
         auto & trigger = vec_trigger_patterns.emplace_back();
         trigger.pattern = trigger_patterns[i];
-        trigger.regex = std::regex(trigger.pattern);
+        try {
+            trigger.regex = std::regex(trigger.pattern);
+        } catch (const std::regex_error & err) {
+            LLAMA_LOG_ERROR("invalid grammar trigger pattern '%s': %s\n", trigger.pattern.c_str(), err.what());
+            return nullptr;
+        }
+        trigger.prefix = llama_grammar_regex_literal_prefix(trigger.pattern);
     }
 
     auto opaque_tokens = llama_grammar_opaque_tokens(vec_rules);
@@ -1697,8 +1765,13 @@ void llama_grammar_apply_impl(const struct llama_grammar & grammar, llama_token_
         }
     }
 
-    std::vector<std::pair<std::vector<uint32_t>, llama_partial_utf8>> candidates_decoded;
-    candidates_decoded.reserve(cur_p->size);
+    // the candidates point into this buffer, so it must not grow
+    size_t n_code_points_max = 0;
+    for (size_t i = 0; i < cur_p->size; ++i) {
+        n_code_points_max += grammar.vocab->token_to_piece(cur_p->data[i].id).size() + 1;
+    }
+    std::vector<uint32_t> code_points;
+    code_points.reserve(n_code_points_max);
 
     llama_grammar_candidates candidates_grammar;
     candidates_grammar.reserve(cur_p->size);
@@ -1714,9 +1787,9 @@ void llama_grammar_apply_impl(const struct llama_grammar & grammar, llama_token_
         } else if (piece.empty() || piece[0] == 0) {
             cur_p->data[i].logit = -INFINITY;
         } else {
-            candidates_decoded.push_back(llama_grammar_decode_utf8(piece, grammar.partial_utf8));
-            candidates_grammar.push_back({ i, candidates_decoded.back().first.data(), candidates_decoded.back().second, id,
-                                           llama_grammar_is_opaque(grammar, id) });
+            const uint32_t * piece_code_points = code_points.data() + code_points.size();
+            const auto partial = decode_utf8_append(piece, grammar.partial_utf8, code_points);
+            candidates_grammar.push_back({ i, piece_code_points, partial, id, llama_grammar_is_opaque(grammar, id) });
         }
     }
 
@@ -1779,7 +1852,7 @@ void llama_grammar_accept_impl(struct llama_grammar & grammar, llama_token token
                 return;
             }
         }
-        GGML_ABORT("fatal error");
+        throw std::runtime_error("Unexpected end of generation token while the grammar is not complete: " + piece + " (" + std::to_string(token) + ")");
     }
 
     llama_grammar_accept_token(grammar, token, piece);

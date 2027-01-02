@@ -58,7 +58,7 @@ struct common_log;
 struct common_log * common_log_init();
 
 // Singleton, intentionally leaked to avoid Windows teardown hangs.
-// Call common_log_flush() before exit if you want to ensure all logs are flushed.
+// Except on Windows, the pending logs are flushed at exit. Call common_log_flush() before exit if you want to ensure this everywhere.
 struct common_log * common_log_main();
 
 void                common_log_pause (struct common_log * log); // pause  the worker thread, not thread-safe

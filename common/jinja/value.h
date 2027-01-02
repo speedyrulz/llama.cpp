@@ -202,7 +202,10 @@ value apply_filter_by_name(context & ctx, std::string filter_id, value input, co
 
 std::string value_to_json(const value & val, int indent = -1, const std::string_view item_sep = ", ", const std::string_view key_sep = ": ", bool sort_keys = false);
 
-// Note: only used for debugging purposes
+// text of an array or object printed by {{ }}, like python's str(); marked as input if any string inside is input
+value value_to_output_string(const value & val);
+
+// like python's repr()
 std::string value_to_string_repr(const value & val);
 
 struct not_implemented_exception : public std::runtime_error {

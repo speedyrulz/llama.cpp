@@ -164,8 +164,7 @@ struct test_rope : public test_case {
         if (v & 1) {
             auto ne = ne_a; ne[0] *= 2; ne[1] *= 4; ne[2] *= 3;
             a = ggml_new_tensor(ctx, type, 4, ne.data());
-            if (forward && n_offs == 0) {
-                // FIXME: support gradients with n_offs > 0
+            if (forward) {
                 ggml_set_param(a);
             }
             ggml_set_name(a, "a");
@@ -178,8 +177,7 @@ struct test_rope : public test_case {
             // non-aligned buffer offset, which exercises backends' alignment paths.
             auto ne = ne_a; ne[0] *= 2;
             a = ggml_new_tensor(ctx, type, 4, ne.data());
-            if (forward && n_offs == 0) {
-                // FIXME: support gradients with n_offs > 0
+            if (forward) {
                 ggml_set_param(a);
             }
             ggml_set_name(a, "a");
@@ -190,8 +188,7 @@ struct test_rope : public test_case {
             ggml_set_name(a, "view_of_a");
         } else {
             a = ggml_new_tensor(ctx, type, 4, ne_a.data());
-            if (forward && n_offs == 0) {
-                // FIXME: support gradients with n_offs > 0
+            if (forward) {
                 ggml_set_param(a);
             }
             ggml_set_name(a, "a");
@@ -1518,6 +1515,8 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
         // inplace with an offset
         test_cases.emplace_back(new test_rope(type, {128, 32, 2, 1}, 32, GGML_ROPE_TYPE_NEOX, 512, 1.4245f, 0.7465f, 1.4245f, false, 0, true, true, 32));
     }
+    // small, for the gradient check
+    test_cases.emplace_back(new test_rope(GGML_TYPE_F32, {10, 2, 3, 1}, 4, GGML_ROPE_TYPE_NORMAL, 512, 1.0f, 0.0f, 1.0f, false, 0, true, false, 4));
 
     for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16}) {
         for (int mode : {GGML_ROPE_TYPE_NORMAL, GGML_ROPE_TYPE_NEOX, GGML_ROPE_TYPE_MROPE, GGML_ROPE_TYPE_IMROPE, GGML_ROPE_TYPE_VISION}) {

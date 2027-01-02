@@ -1707,6 +1707,12 @@ static void test_glob_match(testing & t) {
         t.assert_true("long literal", glob_match(path, path));
         t.assert_true("long path", glob_match("**", path));
         t.assert_true("too many wildcards", !glob_match(std::string(1000, '*'), "a"));
+        std::string stars;
+        for (int i = 0; i < 12; i++) {
+            stars += "*a";
+        }
+        t.assert_true("many stars match", glob_match(stars, std::string(255, 'a')));
+        t.assert_true("many stars, no match", !glob_match(stars + "b", std::string(255, 'a')));
     });
 }
 

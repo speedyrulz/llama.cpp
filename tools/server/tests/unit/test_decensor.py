@@ -406,3 +406,45 @@ def test_decensor_strength_image(tmp_path):
     res = chat(image(1), 0.5)
     assert res["timings"]["cache_n"] > 0
     assert logprobs(res) == pytest.approx(expected, abs=1e-3)
+
+
+# a map of the family that was downloaded before is used, not replaced by a local extraction
+def test_decensor_pull_uses_the_cached_family_map(tmp_path, monkeypatch):
+    global server
+    expected = startup_outputs([PROMPT_A], [None, 1.0])
+    assert expected[None][0]["tokens"] != expected[1.0][0]["tokens"]
+
+    cache_dir = tmp_path / "maps"
+    cache_dir.mkdir()
+    (tmp_path / "map.gguf").rename(cache_dir / "family-x.gguf")
+    monkeypatch.setenv("LLAMA_DECENSOR_CACHE", str(cache_dir))
+    server.offline = True
+    server.decensor = "pull:x"
+    server.start()
+    assert_same(complete(PROMPT_A), expected[1.0][0])
+    server.stop()
+    assert [p.name for p in cache_dir.iterdir()] == ["family-x.gguf"]
+
+    # also when there is an extracted map
+    server.decensor = "auto"
+    server.start()
+    server.stop()
+    assert len(list(cache_dir.iterdir())) == 2
+    server.decensor = "pull:x"
+    server.start()
+    assert_same(complete(PROMPT_A), expected[1.0][0])
+
+
+# a prompt that is split into more ubatches would give a wrong map under the name of the right one
+@pytest.mark.parametrize("sizes", [{"n_ubatch": 16}, {"n_batch": 16}])
+def test_decensor_no_extraction_with_small_batches(tmp_path, monkeypatch, sizes):
+    global server
+    cache_dir = tmp_path / "maps"
+    cache_dir.mkdir()
+    monkeypatch.setenv("LLAMA_DECENSOR_CACHE", str(cache_dir))
+    server.decensor = "auto"
+    for key, value in sizes.items():
+        setattr(server, key, value)
+    server.start()
+    complete(PROMPT_A)
+    assert list(cache_dir.iterdir()) == []

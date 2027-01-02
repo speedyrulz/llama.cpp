@@ -399,6 +399,14 @@ static void test(void) {
     assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_SPECULATIVE));
     assert(params.speculative.draft.n_max == 123);
 
+    for (const auto ex : {LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}) {
+        common_params range_params;
+        argv = {"binary_name", "-m", "model_file.gguf", "--spec-draft-cpu-range-batch", "0-1"};
+        assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), range_params, ex));
+        const auto & cpuparams = range_params.speculative.draft.cpuparams_batch;
+        assert(cpuparams.mask_valid && cpuparams.cpumask[0] && cpuparams.cpumask[1] && !cpuparams.cpumask[2]);
+    }
+
     {
         common_params synth_params;
         argv = {"binary_name", "--spec-synth-len", "3.4"};
@@ -502,6 +510,36 @@ static void test(void) {
         assert(on.embedding && on.endpoint_metrics && on.use_jinja && on.ctx_shift);
     }
 
+    // repeated sections and comments in INI presets
+    {
+        const auto path = std::filesystem::temp_directory_path() / "test-arg-parser-preset.ini";
+        std::ofstream(path) <<
+            "top-k = 7\n"
+            "[a]\nmodel = /x#1;2.gguf\nctx-size = 1024\n"
+            "[b]\nalias = abc#123 # note\napi-key = k;1\t; note\nmodel = x ;\ntags = # note\nhf-repo =;note\nchat-template =\n"
+            "[a] # again\nctx-size = 4096\n"
+            "[default]\ntop-p = 0.5";
+        common_preset_context ctx(LLAMA_EXAMPLE_SERVER);
+        common_preset global;
+        const auto presets = ctx.load_from_ini(path, global);
+        std::filesystem::remove(path);
+
+        auto get = [&](const char * name, const char * env) {
+            std::string val = "unset";
+            presets.at(name).get_option(env, val);
+            return val;
+        };
+        assert(get("a", "LLAMA_ARG_MODEL") == "/x#1;2.gguf");
+        assert(get("a", "LLAMA_ARG_CTX_SIZE") == "4096");
+        assert(get("b", "LLAMA_ARG_ALIAS") == "abc#123");
+        assert(get("b", "LLAMA_API_KEY") == "k;1");
+        assert(get("b", "LLAMA_ARG_MODEL") == "x");
+        assert(get("b", "LLAMA_ARG_TAGS") == "");
+        assert(get("b", "LLAMA_ARG_HF_REPO") == "");
+        assert(get("b", "LLAMA_ARG_CHAT_TEMPLATE") == "");
+        assert(presets.at("default").options.size() == 2);
+    }
+
     // spellings of boolean values in INI presets
     for (const std::string value : {"False", "FALSE", "no", "No", "Off", "True", "TRUE", "yes", "Yes", "On"}) {
         const auto path = std::filesystem::temp_directory_path() / "test-arg-parser-preset.ini";
@@ -527,6 +565,11 @@ static void test(void) {
         argv = {"binary_name", "-m", "model_file.gguf", "--decensor", value};
         assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), p, LLAMA_EXAMPLE_COMMON));
         assert(p.decensor_spec == expected);
+    }
+    for (const char * value : {"nan", "inf", "-inf"}) {
+        common_params p;
+        argv = {"binary_name", "-m", "model_file.gguf", "--decensor-strength", value};
+        assert(false == common_params_parse(argv.size(), list_str_to_char(argv).data(), p, LLAMA_EXAMPLE_COMMON));
     }
 
     // multi-value args (CSV)

@@ -23,6 +23,8 @@
 #include <mutex>
 #include <random>
 #include <climits>
+#include <cmath>
+#include <optional>
 
 #if defined(_WIN32)
 #   ifndef NOMINMAX
@@ -73,6 +75,14 @@ static size_t validate_utf8_output(const std::string & text) {
         }
     }
     return n_valid;
+}
+
+// the first position from pos that is not inside an UTF-8 character
+static size_t utf8_char_start(const std::string & text, size_t pos) {
+    for (int i = 0; i < 3 && pos < text.size() && ((unsigned char) text[pos] & 0xC0) == 0x80; i++) {
+        pos++;
+    }
+    return pos;
 }
 
 // a child process writes in the legacy console code page, so accented output would reach
@@ -824,8 +834,11 @@ public:
             if (res.exit_code == 0 && !res.timed_out) {
                 std::istringstream iss(res.output);
                 std::string line;
+                std::string prev;
                 while (std::getline(iss, line, '\0')) {
-                    if (line.empty()) continue;
+                    // a path with a merge conflict comes once per index stage
+                    if (line.empty() || line == prev) continue;
+                    prev = line;
                     if (max_depth > 0 && entry_depth(line) > max_depth) continue;
                     if (is_regular_file((fs::path(base) / line).generic_string())) {
                         out.entries.push_back({line, false});
@@ -1029,8 +1042,11 @@ public:
             if (res.exit_code == 0 && !res.timed_out) {
                 std::istringstream iss(res.output);
                 std::string rel;
+                std::string prev;
                 while (std::getline(iss, rel, '\0')) {
-                    if (rel.empty()) continue;
+                    // a path with a merge conflict comes once per index stage
+                    if (rel.empty() || rel == prev) continue;
+                    prev = rel;
                     if (max_depth > 0 && entry_depth(rel) > max_depth) continue;
                     out.entries.push_back({rel, false});
                 }
@@ -1302,6 +1318,27 @@ static bool path_glob_match(const std::string & pattern, const std::string & rel
     return glob_match("**/" + pattern, rel_path);
 }
 
+static constexpr int SERVER_TOOL_SEARCH_TIMEOUT = 60; // seconds
+
+// true once the client left or a search ran out of time
+struct search_stop {
+    const std::function<bool()> & should_stop;
+    std::chrono::steady_clock::time_point deadline   = std::chrono::steady_clock::now() + std::chrono::seconds(SERVER_TOOL_SEARCH_TIMEOUT);
+    std::chrono::steady_clock::time_point next_check = {};
+    bool stopped = false;
+
+    explicit search_stop(const std::function<bool()> & should_stop) : should_stop(should_stop) {}
+
+    bool operator()() {
+        const auto now = std::chrono::steady_clock::now();
+        if (!stopped && now >= next_check) {
+            next_check = now + std::chrono::milliseconds(100);
+            stopped    = now >= deadline || (should_stop && should_stop());
+        }
+        return stopped;
+    }
+};
+
 //
 // read_file: read a file with optional line range and line-number prefix
 //
@@ -1455,7 +1492,7 @@ struct server_tool_file_glob_search : server_tool {
         };
     }
 
-    json invoke(json params, server_tool::stream *, const std::function<bool()> &) const override {
+    json invoke(json params, server_tool::stream *, const std::function<bool()> & should_stop) const override {
         auto io = make_tools_io(params);
 
         const std::string path = params.at("path").get<std::string>();
@@ -1487,8 +1524,10 @@ struct server_tool_file_glob_search : server_tool {
             return {{"error", listing.err + ": " + path}};
         }
 
+        search_stop stop(should_stop);
         std::vector<tools_io::list_entry> matches;
         for (const auto & entry : listing.entries) {
+            if (stop()) break;
             if (!path_glob_match(include, entry.rel)) continue;
             if (!exclude.empty() && path_glob_match(exclude, entry.rel)) continue;
             matches.push_back(entry);
@@ -1513,7 +1552,7 @@ struct server_tool_file_glob_search : server_tool {
                 "[%zu results limit reached (%zu total matches). Refine the glob pattern to narrow the search.]\n",
                 shown, total);
         }
-        if (listing.truncated) {
+        if (listing.truncated || stop.stopped) {
             output_text << "[results truncated: time budget or unreadable directory]\n";
         }
 
@@ -1530,13 +1569,56 @@ struct server_tool_file_glob_search : server_tool {
 // grep_search: search for a regex pattern in files
 //
 
-static constexpr size_t SERVER_TOOL_GREP_SEARCH_MAX_RESULTS = 100;
+static constexpr size_t SERVER_TOOL_GREP_SEARCH_MAX_RESULTS     = 100;
+static constexpr size_t SERVER_TOOL_GREP_SEARCH_MAX_OUTPUT_SIZE = 16 * 1024; // 16 KB
+static constexpr size_t SERVER_TOOL_GREP_SEARCH_MAX_LINE_SIZE   = 500;       // bytes
+
+// the backtracking matcher of libstdc++ is fast, but some patterns take exponential time
+struct search_pattern {
+    std::regex fast;
+    std::optional<std::regex> safe; // never backtracks, 2 to 4 times slower
+    int    n_repeat = 0; // each one can multiply the steps by the length of the text
+    double n_branch = 1;
+
+    search_pattern(const std::string & src, std::regex::flag_type flags, bool literal) : fast(src, flags) {
+#ifdef __GLIBCXX__
+        if (literal) {
+            return;
+        }
+        try {
+            safe.emplace(src, flags | std::regex_constants::__polynomial);
+        } catch (const std::regex_error &) {
+            return; // it does not support back-references
+        }
+        for (size_t i = 0; i < src.size(); i++) {
+            const char c = src[i];
+            if (c == '\\') {
+                i++;
+            } else if (c == '*' || c == '+' || c == '{') {
+                // a repeated group can take exponential time
+                n_repeat += i > 0 && src[i - 1] == ')' ? 100 : 1;
+            } else if (c == '?' || c == '|') {
+                n_branch *= 2;
+            }
+        }
+#else
+        GGML_UNUSED(literal);
+#endif
+    }
+
+    const std::regex & get(size_t n_text) const {
+        const double n_steps = n_branch * std::pow((double) n_text, n_repeat + 1);
+        return safe && n_steps > 1e8 ? *safe : fast;
+    }
+};
 
 // libstdc++ recurses for each char, a long line overflows the stack: search it in overlapping windows
-static bool regex_search_line(const std::string & line, const std::regex & pattern) {
+// returns the position of the match, npos if there is none
+static size_t regex_search_line(const std::string & line, const search_pattern & pattern, search_stop & stop) {
     constexpr size_t n_window = 4096;
     constexpr size_t n_step   = n_window / 2;
-    for (size_t pos = 0; ; pos += n_step) {
+    std::smatch match;
+    for (size_t pos = 0; !stop(); pos += n_step) {
         const size_t end = std::min(line.size(), pos + n_window);
         auto flags = std::regex_constants::match_default;
         if (pos > 0) {
@@ -1545,13 +1627,27 @@ static bool regex_search_line(const std::string & line, const std::regex & patte
         if (end < line.size()) {
             flags |= std::regex_constants::match_not_eol | std::regex_constants::match_not_eow;
         }
-        if (std::regex_search(line.begin() + pos, line.begin() + end, pattern, flags)) {
-            return true;
+        if (std::regex_search(line.begin() + pos, line.begin() + end, match, pattern.get(end - pos), flags)) {
+            return match[0].first - line.begin();
         }
         if (end == line.size()) {
-            return false;
+            break;
         }
     }
+    return std::string::npos;
+}
+
+// the part of a long line around pos
+static std::string cut_long_line(const std::string & line, size_t pos) {
+    constexpr size_t n_max = SERVER_TOOL_GREP_SEARCH_MAX_LINE_SIZE;
+    if (line.size() <= n_max) {
+        return line;
+    }
+    const size_t start = utf8_char_start(line, std::min(pos - std::min(pos, n_max / 2), line.size() - n_max));
+    std::string text = line.substr(start, n_max);
+    text.resize(validate_utf8(text));
+    const bool cut_end = start + text.size() < line.size();
+    return (start > 0 ? "[line truncated] " : "") + text + (cut_end ? " [line truncated]" : "");
 }
 
 struct server_tool_grep_search : server_tool {
@@ -1570,6 +1666,7 @@ struct server_tool_grep_search : server_tool {
                 {"description",
                     "Search for a pattern in files under a path. Returns matching lines with file paths "
                     "(and, unless searching a single file, paths relative to the given directory). "
+                    "Long lines are cut around the match. "
                     "Automatically skips files ignored by .gitignore (when the directory is inside a git repo) "
                     "and common junk directories (.git, node_modules, build, dist, etc.) otherwise. "
                     "include/exclude: a pattern with no '/' matches the basename at any depth; a pattern "
@@ -1593,7 +1690,7 @@ struct server_tool_grep_search : server_tool {
         };
     }
 
-    json invoke(json params, server_tool::stream *, const std::function<bool()> &) const override {
+    json invoke(json params, server_tool::stream *, const std::function<bool()> & should_stop) const override {
         std::string path        = params.at("path").get<std::string>();
         std::string pat_str     = params.at("pattern").get<std::string>();
         std::string include     = json_value(params, "include", std::string("**"));
@@ -1621,11 +1718,11 @@ struct server_tool_grep_search : server_tool {
             pattern_src = escaped;
         }
 
-        std::regex pattern;
+        std::optional<search_pattern> pattern;
         try {
             auto flags = std::regex::ECMAScript;
             if (ignore_case) flags |= std::regex::icase;
-            pattern = std::regex(pattern_src, flags);
+            pattern.emplace(pattern_src, flags, literal);
         } catch (const std::regex_error & e) {
             return {{"error", std::string("invalid regex: ") + e.what()}};
         }
@@ -1635,6 +1732,7 @@ struct server_tool_grep_search : server_tool {
         // collect (absolute_path, display_path) pairs to search
         std::vector<std::pair<std::string, std::string>> files;
 
+        search_stop stop(should_stop);
         bool listing_truncated = false;
         const std::string abs_path = io->resolve(path);
         if (io->is_regular_file(abs_path)) {
@@ -1646,6 +1744,7 @@ struct server_tool_grep_search : server_tool {
             }
             listing_truncated = listing.truncated;
             for (const auto & entry : listing.entries) {
+                if (stop()) break;
                 if (!path_glob_match(include, entry.rel)) continue;
                 if (!exclude.empty() && path_glob_match(exclude, entry.rel)) continue;
                 files.emplace_back((fs::path(abs_path) / entry.rel).generic_string(), entry.rel);
@@ -1664,7 +1763,7 @@ struct server_tool_grep_search : server_tool {
         bool show_num = show_lineno || ctx_lines > 0;
 
         for (const auto & file_entry : files) {
-            if (has_more) break;
+            if (has_more || stop()) break;
             const std::string & fpath        = file_entry.first;
             const std::string & display_path = file_entry.second;
 
@@ -1674,11 +1773,16 @@ struct server_tool_grep_search : server_tool {
             {
                 std::istringstream f(content);
                 std::string line;
-                while (std::getline(f, line)) lines.push_back(line);
+                while (std::getline(f, line)) {
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    lines.push_back(line);
+                }
             }
 
             for (size_t i = 0; i < lines.size(); i++) {
-                if (!regex_search_line(lines[i], pattern)) continue;
+                const size_t match_pos = regex_search_line(lines[i], *pattern, stop);
+                if (stop.stopped) break;
+                if (match_pos == std::string::npos) continue;
                 if (skipped < offset) {
                     skipped++;
                     continue;
@@ -1688,20 +1792,40 @@ struct server_tool_grep_search : server_tool {
                     break;
                 }
 
-                long ctx_start = ctx_lines > 0 ? std::max<long>(0, (long) i - ctx_lines) : (long) i;
-                long ctx_end   = ctx_lines > 0 ? std::min<long>((long) lines.size() - 1, (long) i + ctx_lines) : (long) i;
+                // the context grows around the match until the output is full
+                long   ctx_start = (long) i;
+                long   ctx_end   = (long) i;
+                size_t n_ctx     = 0; // bytes
+                const long ctx_max = std::min<long>(ctx_lines, (long) lines.size());
+                for (long d = 1; d <= ctx_max && n_ctx < SERVER_TOOL_GREP_SEARCH_MAX_OUTPUT_SIZE; d++) {
+                    for (const long j : {(long) i - d, (long) i + d}) {
+                        if (j < 0 || j >= (long) lines.size()) continue;
+                        ctx_start = std::min(ctx_start, j);
+                        ctx_end   = std::max(ctx_end,   j);
+                        n_ctx    += std::min(lines[j].size(), SERVER_TOOL_GREP_SEARCH_MAX_LINE_SIZE) + display_path.size() + 10;
+                    }
+                }
 
+                std::ostringstream match_text;
                 for (long j = ctx_start; j <= ctx_end; j++) {
                     bool is_match = (j == (long) i);
-                    output_text << display_path << (is_match ? ':' : '-');
+                    match_text << display_path << (is_match ? ':' : '-');
                     if (show_num) {
-                        output_text << (j + 1) << (is_match ? ':' : '-');
+                        match_text << (j + 1) << (is_match ? ':' : '-');
                     }
-                    output_text << lines[j] << "\n";
+                    match_text << cut_long_line(lines[j], is_match ? match_pos : 0) << "\n";
+                }
+                if (n_ctx >= SERVER_TOOL_GREP_SEARCH_MAX_OUTPUT_SIZE) {
+                    match_text << "[context truncated]\n";
                 }
                 if (ctx_lines > 0) {
-                    output_text << "--\n";
+                    match_text << "--\n";
                 }
+                if (total > 0 && (size_t) output_text.tellp() + match_text.str().size() > SERVER_TOOL_GREP_SEARCH_MAX_OUTPUT_SIZE) {
+                    has_more = true;
+                    break;
+                }
+                output_text << match_text.str();
                 total++;
             }
         }
@@ -1710,7 +1834,7 @@ struct server_tool_grep_search : server_tool {
         if (has_more) {
             output_text << "Continue with offset=" << offset + total << " and the same search arguments.\n";
         }
-        if (listing_truncated) {
+        if (listing_truncated || stop.stopped) {
             output_text << "[results truncated: time budget or unreadable directory]\n";
         }
 
@@ -1812,14 +1936,19 @@ static tools_task_read tools_task_read_output(const tools_task & task, size_t of
         r.skipped = task.output.dropped_prefix() - offset;
         offset    = task.output.dropped_prefix();
         task.output.read_available(offset, r.text);
+        const size_t n_partial = utf8_char_start(r.text, 0);
+        r.text.erase(0, n_partial);
+        r.skipped += n_partial;
+        offset    += n_partial;
     }
     if (running) {
         r.text.resize(validate_utf8_output(r.text));
     }
     r.next = offset + r.text.size();
     if (r.text.size() > max_bytes) {
-        r.skipped += r.text.size() - max_bytes;
-        r.text.erase(0, r.text.size() - max_bytes);
+        const size_t n_cut = utf8_char_start(r.text, r.text.size() - max_bytes);
+        r.skipped += n_cut;
+        r.text.erase(0, n_cut);
     }
     return r;
 }
@@ -2178,6 +2307,9 @@ struct server_tool_exec_shell_command : server_tool {
         int    timeout        = json_value(params, "timeout",         10);
         size_t max_output     = (size_t) json_value(params, "max_output_size", (int) SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_OUTPUT_SIZE);
 
+        if (timeout <= 0) {
+            timeout = 10;
+        }
         timeout    = std::min(timeout,    SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_TIMEOUT);
         max_output = std::min(max_output, SERVER_TOOL_EXEC_SHELL_COMMAND_MAX_OUTPUT_SIZE);
 
@@ -2537,6 +2669,14 @@ struct server_tool_edit_file : server_tool {
                     occurrences, i, path.c_str())}};
             }
             size_t idx = base_content.find(needle);
+            // the trailing whitespace that the needle lost must not be in the middle of a line
+            const char last = edits[i].old_text.back();
+            if (any_fuzzy && (last == ' ' || last == '\t' || last == '\r') &&
+                    idx + needle.size() < base_content.size() && base_content[idx + needle.size()] != '\n') {
+                return {{"error", string_format(
+                    "could not find edits[%zu].old_text in %s: it ends with whitespace in the middle of a line, every old_text must match the file's current content exactly",
+                    i, path.c_str())}};
+            }
             matched.push_back({i, idx, needle.size(), edits[i].new_text});
         }
 
@@ -2554,6 +2694,11 @@ struct server_tool_edit_file : server_tool {
         std::string new_content = any_fuzzy
             ? apply_replacements_preserving_unchanged_lines(original_content, base_content, matched)
             : apply_replacements(base_content, matched, 0);
+
+        // keep the line endings of a file that has only CRLF
+        if (original_content.find('\n') != std::string::npos && to_crlf(original_content) == original_content) {
+            new_content = to_crlf(new_content);
+        }
 
         if (new_content == original_content) {
             return {{"error", "no changes made: the replacement(s) produced identical content"}};
@@ -2622,6 +2767,18 @@ private:
             if (is_last) break;
             result += '\n';
             start = nl + 1;
+        }
+        return result;
+    }
+
+    static std::string to_crlf(const std::string & s) {
+        std::string result;
+        result.reserve(s.size());
+        for (size_t i = 0; i < s.size(); i++) {
+            if (s[i] == '\n' && (i == 0 || s[i - 1] != '\r')) {
+                result += '\r';
+            }
+            result += s[i];
         }
         return result;
     }

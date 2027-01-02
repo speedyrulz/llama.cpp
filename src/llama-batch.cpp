@@ -288,6 +288,11 @@ bool llama_batch_allocr::init(
             seq_id[i]   = seq_id_data.data() + off;
             off += n_seq_id[i];
 
+            if (n_seq_id[i] == 0) {
+                LLAMA_LOG_ERROR("%s: token %d has no sequence id\n", __func__, i);
+                return false;
+            }
+
             for (int32_t s = 0; s < n_seq_id[i]; ++s) {
                 if (seq_id[i][s] < 0 || seq_id[i][s] >= (llama_seq_id) n_seq_max) {
                     LLAMA_LOG_ERROR("%s: invalid seq_id[%d][%d] = %d >= %d\n", __func__, i, s, seq_id[i][s], (llama_seq_id) n_seq_max);
@@ -709,6 +714,10 @@ bool llama_batch_allocr::has_spans() const {
 
 uint32_t llama_batch_allocr::get_n_spans() const {
     return n_spans;
+}
+
+bool llama_batch_allocr::has_coupled_seqs() const {
+    return has_cpl;
 }
 
 std::vector<int32_t> & llama_batch_allocr::get_out_ids() {
@@ -1777,7 +1786,7 @@ void llama_batch_compat::init(llama_batch_ext & dst, const llama_batch & batch_i
             const auto is_valid = [&](llama_seq_id s) {
                 return s >= 0 && (size_t) s < pos_next.size();
             };
-            t.pos[0] = is_valid(sids[0]) ? pos_next[sids[0]] : 0;
+            t.pos[0] = n_sid > 0 && is_valid(sids[0]) ? pos_next[sids[0]] : 0;
             for (int32_t s = 0; s < n_sid; ++s) {
                 if (is_valid(sids[s])) {
                     pos_next[sids[s]] = t.pos[0] + 1;

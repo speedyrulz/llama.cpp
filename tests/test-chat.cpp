@@ -5572,6 +5572,19 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             })
             .run();
 
+        // A name that is the prefix of another one is not emitted early.
+        tst.test("</think>\n<tool_call>special_function\n<arg_key>arg1</arg_key>\n<arg_value>1</arg_value>\n</tool_call>\n"
+                 "<tool_call>special_function_with_opt<arg_key>arg1</arg_key><arg_value>2</arg_value></tool_call>")
+            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
+            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .parallel_tool_calls(true)
+            .expect_content("")
+            .expect_tool_calls({
+                { "special_function", R"({"arg1":1})", "" },
+                { "special_function_with_opt", R"({"arg1":2})", "" },
+            })
+            .run();
+
         // Argument values may contain marker-like strings.
         tst.test("check this\n</think>\n<tool_call>tool_2req_4opt\n"
                  "<arg_key>req1</arg_key>\n<arg_value>contains </think> and <tool_call> strings</arg_value>\n"
@@ -6896,6 +6909,17 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .expect_reconstruction()
             .run();
 
+        // A name that is the prefix of another one is not emitted early.
+        tst.test("<|tools_prefix|>[{\"special_function\": {\"arg1\": 1}}, {\"special_function_with_opt\": {\"arg1\": 2}}]<|tools_suffix|>")
+            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .parallel_tool_calls(true)
+            .expect_tool_calls({
+                { "special_function", R"({"arg1":1})", "" },
+                { "special_function_with_opt", R"({"arg1":2})", "" },
+            })
+            .expect_reconstruction()
+            .run();
+
         // Continuation tests
         tst.test("world!\nWhat's up?")
             .messages({ message_user, message_assist_prefill_content })
@@ -6970,6 +6994,21 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .expect_reconstruction()
             .run();
 
+        // The template does not close the thinking before a tool call.
+        tst.test("<|inner_prefix|>I'm\nthinking<|tools_prefix|>[{\"special_function\": {\"arg1\": 1}}]<|tools_suffix|>")
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .enable_thinking(true)
+            .tools({ special_function_tool })
+            .expect(message_with_tool_calls_and_reasoning("special_function", "{\"arg1\":1}", "I'm\nthinking"))
+            .run();
+
+        tst.test("<|inner_prefix|>I'm\nthinking<|inner_suffix|><|tools_prefix|>[{\"special_function\": {\"arg1\": 1}}]<|tools_suffix|>")
+            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
+            .enable_thinking(true)
+            .tools({ special_function_tool })
+            .expect(message_with_tool_calls_and_reasoning("special_function", "{\"arg1\":1}", "I'm\nthinking"))
+            .run();
+
         // Recover complete tool-call JSON when the closing marker is missing.
         tst.test("<|tools_prefix|>[{\"special_function\": {\"arg1\": 1}}]")
             .tools({ special_function_tool })
@@ -7012,6 +7051,49 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .run();
     }
 
+    // MiniMax-M1 tests - one JSON object per line
+    {
+        auto tst = peg_tester("models/templates/MiniMax-M1.jinja", detailed_debug);
+
+        tst.test("<tool_calls>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}\n</tool_calls>")
+            .tools({ special_function_tool })
+            .expect(message_assist_call)
+            .run();
+
+        tst.test("<tool_calls>\n{\"name\": \"special_function\", \"arguments\": {\"arg1\": 1}}\n"
+                 "{\"name\": \"special_function_with_opt\", \"arguments\": {\"arg1\": 2}}\n</tool_calls>")
+            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .parallel_tool_calls(true)
+            .expect_tool_calls({
+                { "special_function", R"({"arg1":1})", "" },
+                { "special_function_with_opt", R"({"arg1":2})", "" },
+            })
+            .expect_reconstruction()
+            .run();
+    }
+
+    // Solar Open tests - the call id comes before the function name
+    {
+        auto tst = peg_tester("models/templates/upstage-Solar-Open-100B.jinja", detailed_debug);
+
+        tst.test("<|tool_calls|><|tool_call:begin|>a1b2c3d4e5<|tool_call:name|>special_function<|tool_call:args|>{\"arg1\": 1}<|tool_call:end|><|calls|>")
+            .tools({ special_function_tool })
+            .expect_tool_calls({ { "special_function", R"({"arg1":1})", "a1b2c3d4e5" } })
+            .expect_reconstruction()
+            .run();
+
+        tst.test("<|tool_calls|><|tool_call:begin|>a1b2c3d4e5<|tool_call:name|>special_function<|tool_call:args|>{\"arg1\": 1}<|tool_call:end|>"
+                 "<|tool_call:begin|>f6g7h8i9j0<|tool_call:name|>special_function_with_opt<|tool_call:args|>{\"arg1\": 2}<|tool_call:end|><|calls|>")
+            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .parallel_tool_calls(true)
+            .expect_tool_calls({
+                { "special_function", R"({"arg1":1})", "a1b2c3d4e5" },
+                { "special_function_with_opt", R"({"arg1":2})", "f6g7h8i9j0" },
+            })
+            .expect_reconstruction()
+            .run();
+    }
+
     // MiniMax-M2 tests - XML invoke format with parameter tags
     // Format: <minimax:tool_call><invoke name="func"><parameter name="key">value</parameter></invoke></minimax:tool_call>
     {
@@ -7033,6 +7115,21 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .tools({ special_function_tool })
             .expect(message_assist_call)
             .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
+            .run();
+
+        // Parallel calls are separated by a newline only
+        tst.test(
+               "\n</think>\n\n<minimax:tool_call>\n"
+               "<invoke name=\"special_function\">\n<parameter name=\"arg1\">1</parameter>\n</invoke>\n"
+               "<invoke name=\"special_function_with_opt\">\n<parameter name=\"arg1\">2</parameter>\n</invoke>\n"
+               "</minimax:tool_call>")
+            .tools({ special_function_tool, special_function_tool_with_optional_param })
+            .parallel_tool_calls(true)
+            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
+            .expect_tool_calls({
+                { "special_function", R"({"arg1":1})", "" },
+                { "special_function_with_opt", R"({"arg1":2})", "" },
+            })
             .run();
 
         // Continuation tests
@@ -9000,6 +9097,13 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
             .expect_reasoning("I'm thinking")
             .expect_content("Hello, world!\nWhat's up?")
             .run();
+
+        // array and object arguments of an earlier call are printed like in python
+        common_chat_templates_inputs inputs;
+        inputs.messages = { message_user, simple_assist_msg("", "", "fn", R"({"opts": {"key": "val"}, "lst": ["l1", 2]})"), message_user };
+        auto tmpls = read_templates("models/templates/openbmb-MiniCPM5-1B.jinja");
+        assert_contains(common_chat_templates_apply(tmpls.get(), inputs).prompt.str(),
+                        R"(<function name="fn"><param name="opts">{'key': 'val'}</param><param name="lst">['l1', 2]</param></function>)");
     }
 }
 
@@ -9159,6 +9263,8 @@ static void test_template_generation_prompt() {
         auto tool_parser = common_chat_templates_apply(tmpls.get(), tool_inputs);
         assert_equals(false, tool_parser.grammar_lazy);
         assert_equals(true, tool_parser.grammar_triggers.empty());
+        // the grammar must also be active for a call that ends the thinking
+        assert_equals(json(std::vector<std::string>{ "<|inner_suffix|>", "<|tools_prefix|>[", "<|tools_prefix|>[{\"" }).dump(), json(tool_parser.thinking_end_tags).dump());
         const std::string complete_call = R"(<|tools_prefix|>[{"special_function":{"arg1":1}}]<|tools_suffix|>)";
         auto accepts_grammar = [&](const std::string & output) {
             auto grammar = build_grammar(tool_parser.grammar);

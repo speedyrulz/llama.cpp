@@ -47,6 +47,20 @@ cat "$test_dir/requests" >"/dev/tcp/127.0.0.1/$port_b"
 sleep 1
 (exec 3<>"/dev/tcp/127.0.0.1/$port_b")
 
+# a failed accept must not stop the server
+if command -v prlimit >/dev/null; then
+    prlimit --pid "$pid_b" --nofile=3:
+    (exec 3<>"/dev/tcp/127.0.0.1/$port_b") || true
+    sleep 0.5
+    prlimit --pid "$pid_b" --nofile=1024:
+    wait_for_port "$port_b"
+    kill -0 "$pid_b"
+    if ! grep -q "Failed to accept client connection, retrying" "$test_dir/server-b.log"; then
+        echo "no accept failed"
+        exit 1
+    fi
+fi
+
 # empty rows with a huge count must be rejected, not looped over
 python3 - "$port_b" <<'EOF'
 import socket, struct, sys

@@ -18,6 +18,12 @@ int main(int argc, char ** argv){
         return 1;
     }
 
+    const std::string & fname_out = params.speculative.ngram_cache.lookup_cache_static;
+    if (fname_out.empty()) {
+        fprintf(stderr, "%s: an output file must be specified with -lcs\n", __func__);
+        return 1;
+    }
+
     // init llama.cpp
     llama_backend_init();
     llama_numa_init(params.numa);
@@ -42,9 +48,12 @@ int main(int argc, char ** argv){
 
     common_ngram_cache ngram_cache;
     common_ngram_cache_update(ngram_cache, LLAMA_NGRAM_STATIC, LLAMA_NGRAM_STATIC, inp, inp.size(), true);
-    fprintf(stderr, "%s: hashing done, writing file to %s\n", __func__, params.speculative.ngram_cache.lookup_cache_static.c_str());
+    fprintf(stderr, "%s: hashing done, writing file to %s\n", __func__, fname_out.c_str());
 
-    common_ngram_cache_save(ngram_cache, params.speculative.ngram_cache.lookup_cache_static);
+    if (!common_ngram_cache_save(ngram_cache, fname_out)) {
+        fprintf(stderr, "%s: failed to write %s\n", __func__, fname_out.c_str());
+        return 1;
+    }
 
     return 0;
 }

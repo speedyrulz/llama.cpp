@@ -1160,7 +1160,9 @@ public:
         if (!sleeping) {
             // destroy() is already called when entering sleeping state
             // we don't call it again here to avoid double free
-            moe_cache_save();
+            if (moe_cache.used) {
+                moe_cache_save();
+            }
             destroy();
         }
     }
@@ -1341,6 +1343,7 @@ private:
         size_t     configured = 0;     // bytes
         size_t     reclaimed  = 0;     // bytes of device memory
         bool       saved      = false; // --moe-cache-file was written before sleeping
+        bool       used       = false; // a slot got a task since the load, not for the HTTP threads
         enum llama_moe_cache_state state = LLAMA_MOE_CACHE_STATE_DISABLED;
     } moe_cache;
 
@@ -1352,6 +1355,8 @@ private:
         const bool ok = llama_moe_cache_save_file(ctx_tgt, params_base.moe_cache_file.c_str());
         if (ok) {
             SRV_INF("MoE cache saved to '%s'\n", params_base.moe_cache_file.c_str());
+            std::lock_guard<std::mutex> lock(moe_cache.mutex);
+            moe_cache.saved = true;
         }
         return ok;
     }
@@ -1444,7 +1449,8 @@ private:
 
     // the cache is freed with the context
     void moe_cache_on_sleep() {
-        const bool saved = moe_cache_save();
+        // without a request since the load, a file that was written before is still up to date
+        const bool saved = moe_cache.used ? moe_cache_save() : moe_cache.saved;
         std::lock_guard<std::mutex> lock(moe_cache.mutex);
         moe_cache.saved  = saved;
         moe_cache.loaded = false;
@@ -1629,6 +1635,7 @@ private:
             params_base.tensor_buft_overrides = fit_tensor_buft_overrides;
         }
 
+        moe_cache.used = false; // the warmup does not count
         llama_init = common_init_from_params(params_base);
 
         model_tgt = llama_init->model();
@@ -2560,6 +2567,11 @@ private:
 
         // initialize samplers
         if (task.need_sampling()) {
+            // the samplers allocate memory for the whole window, so do not let a request set a larger one than the context
+            auto & sampling = task.params.sampling;
+            sampling.penalty_last_n     = std::min(sampling.penalty_last_n,     slot.n_ctx);
+            sampling.dry_penalty_last_n = std::min(sampling.dry_penalty_last_n, slot.n_ctx);
+
             try {
                 slot.smpl.reset(common_sampler_init(model_tgt, task.params.sampling));
             } catch (std::exception & e) {
@@ -2635,6 +2647,8 @@ private:
 
         // reset server kill-switch counter
         n_empty_consecutive = 0;
+
+        moe_cache.used = true;
 
         SLT_INF(slot, "processing task, is_child = %d\n", slot.task->is_child());
         return true;
@@ -6133,6 +6147,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
     }
 
     int32_t sse_ping_interval = params.sse_ping_interval;
+    int32_t n_cmpl            = 1;
 
     try {
         std::vector<server_task> tasks;
@@ -6189,6 +6204,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
             task.id_slot = json_value(data, "id_slot", -1);
             sse_ping_interval = task.params.sse_ping_interval;
+            n_cmpl            = task.params.n_cmpl;
 
             // OAI-compat
             task.params.res_type          = res_type;
@@ -6240,13 +6256,22 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                     choices.push_back(std::move(arr[i]["choices"][0]));
                 }
 
-                // OAI counts generated tokens across all choices
+                // OAI counts generated tokens across all choices, and each prompt once
                 int64_t n_completion_tokens = 0;
-                for (auto & item : arr) {
-                    n_completion_tokens += item["usage"]["completion_tokens"].get<int64_t>();
+                int64_t n_prompt_tokens     = 0;
+                int64_t n_cached_tokens     = 0;
+                for (size_t i = 0; i < arr.size(); i++) {
+                    const json & item = arr[i]["usage"];
+                    n_completion_tokens += item["completion_tokens"].get<int64_t>();
+                    if (i % n_cmpl == 0) {
+                        n_prompt_tokens += item["prompt_tokens"].get<int64_t>();
+                        n_cached_tokens += item["prompt_tokens_details"]["cached_tokens"].get<int64_t>();
+                    }
                 }
                 usage["completion_tokens"] = n_completion_tokens;
-                usage["total_tokens"]      = usage["prompt_tokens"].get<int64_t>() + n_completion_tokens;
+                usage["prompt_tokens"]     = n_prompt_tokens;
+                usage["total_tokens"]      = n_prompt_tokens + n_completion_tokens;
+                usage["prompt_tokens_details"]["cached_tokens"] = n_cached_tokens;
 
                 res->ok(arr[0]);
             } else {
@@ -6536,6 +6561,11 @@ static json get_res_props(const server_context_meta & meta, const common_params 
 
 json server_routes::get_model_info() const {
     return get_res_model_info(*meta);
+}
+
+static bool has_invalid_token(const llama_vocab * vocab, const llama_tokens & tokens) {
+    const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+    return std::any_of(tokens.begin(), tokens.end(), [&](llama_token token) { return token < 0 || token >= n_vocab; });
 }
 
 // body of /tts and /v1/audio/speech; multipart form fields arrive as strings, the numeric and boolean params get their types back
@@ -6872,17 +6902,20 @@ void server_routes::init_routes() {
 
         // validate input
         json data = json::parse(req.body);
-        if (data.contains("prompt") && !data.at("prompt").is_string()) {
+        if (data.contains("prompt") && !data.at("prompt").is_null() && !data.at("prompt").is_string()) {
             // prompt is optional
             res->error(format_error_response("\"prompt\" must be a string", ERROR_TYPE_INVALID_REQUEST));
+            return res;
         }
 
         if (!data.contains("input_prefix")) {
             res->error(format_error_response("\"input_prefix\" is required", ERROR_TYPE_INVALID_REQUEST));
+            return res;
         }
 
         if (!data.contains("input_suffix")) {
             res->error(format_error_response("\"input_suffix\" is required", ERROR_TYPE_INVALID_REQUEST));
+            return res;
         }
 
         if (data.contains("input_extra") && !data.at("input_extra").is_array()) {
@@ -7380,6 +7413,10 @@ void server_routes::init_routes() {
             const bool with_pieces = json_value(body, "with_pieces", false);
 
             llama_tokens tokens = tokenize_mixed(ctx_server.vocab, body.at("content"), add_special, parse_special);
+            if (has_invalid_token(ctx_server.vocab, tokens)) {
+                res->error(format_error_response("\"content\" contains an invalid token id", ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
 
             if (with_pieces) {
                 for (const auto& token : tokens) {
@@ -7418,12 +7455,9 @@ void server_routes::init_routes() {
         std::string content;
         if (body.count("tokens") != 0) {
             const llama_tokens tokens = body.at("tokens").get<llama_tokens>();
-            const int32_t n_vocab = llama_vocab_n_tokens(ctx_server.vocab);
-            for (const llama_token token : tokens) {
-                if (token < 0 || token >= n_vocab) {
-                    res->error(format_error_response("\"tokens\" contains an invalid token id", ERROR_TYPE_INVALID_REQUEST));
-                    return res;
-                }
+            if (has_invalid_token(ctx_server.vocab, tokens)) {
+                res->error(format_error_response("\"tokens\" contains an invalid token id", ERROR_TYPE_INVALID_REQUEST));
+                return res;
             }
             content = tokens_to_str(ctx_server.vocab, tokens);
         }

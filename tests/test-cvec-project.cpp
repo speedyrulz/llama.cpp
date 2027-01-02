@@ -381,6 +381,19 @@ static void test_decensor_math_and_cache() {
     const std::string fp_b  = common_decensor_model_hash(nullptr, fb);
     CHECK(fp_a1.size() == 16 && fp_a1 == fp_a2, "fingerprint deterministic 16-hex");
     CHECK(fp_a1 != fp_b, "fingerprint distinguishes different files");
+
+    // same size and start, as fine-tunes whose metadata fills the first MiB
+    const size_t n_bytes = 5u << 20;
+    std::string bytes(n_bytes, 'x');
+    { std::ofstream f(fa, std::ios::binary); f << bytes; }
+    const std::string fp_big = common_decensor_model_hash(nullptr, fa);
+    CHECK(fp_big == common_decensor_model_hash(nullptr, fa), "fingerprint of a large file is deterministic");
+    for (size_t pos : { n_bytes/2 + 10, n_bytes - 1 }) {
+        bytes[pos] = 'y';
+        { std::ofstream f(fb, std::ios::binary); f << bytes; }
+        bytes[pos] = 'x';
+        CHECK(fp_big != common_decensor_model_hash(nullptr, fb), "fingerprint covers the tensor data");
+    }
     std::remove(fa.c_str());
     std::remove(fb.c_str());
 }
@@ -428,6 +441,21 @@ int main() {
         int32_t nv = llama_adapter_cvec::orthonormalize_layer(zero_col.data(), 64, 3, 1.0f, od.data(), odt.data());
         CHECK(nv == 2, "zero column skipped cleanly");
         CHECK(std::fabs(od[0] - 1.0f) < 1e-6f && std::fabs(od[2 * 64 + 5] + 1.0f) < 1e-6f, "non-zero columns normalized");
+
+        // a dependent direction must drop out and a small one must stay, whatever the length
+        for (const float len : { 1e-7f, 1.0f, 100.0f, 1000.0f }) {
+            std::mt19937 rng(7);
+            std::normal_distribution<float> nd(0.0f, len / 8.0f);
+            std::vector<float> dirs(64 * 3);
+            for (int i = 0; i < 64; ++i) {
+                dirs[0 * 64 + i] = nd(rng);
+                dirs[1 * 64 + i] = 3.0f * dirs[i];
+                dirs[2 * 64 + i] = nd(rng);
+            }
+            nv = llama_adapter_cvec::orthonormalize_layer(dirs.data(), 64, 3, 1.0f, od.data(), odt.data());
+            CHECK(nv == 2, "one dependent direction of three");
+            CHECK(dot_f32(&od[64], &od[64], 64) == 0.0, "the dependent direction is zero");
+        }
 
         std::printf("[PASS] backend=%s projective control vector tests\n", name);
         ggml_backend_free(be);

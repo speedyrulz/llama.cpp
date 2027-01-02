@@ -101,6 +101,8 @@ static void test_tagged_args_with_embedded_quotes(testing & t);
 static void test_bailing_v3_tool_format(testing & t);
 
 static void test_role_markers_all_templates(testing & t);
+static void test_call_id_before_name(testing & t);
+static void test_generation_prompt_reuse(testing & t);
 
 static json build_tools_definition();
 
@@ -564,6 +566,8 @@ int main(int argc, char * argv[]) {
     t.test("tagged_args_embedded_quotes", test_tagged_args_with_embedded_quotes);
     t.test("bailing_v3", test_bailing_v3_tool_format);
     t.test("role_markers_all_templates", test_role_markers_all_templates);
+    t.test("call_id_before_name", test_call_id_before_name);
+    t.test("generation_prompt_reuse", test_generation_prompt_reuse);
 
     return t.summary();
 }
@@ -2544,6 +2548,34 @@ static void test_role_markers_all_templates(testing & t) {
             t.assert_equal("assistant_start", c.expected_assistant_start, ap.assistant_start);
         });
     }
+}
+
+static void test_call_id_before_name(testing & t) {
+    common_chat_template tmpl = load_template(t, "models/templates/upstage-Solar-Open-100B.jinja");
+    struct autoparser analysis;
+    analysis.analyze_template(tmpl);
+
+    t.assert_true("call_id_pos", analysis.tools.call_id.pos == call_id_position::PRE_FUNC_NAME);
+    t.assert_equal("func_name_prefix", "", analysis.tools.function.name_prefix);
+    t.assert_equal("call_id_suffix", "<|tool_call:name|>", analysis.tools.call_id.suffix);
+}
+
+static void test_generation_prompt_reuse(testing & t) {
+    common_chat_template tmpl = load_template(t, "models/templates/Qwen-Qwen3-0.6B.jinja");
+    generation_params inputs;
+    inputs.messages = json::array({ json{ { "role", "user" }, { "content", "Hello" } } });
+    inputs.add_generation_prompt = true;
+
+    const auto expected = common_chat_template_generation_prompt(tmpl, inputs);
+    auto rendered       = common_chat_template_direct_apply(tmpl, inputs);
+    t.assert_equal("same result", expected, common_chat_template_generation_prompt(tmpl, inputs, &rendered));
+
+    // the marker shows if the given render was used
+    rendered.append("MARKER");
+    t.assert_equal("render is reused", expected + "MARKER", common_chat_template_generation_prompt(tmpl, inputs, &rendered));
+
+    inputs.add_generation_prompt = false;
+    t.assert_equal("a render without the generation prompt is not reused", expected, common_chat_template_generation_prompt(tmpl, inputs, &rendered));
 }
 
 static void test_bailing_v3_tool_format(testing & t) {

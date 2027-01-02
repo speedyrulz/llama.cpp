@@ -38,7 +38,8 @@ public:
 
     std::vector<stream_session_ptr> list_all() const;
 
-    void evict(const std::string & conversation_id);
+    // no-op if the session is no longer the live one of its conversation
+    void evict(const stream_session_ptr & session);
 
     void evict_and_cancel(const std::string & conversation_id);
 
@@ -242,19 +243,17 @@ std::vector<stream_session_ptr> stream_session_manager::list_all() const {
     return out;
 }
 
-void stream_session_manager::evict(const std::string & conversation_id) {
-    stream_session_ptr s;
+void stream_session_manager::evict(const stream_session_ptr & session) {
     {
         std::unique_lock<std::shared_mutex> lock(map_mu);
-        auto it = sessions.find(conversation_id);
-        if (it == sessions.end()) {
+        auto it = sessions.find(session->conversation_id);
+        if (it == sessions.end() || it->second != session) {
             return;
         }
-        s = it->second;
         sessions.erase(it);
     }
     // finalize outside the map lock so any pending readers wake up and exit
-    s->finalize();
+    session->finalize();
 }
 
 void stream_session_manager::evict_and_cancel(const std::string & conversation_id) {
@@ -388,6 +387,10 @@ stream_pipe_producer::~stream_pipe_producer() {
 
 bool stream_pipe_producer::write(const char * data, size_t len) {
     return session_->append(data, len);
+}
+
+void stream_pipe_producer::evict() {
+    g_stream_sessions.evict(session_);
 }
 
 stream_pipe_producer * stream_pipe_producer::create(stream_session_ptr session) {
@@ -603,9 +606,10 @@ void server_res_spipe::on_complete() {
     }
     // an empty next_orig means set_next() never ran: the request failed before streaming
     // started, typically a params validation throw. evict the session installed by set_req()
-    // so the failed request leaves nothing behind for discovery or replay
+    // so the failed request leaves nothing behind for discovery or replay. a newer request of
+    // the same conversation may have replaced it already, its session must stay
     if (!next_orig) {
-        g_stream_sessions.evict(server_stream_conv_id_from_headers(req->headers));
+        spipe->evict();
         return;
     }
     std::string chunk;

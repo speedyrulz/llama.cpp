@@ -209,6 +209,22 @@ struct program : public statement {
     }
 };
 
+// {{ val }}
+struct output_statement : public statement {
+    statement_ptr val;
+
+    explicit output_statement(statement_ptr && val) : val(std::move(val)) {
+        chk_type<expression>(this->val);
+    }
+    std::string type() const override { return "OutputStatement"; }
+    value execute_impl(context & ctx) const override;
+    void visit(context & ctx) const override {
+        ctx.visitor(false, this, {
+            {"val", {val.get()}}
+        });
+    }
+};
+
 struct if_statement : public statement {
     statement_ptr test;
     statements body;

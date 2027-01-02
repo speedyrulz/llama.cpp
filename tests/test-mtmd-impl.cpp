@@ -980,9 +980,107 @@ MAKE_TEST(test_helper_image_malformed) {
     mtmd_bitmap_free(result.bitmap);
 }
 
+MAKE_TEST(test_helper_image_too_large) {
+    // a 1x1 frame on a canvas of 16384x8193 pixels
+    const std::array<unsigned char, 43> gif = {
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x00, 0x40, 0x01, 0x20, 0x80, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0x21, 0xf9, 0x04, 0x01, 0x00,
+        0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+        0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
+    };
+    const mtmd_helper_init_opt opt = mtmd_helper_init_opt_default();
+    mtmd_helper_media_meta meta = {};
+    t.assert_equal("metadata status", 0, mtmd_helper_get_media_meta(gif.data(), gif.size(), opt, &meta));
+    t.assert_equal("metadata width",  (uint32_t) 16384, meta.width);
+    t.assert_equal("metadata height", (uint32_t)  8193, meta.height);
+
+    auto result = mtmd_helper_bitmap_init_from_buf(nullptr, gif.data(), gif.size(), false, opt);
+    t.assert_true("rejected", result.bitmap == nullptr && result.video_ctx == nullptr);
+    mtmd_helper_video_free(result.video_ctx);
+    mtmd_bitmap_free(result.bitmap);
+}
+
+MAKE_TEST(test_input_chunk_load_corrupt) {
+    for (const bool has_slices : { false, true }) {
+        const std::string name = has_slices ? "sliced" : "overview only";
+        mtmd::input_chunk_ptr chunk(mtmd_test_create_canvas_chunk(5, 2, has_slices ? 2 : 0, has_slices ? 2 : 0, 7, 2));
+        size_t size = 0;
+        t.assert_equal(name + " size", 0, mtmd_input_chunk_save(chunk.get(), nullptr, 0, &size));
+        std::vector<char> buf(size);
+        t.assert_equal(name + " save", 0, mtmd_input_chunk_save(chunk.get(), buf.data(), buf.size(), nullptr));
+
+        mtmd::input_chunk_ptr loaded(mtmd_input_chunk_load(buf.data(), buf.size()));
+        if (!t.assert_true(name + " load", loaded != nullptr)) {
+            continue;
+        }
+        t.assert_equal(name + " n_tokens", mtmd_input_chunk_get_n_tokens(chunk.get()), mtmd_input_chunk_get_n_tokens(loaded.get()));
+        t.assert_equal(name + " n_pos",    mtmd_input_chunk_get_n_pos(chunk.get()),    mtmd_input_chunk_get_n_pos(loaded.get()));
+
+        // a corrupt chunk is rejected or still has valid counts
+        int n_rejected = 0;
+        for (size_t i = 0; i + 4 <= buf.size(); i++) {
+            std::vector<char> bad = buf;
+            std::fill_n(bad.begin() + i, 4, 0);
+            loaded.reset(mtmd_input_chunk_load(bad.data(), bad.size()));
+            if (loaded) {
+                mtmd_input_chunk_get_n_tokens(loaded.get());
+                mtmd_input_chunk_get_n_pos(loaded.get());
+            } else {
+                n_rejected++;
+            }
+        }
+        t.assert_true(name + " rejected", n_rejected > 0);
+    }
+}
+
 //
 // mtmd_audio
 //
+
+MAKE_TEST(test_helper_audio_wrong_length) {
+    // 10000 samples of 0.25 at 16 kHz, in 9 blocks
+    const std::vector<unsigned char> flac = {
+        0x66, 0x4c, 0x61, 0x43, 0x80, 0x00, 0x00, 0x22, 0x04, 0x80, 0x04, 0x80, 0x00, 0x00, 0x0b, 0x00,
+        0x00, 0x0d, 0x03, 0xe8, 0x00, 0xf0, 0x00, 0x00, 0x27, 0x10, 0xea, 0xb0, 0x61, 0xe7, 0x61, 0x93,
+        0x71, 0x66, 0x93, 0x4c, 0xed, 0x84, 0xe5, 0xb4, 0xe7, 0x7a, 0xff, 0xf8, 0x35, 0x08, 0x00, 0x03,
+        0x01, 0x00, 0x09, 0xea, 0x65, 0xff, 0xf8, 0x35, 0x08, 0x01, 0x04, 0x01, 0x00, 0x09, 0x86, 0x1d,
+        0xff, 0xf8, 0x35, 0x08, 0x02, 0x0d, 0x01, 0x00, 0x09, 0x32, 0x95, 0xff, 0xf8, 0x35, 0x08, 0x03,
+        0x0a, 0x01, 0x00, 0x09, 0x5e, 0xed, 0xff, 0xf8, 0x35, 0x08, 0x04, 0x1f, 0x01, 0x00, 0x09, 0xdb,
+        0x80, 0xff, 0xf8, 0x35, 0x08, 0x05, 0x18, 0x01, 0x00, 0x09, 0xb7, 0xf8, 0xff, 0xf8, 0x35, 0x08,
+        0x06, 0x11, 0x01, 0x00, 0x09, 0x03, 0x70, 0xff, 0xf8, 0x35, 0x08, 0x07, 0x16, 0x01, 0x00, 0x09,
+        0x6f, 0x08, 0xff, 0xf8, 0x75, 0x08, 0x08, 0x03, 0x0f, 0xb4, 0x01, 0x00, 0x09, 0xff, 0xa7,
+    };
+    const size_t pos_total = 22; // low 32 bits of the number of samples in the header
+
+    auto check = [&](const std::string & name, const std::vector<unsigned char> & data, size_t n_expected) {
+        std::vector<float> pcm;
+        const bool ok = mtmd_helper_decode_audio(data.data(), data.size(), 16000, pcm);
+        t.assert_equal(name + " status", n_expected > 0, ok);
+        if (ok) {
+            t.assert_equal(name + " samples", n_expected, pcm.size());
+            t.assert_true(name + " has no padding", std::all_of(pcm.begin(), pcm.end(), [](float x) { return x == 0.25f; }));
+        }
+    };
+
+    check("valid", flac, 10000);
+
+    std::vector<unsigned char> data = flac;
+    std::fill_n(data.begin() + pos_total, 4, 0);
+    check("unknown length", data, 10000); // e.g. written to a pipe
+
+    data = flac;
+    data[pos_total] = 0x08;
+    check("length too large", data, 10000);
+
+    data[pos_total] = 0x20;
+    check("length over the limit", data, 0);
+
+    data.assign(flac.begin(), flac.begin() + 42 + 2 * 11); // the header and 2 blocks
+    check("truncated", data, 2 * 1152);
+
+    data.resize(42);
+    check("no blocks", data, 0);
+}
 
 MAKE_TEST(test_audio_resample_sinc) {
     // { source rate, { index, expected sample at 16 kHz from the d1 reference: media.py resampled } }

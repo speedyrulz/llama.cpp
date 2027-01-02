@@ -2,7 +2,9 @@ import struct
 import numpy as np
 import pytest
 
+from gguf.constants import GGUFEndian
 from gguf.gguf_reader import GGUFReader
+from gguf.gguf_writer import GGUFWriter
 
 
 def _write_gguf(path, n_dims_field, dims, offset=0):
@@ -43,3 +45,32 @@ def test_tensor_offset_no_uint64_wraparound(tmp_path):
     _write_gguf(p, 1, [4], offset=2**64 - 1)
     with pytest.raises(ValueError, match='exceeds file size'):
         GGUFReader(p)
+
+
+@pytest.mark.parametrize('endian', [GGUFEndian.LITTLE, GGUFEndian.BIG])
+def test_read_and_edit_in_place(tmp_path, endian):
+    p = tmp_path / 'model.gguf'
+    writer = GGUFWriter(p, 'llama', endianess=endian)
+    writer.add_uint32('test.number', 0x01020304)
+    writer.add_array('test.strings', ['a', '', 'bcd'])
+    writer.add_tensor('weight', np.arange(6, dtype=np.float32).reshape(2, 3))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    reader = GGUFReader(p, 'r+')
+    assert reader.endianess == endian
+    field = reader.fields['test.number']
+    assert field.contents() == 0x01020304
+    # views of a memmap make the reader slow
+    assert not isinstance(field.parts[-1], np.memmap)
+    field.parts[field.data[0]][0] = 7
+    reader.tensors[0].data[0, 1] = 9
+    reader.data.flush()
+    del reader, field
+
+    reader = GGUFReader(p)
+    assert reader.fields['test.number'].contents() == 7
+    assert reader.fields['test.strings'].contents() == ['a', '', 'bcd']
+    np.testing.assert_array_equal(reader.tensors[0].data, [[0, 9, 2], [3, 4, 5]])

@@ -4,6 +4,7 @@
 #include "utils.h"
 
 #include <exception>
+#include <iterator>
 #include <string>
 #include <vector>
 #include <memory>
@@ -121,6 +122,11 @@ value identifier::execute_impl(context & ctx) const {
     }
     JJ_DEBUG("Identifier '%s' not found, returning undefined", val.c_str());
     return mk_val<value_undefined>(val);
+}
+
+value output_statement::execute_impl(context & ctx) const {
+    value res = val->execute(ctx);
+    return is_val<value_array>(res) || is_val<value_object>(res) ? value_to_output_string(res) : res;
 }
 
 value object_literal::execute_impl(context & ctx) const {
@@ -702,20 +708,33 @@ value for_statement::execute_impl(context & ctx) const {
     auto result = mk_val<value_array>();
 
     bool noIteration = true;
+    value_object loop_obj;
     for (size_t i = 0; i < filtered_items.size(); i++) {
         JJ_DEBUG("For loop iteration %zu/%zu", i + 1, filtered_items.size());
         context loop_scope(scope);
-        value_object loop_obj = mk_val<value_object>();
-        loop_obj->has_builtins = false; // loop object has no builtins
-        loop_obj->insert("index", mk_val<value_int>(i + 1));
-        loop_obj->insert("index0", mk_val<value_int>(i));
-        loop_obj->insert("revindex", mk_val<value_int>(filtered_items.size() - i));
-        loop_obj->insert("revindex0", mk_val<value_int>(filtered_items.size() - i - 1));
-        loop_obj->insert("first", mk_val<value_bool>(i == 0));
-        loop_obj->insert("last", mk_val<value_bool>(i == filtered_items.size() - 1));
-        loop_obj->insert("length", mk_val<value_int>(filtered_items.size()));
-        loop_obj->insert("previtem", i > 0 ? filtered_items[i - 1] : mk_val<value_undefined>("previtem"));
-        loop_obj->insert("nextitem", i < filtered_items.size() - 1 ? filtered_items[i + 1] : mk_val<value_undefined>("nextitem"));
+        std::pair<const char *, value> loop_props[] = {
+            {"index", mk_val<value_int>(i + 1)},
+            {"index0", mk_val<value_int>(i)},
+            {"revindex", mk_val<value_int>(filtered_items.size() - i)},
+            {"revindex0", mk_val<value_int>(filtered_items.size() - i - 1)},
+            {"first", mk_val<value_bool>(i == 0)},
+            {"last", mk_val<value_bool>(i == filtered_items.size() - 1)},
+            {"length", mk_val<value_int>(filtered_items.size())},
+            {"previtem", i > 0 ? filtered_items[i - 1] : mk_val<value_undefined>("previtem")},
+            {"nextitem", i < filtered_items.size() - 1 ? filtered_items[i + 1] : mk_val<value_undefined>("nextitem")},
+        };
+        // building the object is slow, so reuse it unless the body stored it or added a key to it
+        if (!loop_obj || loop_obj.use_count() > 1 || loop_obj->val_obj.size() != std::size(loop_props)) {
+            loop_obj = mk_val<value_object>();
+            loop_obj->has_builtins = false; // loop object has no builtins
+            for (const auto & [name, val] : loop_props) {
+                loop_obj->insert(name, val);
+            }
+        } else {
+            for (size_t j = 0; j < std::size(loop_props); ++j) {
+                loop_obj->val_obj[j].second = std::move(loop_props[j].second);
+            }
+        }
         loop_scope.set_val("loop", loop_obj);
         scope_update_fns[i](loop_scope);
         try {

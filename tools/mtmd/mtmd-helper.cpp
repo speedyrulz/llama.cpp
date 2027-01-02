@@ -417,7 +417,7 @@ static std::vector<float> resample_sinc(const std::vector<float> & pcm, int rate
     return out;
 }
 
-// the frame count comes from the file header, do not let a small file allocate all the memory
+// do not let a small file allocate all the memory
 static constexpr ma_uint64 AUDIO_MAX_FRAMES = 1ull << 28; // 4.6 hours at 16 kHz
 
 // returns true if the buffer is a valid audio file
@@ -433,24 +433,36 @@ static bool decode_audio_from_buf(const unsigned char * buf_in, size_t len, int 
         return false;
     }
 
-    ma_uint64 frame_count;
-    ma_uint64 frames_read;
-    result = ma_decoder_get_length_in_pcm_frames(&decoder, &frame_count);
-    if (result != MA_SUCCESS) {
-        ma_decoder_uninit(&decoder);
-        return false;
-    }
-
     const ma_uint64 rate_dec = std::max<ma_uint64>(1, decoder.outputSampleRate);
-    if (frame_count > AUDIO_MAX_FRAMES || (use_sinc && frame_count * target_sampler_rate / rate_dec > AUDIO_MAX_FRAMES)) {
-        LOG_ERR("%s: audio is too long: %" PRIu64 " frames\n", __func__, (uint64_t) frame_count);
+    auto is_too_long = [&](ma_uint64 n_frames) {
+        if (n_frames > AUDIO_MAX_FRAMES || (use_sinc && n_frames * target_sampler_rate / rate_dec > AUDIO_MAX_FRAMES)) {
+            LOG_ERR("audio is too long: %" PRIu64 " frames\n", (uint64_t) n_frames);
+            return true;
+        }
+        return false;
+    };
+
+    // the length in the header can be wrong or unknown (0), it is only used to stop early
+    ma_uint64 frame_count = 0;
+    if (ma_decoder_get_length_in_pcm_frames(&decoder, &frame_count) == MA_SUCCESS && is_too_long(frame_count)) {
         ma_decoder_uninit(&decoder);
         return false;
     }
 
+    const ma_uint64 n_block = 1 << 16;
+    ma_uint64 frames_read = n_block;
+    frame_count = 0;
+    while (frames_read == n_block) {
+        pcmf32_mono.resize(frame_count + n_block);
+        result = ma_decoder_read_pcm_frames(&decoder, pcmf32_mono.data() + frame_count, n_block, &frames_read);
+        frame_count += frames_read;
+        if ((result != MA_SUCCESS && result != MA_AT_END) || is_too_long(frame_count)) {
+            ma_decoder_uninit(&decoder);
+            return false;
+        }
+    }
     pcmf32_mono.resize(frame_count);
-    result = ma_decoder_read_pcm_frames(&decoder, pcmf32_mono.data(), frame_count, &frames_read);
-    if (result != MA_SUCCESS) {
+    if (frame_count == 0) {
         ma_decoder_uninit(&decoder);
         return false;
     }
@@ -484,6 +496,10 @@ static bool decode_audio_from_buf(const unsigned char * buf_in, size_t len, int 
 
 std::vector<float> mtmd_helper_resample_sinc(const std::vector<float> & pcm, int32_t rate, int32_t target) {
     return audio_helpers::resample_sinc(pcm, rate, target);
+}
+
+bool mtmd_helper_decode_audio(const unsigned char * buf, size_t len, int32_t rate, std::vector<float> & pcm) {
+    return audio_helpers::decode_audio_from_buf(buf, len, rate, pcm);
 }
 
 struct mtmd_helper_resampler {
@@ -554,6 +570,9 @@ int64_t mtmd_helper_resampler_process(mtmd_helper_resampler * ctx, const float *
     return (int64_t) n_done_out;
 }
 
+// a small file can hold a huge image, it needs 4 bytes per pixel to decode
+static constexpr int64_t IMAGE_MAX_PIXELS = 1ll << 27;
+
 static bool is_webp_file(const unsigned char * buf, size_t len) {
     // WEBP ref: https://developers.google.com/speed/webp/docs/riff_container
     return len >= 12 && memcmp(buf, "RIFF", 4) == 0 && memcmp(buf + 8, "WEBP", 4) == 0;
@@ -598,6 +617,10 @@ static mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_impl(const mtmd_contex
 
     // otherwise, we assume it's an image
     int nx, ny;
+    if (wuffs_image_info_from_memory(buf, len, &nx, &ny) && (int64_t) nx * ny > IMAGE_MAX_PIXELS) {
+        LOG_ERR("%s: image is too large: %d x %d\n", __func__, nx, ny);
+        return {nullptr, nullptr};
+    }
     auto * data = wuffs_image_load_rgb_from_memory(buf, len, &nx, &ny);
     if (data) {
         auto * result = mtmd_bitmap_init(nx, ny, placeholder ? nullptr : data);

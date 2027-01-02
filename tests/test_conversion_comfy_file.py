@@ -454,7 +454,12 @@ class TestConversion(TempDirTest):
         self.assertEqual(comfy.inspect(self.file).quant, ["float8_e4m3fn", "nvfp4"])
         for eager in (False, True):
             with self.subTest(eager=eager):
-                self.check_nvfp4(self.convert(eager=eager), expected)
+                result = self.convert(eager=eager)
+                self.check_nvfp4(result, expected)
+                # packed at write time, not held in memory
+                for info in result.model.gguf_writer.tensors[0].values():
+                    if info.dtype == NVFP4:
+                        self.assertIsInstance(info.tensor, gguf.LazyNumpyTensor)
         self.check_nvfp4(self.convert_folder(tensors), expected)
 
         # a model class whose filter keeps only weights

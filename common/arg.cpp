@@ -3246,7 +3246,11 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"--decensor-strength", "--auto-decensor-strength"}, "SCALE",
         "linear projection strength for --decensor (default: 1.0)",
         [](common_params & params, const std::string & value) {
-            params.decensor_strength = std::stof(value);
+            const float v = std::stof(value);
+            if (!std::isfinite(v)) {
+                throw std::invalid_argument("decensor-strength must be a finite number");
+            }
+            params.decensor_strength = v;
         }
     ));
     add_opt(common_arg(
@@ -3913,7 +3917,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_ENDPOINT_METRICS"));
     add_opt(common_arg(
         {"--moe-cache-file"}, "FNAME",
-        "file that keeps which experts the MoE cache holds: the cache starts with them, and the file is written when the server stops or sleeps and by POST /moe-cache (default: none, the cache starts empty)",
+        "file that keeps which experts the MoE cache holds: the cache starts with them, and the file is written when the server stops or sleeps and by POST /moe-cache (default: none, the cache starts with whole layers, front to back)",
         [](common_params & params, const std::string & value) {
             params.moe_cache_file = value;
         }
@@ -4434,14 +4438,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--spec-draft-cpu-range-batch", "-Crbd", "--cpu-range-batch-draft"}, "lo-hi",
-        "Ranges of CPUs for affinity. Complements --cpu-mask-draft-batch)",
+        "Ranges of CPUs for affinity. Complements --cpu-mask-batch-draft",
         [](common_params & params, const std::string & range) {
             params.speculative.draft.cpuparams_batch.mask_valid = true;
             if (!parse_cpu_range(range, params.speculative.draft.cpuparams_batch.cpumask)) {
                 throw std::invalid_argument("invalid cpumask");
             }
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE}));
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
         {"--spec-draft-cpu-strict-batch", "--cpu-strict-batch-draft"}, "<0|1>",
         "Use strict CPU placement for draft model (default: --cpu-strict-batch)",

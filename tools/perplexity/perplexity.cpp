@@ -654,6 +654,13 @@ static results_perplexity perplexity(llama_context * ctx, const common_params & 
         LOG_ERR("Unexpected negative standard deviation of log(prob)\n");
     }
 
+    if (logits_stream.is_open()) {
+        logits_stream.close();
+        if (!logits_stream) {
+            LOG_ERR("%s: failed to write %s\n", __func__, params.logits_file.c_str());
+            return {tokens, -1, logit_history, prob_history};
+        }
+    }
 
     return {tokens, ppl, logit_history, prob_history};
 }
@@ -728,7 +735,7 @@ static void compute_logprobs(const float * batch_logits, int n_vocab, std::vecto
     }
 }
 
-static void hellaswag_score(llama_context * ctx, const common_params & params) {
+static bool hellaswag_score(llama_context * ctx, const common_params & params) {
     const llama_model * model = llama_get_model(ctx);
     const llama_vocab * vocab = llama_model_get_vocab(model);
 
@@ -757,9 +764,9 @@ static void hellaswag_score(llama_context * ctx, const common_params & params) {
         prompt_lines.push_back(line);
     }
 
-    if (prompt_lines.size() % 6 != 0) {
-        LOG_ERR("%s : number of lines in prompt not a multiple of 6.\n", __func__);
-        return;
+    if (prompt_lines.empty() || prompt_lines.size() % 6 != 0) {
+        LOG_ERR("%s : number of lines in prompt is zero or not a multiple of 6.\n", __func__);
+        return false;
     }
 
     size_t hs_task_count = prompt_lines.size()/6;
@@ -911,7 +918,7 @@ static void hellaswag_score(llama_context * ctx, const common_params & params) {
 
         if (i0 == i1) {
             LOG_ERR("%s : task %zu does not fit in the context window (requires %zu tokens)\n", __func__, i0, hs_data[i0].required_tokens);
-            return;
+            return false;
         }
 
         llama_memory_clear(llama_get_memory(ctx), true);
@@ -919,7 +926,7 @@ static void hellaswag_score(llama_context * ctx, const common_params & params) {
         // decode all tasks [i0, i1)
         if (!decode_helper(ctx, batch, batch_logits, n_batch, n_vocab)) {
             LOG_ERR("%s: llama_decode() failed\n", __func__);
-            return;
+            return false;
         }
 
         // Compute log-probs in parallel
@@ -998,6 +1005,8 @@ static void hellaswag_score(llama_context * ctx, const common_params & params) {
 
 
     LOG("\n");
+
+    return true;
 }
 
 struct winogrande_entry {
@@ -1083,7 +1092,7 @@ static std::vector<winogrande_entry> load_winogrande_from_csv(const std::string 
  *    0,Sarah was a much better surgeon than Maria so _ always got the easier cases.,Sarah,Maria,2
  *
  */
-static void winogrande_score(llama_context * ctx, const common_params & params) {
+static bool winogrande_score(llama_context * ctx, const common_params & params) {
     const llama_model * model = llama_get_model(ctx);
     const llama_vocab * vocab = llama_model_get_vocab(model);
 
@@ -1092,7 +1101,7 @@ static void winogrande_score(llama_context * ctx, const common_params & params) 
     auto data = load_winogrande_from_csv(params.prompt);
     if (data.empty()) {
         LOG_ERR("%s: no tasks\n", __func__);
-        return;
+        return false;
     }
 
     LOG_INF("%s : loaded %zu tasks from prompt.\n", __func__, data.size());
@@ -1202,7 +1211,7 @@ static void winogrande_score(llama_context * ctx, const common_params & params) 
 
         if (i0 == i1) {
             LOG_ERR("%s : task %zu does not fit in the context window (requires %zu tokens)\n", __func__, i0, data[i0].required_tokens);
-            return;
+            return false;
         }
 
         llama_memory_clear(llama_get_memory(ctx), true);
@@ -1210,7 +1219,7 @@ static void winogrande_score(llama_context * ctx, const common_params & params) 
         // decode all tasks [i0, i1)
         if (!decode_helper(ctx, batch, batch_logits, n_batch, n_vocab)) {
             LOG_ERR("%s: llama_decode() failed\n", __func__);
-            return;
+            return false;
         }
 
         eval_pairs.clear();
@@ -1277,12 +1286,14 @@ static void winogrande_score(llama_context * ctx, const common_params & params) 
 
     LOG("\n");
 
-    if (n_done < 100) return;
+    if (n_done < 100) return true;
 
     const float p = 1.f*n_correct/n_done;
     const float sigma = 100.f*sqrt(p*(1-p)/(n_done-1));
 
     LOG_INF("Final Winogrande score(%d tasks): %.4lf +/- %.4lf\n", n_done, 100*p, sigma);
+
+    return true;
 }
 
 static bool deserialize_string(std::istream & in, std::string & str) {
@@ -1387,7 +1398,7 @@ static bool multiple_choice_prepare_one_task(llama_context * ctx, multiple_choic
 //     git@hf.co:datasets/Stevross/mmlu
 //     https://huggingface.co/datasets/truthful_qa
 //
-static void multiple_choice_score(llama_context * ctx, const common_params & params) {
+static bool multiple_choice_score(llama_context * ctx, const common_params & params) {
     const llama_model * model = llama_get_model(ctx);
     const llama_vocab * vocab = llama_model_get_vocab(model);
 
@@ -1396,14 +1407,14 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
     strstream.read((char *)&n_task, sizeof(n_task));
     if (strstream.fail() || n_task == 0) {
         LOG_ERR("%s: no tasks\n", __func__);
-        return;
+        return false;
     }
     LOG_INF("%s: there are %u tasks in prompt\n", __func__, n_task);
     std::vector<uint32_t> task_pos(n_task);
     strstream.read((char *)task_pos.data(), task_pos.size()*sizeof(uint32_t));
     if (strstream.fail()) {
         LOG_ERR("%s: failed to read task positions from prompt\n", __func__);
-        return;
+        return false;
     }
 
     std::vector<multiple_choice_task> tasks;
@@ -1417,7 +1428,7 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
             ++i;
             if (!task.deserialize(strstream)) {
                 LOG_ERR("%s: failed to read task %d of %u\n", __func__, i, n_task);
-                return;
+                return false;
             }
             if (i%n_dot == 0) LOG(".");
         }
@@ -1438,7 +1449,7 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
             strstream.seekg(task_pos[idx], std::ios::beg);
             if (!task.deserialize(strstream)) {
                 LOG_ERR("%s: failed to read task %d at position %u\n", __func__, idx, task_pos[idx]);
-                return;
+                return false;
             }
         }
         n_task = params.multiple_choice_tasks;
@@ -1474,7 +1485,7 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
         int nbad = n_bad;
         if (nbad > 0) {
             LOG_ERR("%s: found %d malformed tasks\n", __func__, nbad);
-            return;
+            return false;
         }
     } else {
         int n_dot = std::max((int) n_task/100, 1);
@@ -1482,7 +1493,7 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
         for (auto& task : tasks) {
             ++i_task;
             if (!multiple_choice_prepare_one_task(ctx, task, true)) {
-                return;
+                return false;
             }
             if (i_task%n_dot == 0) {
                 LOG(".");
@@ -1538,7 +1549,7 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
             if (s0 + num_answers > max_seq) {
                 if (s0 == 0) {
                     LOG_ERR("%s : task %zu requires a higher -np|--parallel value (at least %d)\n", __func__, i0, num_answers);
-                    return;
+                    return false;
                 }
                 break;
             }
@@ -1581,7 +1592,7 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
 
         if (i0 == i1) {
             LOG_ERR("%s : task %zu does not fit in the context window (requires %zu tokens)\n", __func__, i0, tasks[i0].required_tokens);
-            return;
+            return false;
         }
 
         llama_memory_clear(llama_get_memory(ctx), true);
@@ -1589,7 +1600,7 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
         // decode all tasks [i0, i1)
         if (!decode_helper(ctx, batch, batch_logits, n_batch, n_vocab)) {
             LOG_ERR("%s: llama_decode() failed\n", __func__);
-            return;
+            return false;
         }
 
         // Compute log-probs in parallel
@@ -1663,7 +1674,7 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
     }
 
 
-    if (n_done < 100 && (params.multiple_choice_tasks != 0 && params.multiple_choice_tasks < (size_t)n_task)) return;
+    if (n_done < 100 && (params.multiple_choice_tasks != 0 && params.multiple_choice_tasks < (size_t)n_task)) return true;
 
     float p = 1.f*n_correct/n_done;
     float sigma = sqrt(p*(1-p)/(n_done-1));
@@ -1674,27 +1685,29 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
     LOG_INF("Random chance: %.4f +/- %.4f\n", 100.f*p, 100.f*sigma);
 
     LOG_INF("\n");
+
+    return true;
 }
 
-static void kl_divergence(llama_context * ctx, const common_params & params) {
+static bool kl_divergence(llama_context * ctx, const common_params & params) {
     const llama_model * model = llama_get_model(ctx);
     const llama_vocab * vocab = llama_model_get_vocab(model);
 
     if (params.logits_file.empty()) {
         LOG_ERR("%s: you must provide a name of a file containing the log probabilities of the base model\n", __func__);
-        return;
+        return false;
     }
     std::ifstream in(params.logits_file.c_str(), std::ios::binary);
     if (!in) {
         LOG_ERR("%s: failed to open %s\n", __func__, params.logits_file.c_str());
-        return;
+        return false;
     }
     {
         char check[9]; check[8] = 0;
         in.read(check, 8);
         if (in.fail() || strncmp("_logits_", check, 8) != 0) {
             LOG_ERR("%s: %s does not look like a file containing log-probabilities\n", __func__, params.logits_file.c_str());
-            return;
+            return false;
         }
     }
 
@@ -1703,7 +1716,7 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
     if (n_ctx > llama_n_ctx(ctx)) {
         LOG_ERR("%s: %s has been computed with %u, while the current context is %d. Increase it with -c and retry\n",
                 __func__, params.logits_file.c_str(), n_ctx, params.n_ctx);
-        return;
+        return false;
     }
 
     int n_vocab;
@@ -1712,17 +1725,17 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
     in.read((char *)&n_chunk, sizeof(n_chunk));
     if (in.fail()) {
         LOG_ERR("%s: failed reading n_vocab, n_chunk from %s\n", __func__, params.logits_file.c_str());
-        return;
+        return false;
     }
     if (n_vocab != llama_vocab_n_tokens(vocab)) {
         LOG_ERR("%s: inconsistent vocabulary (%d vs %d)\n", __func__, n_vocab, llama_vocab_n_tokens(vocab));
-        return;
+        return false;
     }
 
     std::vector<llama_token> tokens(size_t(n_ctx) * n_chunk);
     if (in.read((char *)tokens.data(), tokens.size()*sizeof(tokens[0])).fail()) {
         LOG_ERR("%s: failed reading evaluation tokens from %s\n", __func__, params.logits_file.c_str());
-        return;
+        return false;
     }
 
     if (params.n_chunks >= 0) {
@@ -1823,7 +1836,7 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
 
             if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
                 LOG_ERR("%s : failed to decode\n", __func__);
-                return;
+                return false;
             }
 
             if (num_batches > 1 && n_outputs > 0) {
@@ -1851,7 +1864,7 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
         for (int seq = 0; seq < n_seq_batch; seq++) {
             if (in.read((char *)log_probs_uint16.data(), log_probs_uint16.size()*sizeof(uint16_t)).fail()) {
                 LOG_ERR("%s: failed reading log-probs for chunk %d\n", __func__, i + seq);
-                return;
+                return false;
             }
 
             const float * all_logits = num_batches > 1 ? logits.data() : llama_get_logits_ith(ctx, seq*n_ctx + first);
@@ -1894,7 +1907,7 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
 
     LOG("\n");
 
-    if (kld.count < 100) return; // we do not wish to do statistics on so few values
+    if (kld.count < 100) return true; // we do not wish to do statistics on so few values
 
     std::sort(kld_values.begin(), kld_values.end());
     std::sort(p_diff_values.begin(), p_diff_values.end());
@@ -1990,6 +2003,8 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
 
     const double same_top_p = 1.0*kld.n_same_top/kld.count;
     LOG("Same top p: %6.3lf ± %5.3lf %%\n", 100.0*same_top_p, 100.0*sqrt(same_top_p*(1.0 - same_top_p)/(kld.count - 1)));
+
+    return true;
 }
 
 // satisfies -Wmissing-declarations
@@ -2063,17 +2078,18 @@ int llama_perplexity(int argc, char ** argv) {
         LOG_INF("%s\n", common_params_get_system_info(params).c_str());
     }
 
-    struct results_perplexity results;
+    bool ok;
     if (params.hellaswag) {
-        hellaswag_score(ctx, params);
+        ok = hellaswag_score(ctx, params);
     } else if (params.winogrande) {
-        winogrande_score(ctx, params);
+        ok = winogrande_score(ctx, params);
     } else if (params.multiple_choice) {
-        multiple_choice_score(ctx, params);
+        ok = multiple_choice_score(ctx, params);
     } else if (params.kl_divergence) {
-        kl_divergence(ctx, params);
+        ok = kl_divergence(ctx, params);
     } else {
-        results = perplexity(ctx, params, n_ctx);
+        // the perplexity is at least 1, other values mark an error
+        ok = !(perplexity(ctx, params, n_ctx).ppl_value <= 0);
     }
 
     LOG("\n");
@@ -2082,8 +2098,8 @@ int llama_perplexity(int argc, char ** argv) {
 
     llama_backend_free();
 
-    // the logger is not flushed at exit
+    // the logger is not flushed at exit on Windows
     common_log_flush(common_log_main());
 
-    return 0;
+    return ok ? 0 : 1;
 }

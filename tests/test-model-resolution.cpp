@@ -2937,6 +2937,32 @@ static void test_task_assembly() {
     g_repos.clear();
 }
 
+static void test_parse_url() {
+    struct {
+        std::string url, user, password, host;
+        int         port;
+        std::string path;
+    } cases[] = {
+        { "http://user:pass@host:8080/x",                  "user", "pass", "host",             8080, "/x" },
+        { "https://cdn.jsdelivr.net/gh/u/repo@main/i.png", "",     "",     "cdn.jsdelivr.net", 443,  "/gh/u/repo@main/i.png" },
+        { "https://medium.com/@user/a.png",                "",     "",     "medium.com",       443,  "/@user/a.png" },
+        { "https://trusted.com/a?mail=x@evil.com/b",       "",     "",     "trusted.com",      443,  "/a?mail=x@evil.com/b" },
+        { "https://h.com?x=1/2@y",                         "",     "",     "h.com",            443,  "/?x=1/2@y" },
+        { "http://h.com#@evil.com/b",                      "",     "",     "h.com",            80,   "/" },
+        { "http://h.com/a?b#c/@d",                         "",     "",     "h.com",            80,   "/a?b" },
+        { "http://user:p@ss@host/x",                       "user", "p@ss", "host",             80,   "/x" },
+        { "http://user@[::1]:81",                          "user", "",     "::1",              81,   "/" },
+    };
+    for (const auto & c : cases) {
+        const auto parts = common_http_parse_url(c.url);
+        if (parts.user != c.user || parts.password != c.password || parts.host != c.host || parts.port != c.port || parts.path != c.path) {
+            printf("test_parse_url: %s: got user '%s' password '%s' host '%s' port %d path '%s'\n", c.url.c_str(),
+                    parts.user.c_str(), parts.password.c_str(), parts.host.c_str(), parts.port, parts.path.c_str());
+            abort();
+        }
+    }
+}
+
 int main(void) {
     // unbuffered, so a crash cannot swallow the reports already printed
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -2963,6 +2989,7 @@ int main(void) {
     server.wait_until_ready();
     common_set_env("MODEL_ENDPOINT", "http://127.0.0.1:" + std::to_string(port) + "/");
 
+    test_parse_url();
     test_plan_resolution();
     test_plan_partials();
     test_sidecar_removal();

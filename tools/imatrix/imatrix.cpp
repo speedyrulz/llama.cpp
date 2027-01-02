@@ -85,8 +85,8 @@ public:
     IMatrixCollector() = default;
     void set_params(common_params params) { m_params = std::move(params); }
     bool collect_imatrix(struct ggml_tensor * t, bool ask, void * user_data);
-    void save_imatrix_legacy(int32_t ncall = -1) const;
-    void save_imatrix(int32_t n_chunk = -1) const;
+    bool save_imatrix_legacy(int32_t ncall = -1) const;
+    bool save_imatrix(int32_t n_chunk = -1) const;
     bool load_imatrix(const char * file_name);
     const std::unordered_map<std::string, Stats> & get_mstats() const { return m_stats; }
     void set_n_layer_nextn(int32_t n_layer_nextn) { m_n_layer_nextn = n_layer_nextn; }
@@ -787,7 +787,7 @@ bool IMatrixCollector::collect_imatrix(struct ggml_tensor * t, bool ask, void * 
     return true;
 }
 
-void IMatrixCollector::save_imatrix_legacy(int32_t ncall) const {
+bool IMatrixCollector::save_imatrix_legacy(int32_t ncall) const {
     auto fname = m_params.out_file;
 
     if (ncall > 0) {
@@ -888,17 +888,24 @@ void IMatrixCollector::save_imatrix_legacy(int32_t ncall) const {
         out.write(dataset_file, len);
     }
 
+    out.close();
+    if (!out) {
+        LOG_ERR("%s: failed to write %s\n", __func__, fname.c_str());
+        return false;
+    }
+
     LOGV(1, "\n");
     LOG_DBGV(1, "%s: stored collected data after %d chunks in %s\n", __func__, m_last_chunk, fname.c_str());
+
+    return true;
 }
 
-void IMatrixCollector::save_imatrix(int32_t n_chunk) const {
+bool IMatrixCollector::save_imatrix(int32_t n_chunk) const {
     auto fname = m_params.out_file;
     int8_t use_legacy_format = m_params.imat_dat;
 
     if (use_legacy_format > 0) {
-        this->save_imatrix_legacy(n_chunk);
-        return;
+        return this->save_imatrix_legacy(n_chunk);
     }
     // only warn when `--output-format gguf` is not specified
     if (use_legacy_format == 0 && !string_ends_with(fname, ".gguf")) {
@@ -1100,13 +1107,19 @@ void IMatrixCollector::save_imatrix(int32_t n_chunk) const {
         }
     }
 
-    gguf_write_to_file(ctx_gguf, fname.c_str(), false);
+    const bool ok = gguf_write_to_file(ctx_gguf, fname.c_str(), false);
 
-    LOGV(1, "\n");
-    LOG_DBGV(1, "%s: stored collected data after %d chunks in %s\n", __func__, m_last_chunk, fname.c_str());
+    if (ok) {
+        LOGV(1, "\n");
+        LOG_DBGV(1, "%s: stored collected data after %d chunks in %s\n", __func__, m_last_chunk, fname.c_str());
+    } else {
+        LOG_ERR("%s: failed to write %s\n", __func__, fname.c_str());
+    }
 
     gguf_free(ctx_gguf);
     ggml_free(ctx);
+
+    return ok;
 }
 
 bool IMatrixCollector::load_imatrix(const char * file_name) {
@@ -1116,6 +1129,11 @@ bool IMatrixCollector::load_imatrix(const char * file_name) {
     }
 
     const bool is_legacy = loaded.is_legacy;
+    if (!is_legacy && !loaded.has_metadata) {
+        LOG_ERR("%s: missing imatrix metadata in file %s\n", __func__, file_name);
+        return false;
+    }
+
     if (loaded.n_layer_nextn > 0) {
         if (m_n_layer_nextn == 0) { m_n_layer_nextn = loaded.n_layer_nextn; }
         else if (m_n_layer_nextn != loaded.n_layer_nextn) {
@@ -2514,9 +2532,7 @@ int main(int argc, char ** argv) {
             LOG_INF("%s : saving combined imatrix to '%s'\n", __func__, params.out_file.c_str());
         }
 
-        g_collector.save_imatrix();
-
-        return 0;
+        return g_collector.save_imatrix() ? 0 : 1;
     }
 
     {
@@ -2680,12 +2696,12 @@ int main(int argc, char ** argv) {
     }
 
     // a failed probe still saves what was collected, without probe rows
-    if (probe_ok || !probe_only) { g_collector.save_imatrix(); }
+    const bool save_ok = (probe_ok || !probe_only) && g_collector.save_imatrix();
 
     LOG("\n");
     llama_perf_context_print(ctx);
 
     llama_backend_free();
 
-    return probe_ok ? 0 : 1;
+    return probe_ok && save_ok ? 0 : 1;
 }

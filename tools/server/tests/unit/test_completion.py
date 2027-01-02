@@ -996,3 +996,65 @@ def test_completion_n_cmpl_split_batch():
         ])
         assert [r.status_code for r in results] == [200, 200, 200]
         assert results[2].body[0]["content"] == results[2].body[1]["content"]
+
+
+@pytest.mark.parametrize("fields", [{}, {"grammar": None}, {"grammar": ""}])
+def test_completion_json_schema_with_empty_grammar(fields):
+    global server
+    server.start()
+    res = server.make_request("POST", "/completion", data={
+        "prompt": "Once upon a time",
+        "n_predict": 16,
+        "json_schema": {"const": "zq"},
+        **fields,
+    })
+    assert res.status_code == 200
+    assert res.body["content"] == '"zq"'
+
+
+@pytest.mark.parametrize("field,fields", [
+    ("repeat_last_n", {"repeat_penalty": 1.1}),
+    ("dry_penalty_last_n", {"dry_multiplier": 0.5}),
+])
+def test_completion_penalty_window_limited_to_context(field, fields):
+    global server
+    server.start()
+    n_ctx = server.make_request("GET", "/props").body["default_generation_settings"]["n_ctx"]
+    # the samplers allocate memory for the whole window, so it must not follow the request value
+    for value, expected in [(1000000, n_ctx), (n_ctx - 1, n_ctx - 1), (0, 0)]:
+        res = server.make_request("POST", "/completion", data={
+            "prompt": "Once upon a time",
+            "n_predict": 4,
+            field: value,
+            **fields,
+        })
+        assert res.status_code == 200
+        assert res.body["generation_settings"][field] == expected
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_completion_usage_prompt_array(n):
+    global server
+    server.start()
+
+    def usage(prompt):
+        res = server.make_request("POST", "/v1/completions", data={"prompt": prompt, "max_tokens": 4, "n": n, "ignore_eos": True, "cache_prompt": False})
+        assert res.status_code == 200
+        return res.body["usage"]
+
+    prompts = ["Once", "Once upon a time there was a little girl"]
+    single = [usage(p) for p in prompts]
+    assert single[0]["prompt_tokens"] != single[1]["prompt_tokens"]
+    res = usage(prompts)
+    assert res["prompt_tokens"] == sum(u["prompt_tokens"] for u in single)
+    assert res["completion_tokens"] == 4 * n * len(prompts)
+    assert res["total_tokens"] == res["prompt_tokens"] + res["completion_tokens"]
+    assert res["prompt_tokens_details"]["cached_tokens"] == 0
+
+
+def test_completion_multipart_invalid_utf8():
+    global server
+    server.start()
+    res = requests.post(server.make_url("/completion"), files={"prompt": (None, b"caf\xe9")}, timeout=DEFAULT_REQUEST_TIMEOUT)
+    assert res.status_code == 200
+    assert res.json()["prompt"].endswith("caf\ufffd")

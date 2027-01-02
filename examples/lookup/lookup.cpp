@@ -229,7 +229,10 @@ int main(int argc, char ** argv){
 
     // Update dynamic ngram cache with context ngram cache and save it to disk:
     common_ngram_cache_merge(ngram_cache_dynamic, ngram_cache_context);
-    common_ngram_cache_save(ngram_cache_dynamic, params.speculative.ngram_cache.lookup_cache_dynamic);
+    const std::string & fname_dynamic = params.speculative.ngram_cache.lookup_cache_dynamic;
+    if (!fname_dynamic.empty() && !common_ngram_cache_save(ngram_cache_dynamic, fname_dynamic)) {
+        LOG_ERR("failed to write dynamic lookup cache: %s\n", fname_dynamic.c_str());
+    }
 
     LOG("\n\n");
 

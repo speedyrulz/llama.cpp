@@ -468,6 +468,16 @@ def test_resize(monkeypatch):
     assert post("resize", size_mib=8)["ok"]
     assert status() == before
 
+    # the experts that were dropped by a smaller size come back with the larger one
+    assert post("resize", size_mib=4)["ok"]
+    small = status()["stats"]["slots_used"]
+    assert post("resize", size_mib=8)["ok"]
+    used = status()["stats"]["slots_used"]
+    assert used > small
+    assert post("release")["ok"] and post("restore")["ok"]
+    assert status()["stats"]["slots_used"] == used
+    assert complete() == expected
+
 
 @needs_gpu
 def test_failed_resize_keeps_the_cache(monkeypatch):
@@ -561,3 +571,35 @@ def test_file_of_another_size(monkeypatch, tmp_path):
     assert complete() == expected
     assert post("save")["ok"]
     assert file_clock(path) > clock
+
+
+@needs_gpu
+def test_stop_without_a_request_keeps_the_file(monkeypatch, tmp_path):
+    path = tmp_path / "moe-cache.bin"
+    start_moe(monkeypatch)
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_FILE", str(path))
+
+    # the warmup is not a use of the cache
+    server.start()
+    server.stop()
+    assert not path.exists()
+
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_MIB", "16")
+    server.start()
+    complete()
+    server.stop()
+    saved = path.read_bytes()
+
+    # a smaller cache holds fewer experts
+    monkeypatch.setenv("LLAMA_ARG_MOE_CACHE_MIB", "8")
+    server.sleep_idle_seconds = 1
+    server.start()
+    wait_for_sleep()
+    assert path.read_bytes() == saved
+    server.stop()
+    assert path.read_bytes() == saved
+
+    server.start()
+    complete()
+    server.stop()
+    assert path.read_bytes() != saved

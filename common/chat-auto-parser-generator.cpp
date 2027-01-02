@@ -34,7 +34,7 @@ common_chat_params peg_generator::generate_parser(const common_chat_template &  
     // Create the result structure
     common_chat_params data;
     data.prompt            = common_chat_template_direct_apply(tmpl, inputs);
-    data.generation_prompt = common_chat_template_generation_prompt(tmpl, inputs);
+    data.generation_prompt = common_chat_template_generation_prompt(tmpl, inputs, &data.prompt);
     data.format            = COMMON_CHAT_FORMAT_PEG_NATIVE;
     data.preserved_tokens  = autoparser.preserved_tokens;
     data.additional_stops.insert(data.additional_stops.end(),
@@ -284,12 +284,18 @@ common_peg_parser analyze_tools::build_func_parser(common_chat_peg_builder & p, 
                                                     const common_peg_parser & call_id_section, bool have_call_id,
                                                     const common_peg_parser & args,
                                                     std::optional<common_peg_parser> atomic_peek) const {
-    auto              open           = p.tool_open(function.name_prefix + p.tool_name(p.literal(name)) + function.name_suffix);
+    const bool        id_before_name = call_id.pos == call_id_position::PRE_FUNC_NAME && !call_id.suffix.empty();
+    auto              id_section     = id_before_name ? p.tool_id(p.until(call_id.suffix)) + call_id.suffix : p.eps();
+    auto              open           = p.tool_open(function.name_prefix + id_section + p.tool_name(p.literal(name)) + function.name_suffix);
     bool              matched_atomic = false;
     common_peg_parser func_parser    = p.eps();
 
     if (!function.args_separator.empty()) {
         open = open + p.space() + p.literal(function.args_separator);
+    }
+
+    if (id_before_name) {
+        open = p.atomic(open);
     }
 
     if (!function.name_suffix.empty()) {
@@ -381,10 +387,10 @@ common_peg_parser analyze_tools::build_tool_parser_tag_json(parser_build_context
                                             (format.section_end.empty() ? p.end() : p.literal(format.section_end)));
         }
     } else {
-        std::string separator = ", ";  // Default
         if (inputs.parallel_tool_calls) {
+            auto next_call = p.space() + p.optional(p.literal(",") + p.space()) + tool_choice;
             tool_calls = p.trigger_rule("tool-call", format.section_start + tool_choice +
-                                                         p.zero_or_more(separator + tool_choice) + format.section_end);
+                                                         p.zero_or_more(next_call) + format.section_end);
         } else {
             tool_calls = p.trigger_rule("tool-call", format.section_start + tool_choice + format.section_end);
         }
@@ -499,11 +505,10 @@ common_peg_parser analyze_tools::build_tool_parser_tag_tagged(parser_build_conte
                                             (format.section_end.empty() ? p.end() : p.literal(format.section_end) + p.space()));
         }
     } else {
-        std::string separator = ", ";  // Default
-
         if (inputs.parallel_tool_calls) {
+            auto next_call = p.space() + p.optional(p.literal(",") + p.space()) + tool_choice;
             tool_calls = p.trigger_rule("tool-call", format.section_start + p.space() + tool_choice +
-                                                         p.zero_or_more(separator + tool_choice) + p.space() +
+                                                         p.zero_or_more(next_call) + p.space() +
                                                          format.section_end);
         } else {
             tool_calls = p.trigger_rule(

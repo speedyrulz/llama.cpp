@@ -76,20 +76,18 @@ public:
 
         const int64_t n_head = hparams.n_head();
         const int32_t n_seqs = ubatch->n_seqs;
-        const int32_t n_seqs_unq = ubatch->n_seqs_unq;
         const int32_t n_tokens = ubatch->n_tokens;
         const int32_t n_seq_tokens = ubatch->n_seq_tokens;
 
-        std::vector<llama_pos> p0(n_seqs_unq);
+        std::vector<llama_pos> p0(n_seqs);
         std::fill(p0.begin(), p0.end(), std::numeric_limits<llama_pos>::max());
 
-        // get lowest token position in a ubatch for each stream
+        // get lowest token position in a ubatch for each sequence set
         for (int i = 0; i < n_tokens; ++i) {
-            llama_seq_id seq_id = ubatch->seq_id[i][0];
-            int32_t seq_idx = ubatch->seq_idx[seq_id];
+            const int32_t s = i / n_seq_tokens;
             llama_pos pos = ubatch->pos[i];
-            if (p0[seq_idx] > pos) {
-                p0[seq_idx] = pos;
+            if (p0[s] > pos) {
+                p0[s] = pos;
             }
         }
 
@@ -114,13 +112,11 @@ public:
 
             for (int s = 0; s < n_seqs; ++s) {
                 for (int i = 0; i < n_seq_tokens; ++i) {
-                    llama_seq_id seq_id = ubatch->seq_id[s * n_seq_tokens + i][0];
-                    int32_t seq_idx = ubatch->seq_idx[seq_id];
                     llama_pos pos = ubatch->pos[s * n_seq_tokens + i];
-                    int pos_rel = pos - p0[seq_idx];
+                    int pos_rel = pos - p0[s];
 
                     for (int h = 0; h < n_head; ++h) {
-                        data[seq_idx * n_head * n_seq_tokens + i * n_head + h] = -slopes[h] * (pos_rel + 1);
+                        data[s * n_head * n_seq_tokens + i * n_head + h] = -slopes[h] * (pos_rel + 1);
                     }
                 }
             }
@@ -134,13 +130,11 @@ public:
 
             for (int s = 0; s < n_seqs; ++s) {
                 for (int i = 0; i < n_seq_tokens; ++i) {
-                    llama_seq_id seq_id = ubatch->seq_id[s * n_seq_tokens + i][0];
-                    int32_t seq_idx = ubatch->seq_idx[seq_id];
                     llama_pos pos = ubatch->pos[s * n_seq_tokens + i];
-                    int pos_rel = pos - p0[seq_idx];
+                    int pos_rel = pos - p0[s];
 
                     for (int h = 0; h < n_head; ++h) {
-                        data[seq_idx * n_head * n_seq_tokens + i * n_head + h] = -slopes[h] * (n_seq_tokens - pos_rel - 1);
+                        data[s * n_head * n_seq_tokens + i * n_head + h] = -slopes[h] * (n_seq_tokens - pos_rel - 1);
                     }
                 }
             }
@@ -155,18 +149,16 @@ public:
             for (int s = 0; s < n_seqs; ++s) {
                 for (int h = 0; h < n_head; ++h) {
                     for (int j = 0; j < n_seq_tokens; ++j) {
-                        llama_seq_id seq_id = ubatch->seq_id[s * n_seq_tokens + j][0];
-                        int32_t seq_idx = ubatch->seq_idx[seq_id];
                         llama_pos pos_j = ubatch->pos[s * n_seq_tokens + j];
-                        int pos_rel_j = pos_j - p0[seq_idx];
+                        int pos_rel_j = pos_j - p0[s];
 
                         for (int i = 0; i < n_seq_tokens; ++i) {
                             llama_pos pos_i = ubatch->pos[s * n_seq_tokens + i];
-                            int pos_rel_i = pos_i - p0[seq_idx];
+                            int pos_rel_i = pos_i - p0[s];
 
                             int index = pos_rel_j - pos_rel_i;
                             float s_index = index >= 0 ? -slopes[h] * index : -INFINITY;
-                            data[seq_idx * n_head * n_seq_tokens * n_seq_tokens + h * n_seq_tokens * n_seq_tokens + j * n_seq_tokens + i] = s_index;
+                            data[s * n_head * n_seq_tokens * n_seq_tokens + h * n_seq_tokens * n_seq_tokens + j * n_seq_tokens + i] = s_index;
                         }
                     }
                 }

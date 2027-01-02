@@ -136,6 +136,8 @@ class GGUFReader:
 
     def __init__(self, path: os.PathLike[str] | str, mode: Literal['r', 'r+', 'c'] = 'r'):
         self.data = np.memmap(path, mode = mode)
+        # same memory, but views of a plain ndarray are much faster than views of a memmap
+        self._nd = self.data.view(np.ndarray)
         offs = 0
 
         # Check for GGUF magic
@@ -209,10 +211,9 @@ class GGUFReader:
         self, offset: int, dtype: npt.DTypeLike, count: int = 1, override_order: None | Literal['I', 'S', '<'] = None,
     ) -> npt.NDArray[Any]:
         count = int(count)
-        itemsize = int(np.empty([], dtype = dtype).itemsize)
-        end_offs = offset + itemsize * count
-        arr = self.data[offset:end_offs].view(dtype=dtype)[:count]
-        return arr.view(arr.dtype.newbyteorder(self.byte_order if override_order is None else override_order))
+        dt = np.dtype(dtype).newbyteorder(self.byte_order if override_order is None else override_order)
+        end_offs = offset + dt.itemsize * count
+        return self._nd[offset:end_offs].view(dt)[:count]
 
     def _push_field(self, field: ReaderField, skip_sum: bool = False) -> int:
         if field.name in self.fields:

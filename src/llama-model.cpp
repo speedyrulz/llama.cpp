@@ -1652,13 +1652,19 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     std::string act_cls;
     if (ml.get_key(LLM_KV_CLASSIFIER_ACTIVATION, act_cls, false)) {
         const auto it = LLM_CLS_ACT_TYPES_FROM_STRING.find(act_cls);
-        GGML_ASSERT(it != LLM_CLS_ACT_TYPES_FROM_STRING.end() && "unsupported classifier activation");
+        if (it == LLM_CLS_ACT_TYPES_FROM_STRING.end()) {
+            throw std::runtime_error("unsupported classifier activation: " + act_cls);
+        }
         hparams.act_cls = it->second;
     }
     ml.get_key(LLM_KV_BLOCK_COUNT,             hparams.n_layer_all);
-    GGML_ASSERT(hparams.n_layer_all > 0 && hparams.n_layer_all <= LLAMA_MAX_LAYERS);
+    if (hparams.n_layer_all == 0 || hparams.n_layer_all > LLAMA_MAX_LAYERS) {
+        throw std::runtime_error(format("invalid block count: %u", hparams.n_layer_all));
+    }
     ml.get_key(LLM_KV_NEXTN_PREDICT_LAYERS,    hparams.n_layer_nextn,   false);
-    GGML_ASSERT(hparams.n_layer_nextn <= hparams.n_layer_all);
+    if (hparams.n_layer_nextn > hparams.n_layer_all) {
+        throw std::runtime_error(format("invalid number of nextn layers: %u of %u", hparams.n_layer_nextn, hparams.n_layer_all));
+    }
     ml.get_key(LLM_KV_EXPERT_COUNT,            hparams.n_expert,        false);
     std::fill(hparams.n_expert_used_arr.begin(), hparams.n_expert_used_arr.end(), 0);
     ml.get_key_or_arr(LLM_KV_EXPERT_USED_COUNT, hparams.n_expert_used_arr, hparams.n_layer_all, false);
@@ -1682,8 +1688,9 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
         ml.get_key(LLM_KV_CONVNEXT_EMBEDDING_LENGTH, hparams.convnext.n_embd);
         ml.get_key(LLM_KV_CONVNEXT_BLOCK_COUNT,      hparams.convnext.n_layer);
 
-        GGML_ASSERT(hparams.posnet.n_layer   <= hparams.n_layer_all);
-        GGML_ASSERT(hparams.convnext.n_layer <= hparams.n_layer_all);
+        if (hparams.posnet.n_layer > hparams.n_layer_all || hparams.convnext.n_layer > hparams.n_layer_all) {
+            throw std::runtime_error(format("invalid number of posnet (%u) or convnext (%u) layers", hparams.posnet.n_layer, hparams.convnext.n_layer));
+        }
     }
 
     // models may route a different number of experts per layer, so validate the maximum
@@ -1693,15 +1700,11 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
             (hparams.n_expert > 0 && n_expert_used_max == 0)) {
         throw std::runtime_error(format("invalid expert count: %u experts, %u used", hparams.n_expert, n_expert_used_max));
     }
-    if (hparams.n_expert > 0) {
-        GGML_ASSERT(hparams.n_expert_groups < hparams.n_expert);
-        if (hparams.n_expert_groups > 1) {
-            GGML_ASSERT(hparams.n_expert % hparams.n_expert_groups == 0);
-            GGML_ASSERT(hparams.n_group_used > 0);
-            GGML_ASSERT(hparams.n_group_used < hparams.n_expert_groups);
-        }
-    } else {
-        GGML_ASSERT(hparams.n_expert_groups == 0);
+    const bool expert_groups_ok = hparams.n_expert == 0 ? hparams.n_expert_groups == 0 :
+        hparams.n_expert_groups < hparams.n_expert && (hparams.n_expert_groups <= 1 ||
+            (hparams.n_expert % hparams.n_expert_groups == 0 && hparams.n_group_used > 0 && hparams.n_group_used < hparams.n_expert_groups));
+    if (!expert_groups_ok) {
+        throw std::runtime_error(format("invalid expert groups: %u experts, %u groups, %u used", hparams.n_expert, hparams.n_expert_groups, hparams.n_group_used));
     }
 
     std::fill(hparams.n_head_arr.begin(),       hparams.n_head_arr.end(),       0);
@@ -1750,7 +1753,9 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     std::string rope_scaling("linear");
     ml.get_key(LLM_KV_ROPE_SCALING_TYPE, rope_scaling, false);
     hparams.rope_scaling_type_train = llama_rope_scaling_type_from_string(rope_scaling);
-    GGML_ASSERT(hparams.rope_scaling_type_train != LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED);
+    if (hparams.rope_scaling_type_train == LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED) {
+        throw std::runtime_error("unknown rope scaling type: " + rope_scaling);
+    }
 
     std::string rope_section_order("tyxz");
     ml.get_key(LLM_KV_ROPE_SECTION_ORDER, rope_section_order, false);
@@ -1835,6 +1840,10 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     // per-arch hparams
     load_arch_hparams(ml);
 
+    if (hparams.n_expert > 0 && hparams.expert_gating_func > LLAMA_EXPERT_GATING_FUNC_TYPE_SQRT_SOFTPLUS) {
+        throw std::runtime_error(format("unknown expert gating function: %u", hparams.expert_gating_func));
+    }
+
     pimpl->n_bytes = ml.n_bytes;
 
     pimpl->desc_str = arch_name() + " " + type_name() + " " + ml.ftype_name();
@@ -1855,7 +1864,7 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
 void llama_model_base::load_vocab(llama_model_loader & ml) {
     const auto kv = LLM_KV(arch);
 
-    vocab.load(ml, kv);
+    vocab.load(ml, kv, /*n_tokens_only =*/ ml.no_alloc && !hparams.vocab_only);
 }
 
 void llama_model_base::load_prec_policy(llama_model_loader & ml) {

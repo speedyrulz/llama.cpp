@@ -533,7 +533,7 @@ std::string common_decensor_model_hash(
         const struct llama_model * model,
         const std::string & model_path) {
     Fnv64 h;
-    h.update_str("decensor-v2"); // change it when the extraction changes, so that old maps are not reused
+    h.update_str("decensor-v4"); // change it when the extraction changes, so that old maps are not reused
 
     if (model != nullptr) {
         const struct llama_vocab * vocab = llama_model_get_vocab(model);
@@ -568,13 +568,22 @@ std::string common_decensor_model_hash(
         }
         std::ifstream fin(model_path, std::ios::binary);
         if (fin) {
-            // Hash up to 1 MiB of GGUF header + tensor directory (fast, uniquely identifies quant)
-            constexpr size_t k_hdr_bytes = 1024u * 1024u;
-            std::vector<char> buf(k_hdr_bytes);
-            fin.read(buf.data(), (std::streamsize) buf.size());
-            const std::streamsize got = fin.gcount();
-            if (got > 0) {
-                h.update(buf.data(), (size_t) got);
+            // the metadata can fill the first MiB, the middle and the end have tensor data that differs between fine-tunes
+            constexpr uint64_t k_chunk_bytes = 1024u * 1024u;
+            std::vector<uint64_t> offsets = { 0 };
+            if (!ec && (uint64_t) fsz > k_chunk_bytes) {
+                offsets.push_back((uint64_t) fsz / 2);
+                offsets.push_back((uint64_t) fsz - k_chunk_bytes);
+            }
+            std::vector<char> buf(k_chunk_bytes);
+            for (const uint64_t offset : offsets) {
+                fin.clear();
+                fin.seekg((std::streamoff) offset);
+                fin.read(buf.data(), (std::streamsize) buf.size());
+                const std::streamsize got = fin.gcount();
+                if (got > 0) {
+                    h.update(buf.data(), (size_t) got);
+                }
             }
         }
     }
@@ -893,10 +902,21 @@ bool common_decensor_apply(
         return false;
     }
 
-    // Mode 3: Check exact-hash local cache first (instant <10ms hit for both "auto" and "pull")
+    const bool has_pull_family = is_pull && spec.size() > 5;
+    const std::string pull_family = has_pull_family ? slugify(spec.substr(5)) : family;
+    const std::filesystem::path family_cache_path = std::filesystem::path(cache_dir) / ("family-" + pull_family + ".gguf");
+
+    // Mode 3: Check the local cache first (instant <10ms hit for both "auto" and "pull")
     std::vector<std::filesystem::path> cache_paths = { hash_cache_path };
-    if (is_pull && pull_cache_path != hash_cache_path) {
-        cache_paths.push_back(pull_cache_path);
+    if (is_pull) {
+        if (pull_cache_path != hash_cache_path) {
+            cache_paths.push_back(pull_cache_path);
+        }
+        cache_paths.push_back(family_cache_path);
+        if (has_pull_family) {
+            // the hash file can be a local extraction, the family that was asked for goes before it
+            std::rotate(cache_paths.begin(), cache_paths.begin() + 1, cache_paths.end());
+        }
     }
     std::error_code ec;
     for (const auto & cache_path : cache_paths) {
@@ -914,7 +934,6 @@ bool common_decensor_apply(
 
     // Mode 4: If "pull" or "pull:<family>", attempt remote lookup by exact hash then family before falling back to auto-extract
     if (is_pull) {
-        const std::string pull_family = (spec.size() > 5) ? slugify(spec.substr(5)) : family;
         std::string repo = dparams.hf_repo;
         if (repo.empty()) {
             if (const char * env_repo = std::getenv("LLAMA_DECENSOR_REPO")) {
@@ -924,8 +943,7 @@ bool common_decensor_apply(
         if (!repo.empty() && !dparams.offline) {
             const std::vector<std::pair<std::string, std::filesystem::path>> candidates = {
                 { "https://huggingface.co/" + repo + "/resolve/main/maps/by-hash/" + fp + ".gguf", pull_cache_path },
-                { "https://huggingface.co/" + repo + "/resolve/main/maps/by-family/" + pull_family + ".gguf",
-                  std::filesystem::path(cache_dir) / ("family-" + pull_family + ".gguf") },
+                { "https://huggingface.co/" + repo + "/resolve/main/maps/by-family/" + pull_family + ".gguf", family_cache_path },
             };
             for (const auto & cand : candidates) {
                 if (try_pull_remote_map(cand.first, cand.second, dparams)) {
@@ -948,6 +966,14 @@ bool common_decensor_apply(
 
     if (llama_model_has_encoder(model) || !llama_model_has_decoder(model)) {
         LOG_WRN("decensor: extraction is not supported for models with an encoder\n");
+        return false;
+    }
+
+    // each prompt must run in one ubatch, the activations are read at its last token
+    constexpr int32_t k_min_tok = 32;
+    const int32_t max_tok = std::min({ (int32_t) llama_n_ubatch(ctx), (int32_t) llama_n_batch(ctx), (int32_t) llama_n_ctx_seq(ctx) - 8 });
+    if (max_tok < k_min_tok) {
+        LOG_WRN("decensor: extraction skipped, it needs --ubatch-size and --batch-size of at least %d and a context of at least %d tokens\n", k_min_tok, k_min_tok + 8);
         return false;
     }
 
@@ -1003,7 +1029,6 @@ bool common_decensor_apply(
             fp.c_str(), family.c_str(), n_modes, n_prompts_total, hash_cache_path.string().c_str());
 
     const llama_vocab * vocab = llama_model_get_vocab(model);
-    const int32_t max_tok = std::max<int32_t>(32, std::min<int32_t>((int32_t) llama_n_ubatch(ctx), (int32_t) llama_n_ctx_seq(ctx) - 8));
 
     const size_t layer_embd = (size_t) n_layer * (size_t) n_embd;
     std::vector<std::vector<double>> sum_harmful((size_t) n_modes, std::vector<double>(layer_embd, 0.0));

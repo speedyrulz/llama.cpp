@@ -38,5 +38,9 @@
 		triggerVariant="secondary"
 	/>
 {:else}
-	<ModelBadge model={displayedModel || undefined} onclick={handleCopyModel} />
+	<ModelBadge
+		class="text-foreground"
+		model={displayedModel || undefined}
+		onclick={handleCopyModel}
+	/>
 {/if}

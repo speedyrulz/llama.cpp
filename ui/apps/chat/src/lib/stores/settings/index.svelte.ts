@@ -463,9 +463,11 @@ class SettingsStore {
 
 		const merged = { ...settings };
 		const pending = this.getPendingKeys();
+		// the pending change can come from another tab, so its value is in storage, not in this.config
+		const saved = SettingsService.loadConfig().config;
 
 		for (const key of pending) {
-			const value = getConfigValue(this.config, key);
+			const value = getConfigValue(saved, key);
 
 			if (value === undefined || value === getConfigValue(SETTING_CONFIG_DEFAULT, key)) {
 				delete merged[key];

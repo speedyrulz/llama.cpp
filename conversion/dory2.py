@@ -39,6 +39,11 @@ class Dory2Model(TextModel):
         w.add_ssm_group_count(self.find_hparam(["linear_num_key_heads"]))
         w.add_ssm_householder_count(self.find_hparam(["linear_num_householder"]))
 
+    def prepare_tensors(self):
+        if any(name.endswith(".weight_scale") for name in self.model_tensors):
+            raise ValueError("The quantized (NVFP4 / MXFP8) Dory 2.0 checkpoint is not supported, convert nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 instead")
+        super().prepare_tensors()
+
     def modify_tensors(self, data_torch, name, bid):
         mapped = self.map_tensor_name(name)
         if name.endswith(".A_log"):

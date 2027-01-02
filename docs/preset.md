@@ -50,6 +50,8 @@ temp                 = 1.0
 chat-template-kwargs = {"reasoning_effort": "high"}
 ```
 
+A line that starts with `;` or `#` is a comment. A comment can also follow a value if there is a space or a tab before the `;` or `#`; without it, the character is part of the value (`api-key = abc#123`). If the same section name appears more than once, its options are merged, and a later value of the same key wins. Use only one name for each option: with both `c` and `ctx-size`, the order in the file is not used.
+
 The preset will be loaded similarly to the `--models-preset` option. Therefore, you can also override certain params via CLI arguments:
 
 ```sh

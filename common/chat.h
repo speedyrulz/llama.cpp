@@ -535,7 +535,8 @@ common_chat_prompt common_chat_template_direct_apply(
 
 std::string common_chat_template_generation_prompt(
     const common_chat_template &          tmpl,
-    const autoparser::generation_params & inputs);
+    const autoparser::generation_params & inputs,
+    const common_chat_prompt *            rendered = nullptr);
 
 
 // specialized per-task preset

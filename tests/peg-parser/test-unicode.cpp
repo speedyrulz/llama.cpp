@@ -349,6 +349,51 @@ void test_unicode(testing &t) {
         });
     });
 
+    t.test("until parser delimiters", [](testing &t) {
+        t.test("Unicode delimiter", [](testing &t) {
+            auto parser = build_peg_parser([](common_peg_parser_builder& p) {
+                return p.until("\xEF\xBD\x9C" "end");
+            });
+
+            // the first character of the delimiter also appears alone in the text
+            const std::string text = "\xE4\xBD\xA0 a\xEF\xBD\x9C" "b\xE5\xA5\xBD";
+
+            common_peg_parse_context complete(text + "\xEF\xBD\x9C" "end");
+            auto result = parser.parse(complete);
+            assert_result_equal(t, COMMON_PEG_PARSE_RESULT_SUCCESS, result.type);
+            t.assert_equal("end", text.size(), result.end);
+
+            common_peg_parse_context partial(text + "\xEF\xBD\x9C" "e", COMMON_PEG_PARSE_FLAG_LENIENT);
+            result = parser.parse(partial);
+            assert_result_equal(t, COMMON_PEG_PARSE_RESULT_SUCCESS, result.type);
+            t.assert_equal("end before a partial delimiter", text.size(), result.end);
+        });
+
+        t.test("token delimiter", [](testing &t) {
+            common_peg_tokens tokens;
+            tokens.ids.emplace("<a>", 1);
+            tokens.tokens.emplace(1, common_peg_token{ "<a>", LLAMA_TOKEN_ATTR_CONTROL });
+
+            common_peg_parser_builder p(tokens);
+            p.set_root(p.until(p.token("<a>")));
+            auto parser = p.build();
+
+            // the same text not made of the token is content
+            const std::string text = "\xE4\xBD\xA0<a>\xE5\xA5\xBD";
+
+            std::vector<llama_token> ids(text.size() + 3, -1);
+            ids[0]           = 7;
+            ids[3]           = 8;
+            ids[6]           = 9;
+            ids[text.size()] = 1;
+
+            common_peg_parse_context ctx(text + "<a>", ids);
+            auto result = parser.parse(ctx);
+            assert_result_equal(t, COMMON_PEG_PARSE_RESULT_SUCCESS, result.type);
+            t.assert_equal("end", text.size(), result.end);
+        });
+    });
+
     t.test("json_string parser", [](testing &t) {
         t.test("valid UTF-8 characters", [](testing &t) {
             std::vector<test_case> test_cases {
@@ -463,6 +508,9 @@ void test_unicode(testing &t) {
 
                 // Mix of UTF-8 and escape sequences
                 {std::string("\xE4\xBD\xA0\\n\xE5\xA5\xBD\""), std::string("\xE4\xBD\xA0\\n\xE5\xA5\xBD"), COMMON_PEG_PARSE_RESULT_SUCCESS},
+
+                // ASCII, control characters, UTF-8 and escapes mixed
+                {std::string("a\tb\n\x7F\xE4\xBD\xA0<\\u00e9\xC3\xA9\\\\\""), std::string("a\tb\n\x7F\xE4\xBD\xA0<\\u00e9\xC3\xA9\\\\"), COMMON_PEG_PARSE_RESULT_SUCCESS},
 
                 // Escaped quote in UTF-8 string
                 {std::string("\xE4\xBD\xA0\\\"\xE5\xA5\xBD\""), std::string("\xE4\xBD\xA0\\\"\xE5\xA5\xBD"), COMMON_PEG_PARSE_RESULT_SUCCESS},

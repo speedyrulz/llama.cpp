@@ -789,6 +789,8 @@ struct parser_executor {
                 if (!result.success()) {
                     return result;
                 }
+            } else if ((unsigned char) c < 128) {
+                ++pos;
             } else {
                 auto utf8_result = common_parse_utf8_codepoint(ctx.input, pos);
 
@@ -852,6 +854,13 @@ struct parser_executor {
                 // Malformed UTF-8, or a sequence truncated by the end of a complete input.
                 // A delimiter cannot start inside bytes that fail to decode, so consume them and move on
                 invalid_utf8.push_back({pos, step.bytes_consumed});
+                pos += step.bytes_consumed;
+                last_valid_pos = pos;
+                continue;
+            }
+
+            if (matcher.nodes[0].children.count(step.symbol) == 0) {
+                // No delimiter starts with this symbol
                 pos += step.bytes_consumed;
                 last_valid_pos = pos;
                 continue;

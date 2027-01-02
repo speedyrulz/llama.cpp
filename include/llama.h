@@ -364,7 +364,7 @@ extern "C" {
         bool check_tensors;   // validate model tensor data
         bool use_extra_bufts; // use extra buffer types (used for weight repacking)
         bool no_host;         // bypass host buffer allowing extra buffers to be used
-        bool no_alloc;        // only load metadata and simulate memory allocations
+        bool no_alloc;        // only load metadata and simulate memory allocations, the vocab has only the number of tokens (unless vocab_only is set)
         bool load_mtp;        // whether to load MTP layers
     };
 
@@ -410,7 +410,7 @@ extern "C" {
         size_t        moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices by moe_cache_split, tensor_split, or free memory, 0 = disabled [EXPERIMENTAL]
         float         moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
         const float * moe_cache_split;     // proportion of moe_cache_size for each device (size: llama_max_devices()), NULL = tensor_split or free memory [EXPERIMENTAL]
-        const char *  moe_cache_file;      // file of llama_moe_cache_save_file(): the MoE cache starts with its experts, NULL = starts empty [EXPERIMENTAL]
+        const char *  moe_cache_file;      // file of llama_moe_cache_save_file(): the MoE cache starts with its experts, NULL = starts with whole layers, front to back [EXPERIMENTAL]
 
         // directory for a file that holds the K/V of the sparse attention layers, mapped to host memory, nullptr = off
         // Linux and macOS only [EXPERIMENTAL]
@@ -1089,9 +1089,10 @@ extern "C" {
     // Upon other return values, the memory state is restored to the state before this call
     //    0 - success
     //    1 - could not find a KV slot for the batch (try reducing the size of the batch or increase the context)
-    //    2 - aborted     (processed ubatches will remain in the context's memory)
+    //    2 - aborted     (processed ubatches will remain in the context's memory, except when the memory cannot remove a part of
+    //                     a sequence, e.g. recurrent and hybrid models: then the sequences of the aborted ubatch are removed completely)
     //   -1 - invalid input batch
-    // < -1 - fatal error (processed ubatches will remain in the context's memory)
+    // < -1 - fatal error (the memory is handled as for 2)
     DEPRECATED(LLAMA_API int32_t llama_decode(
             struct llama_context * ctx,
               struct llama_batch   batch),
@@ -1653,6 +1654,7 @@ extern "C" {
     /// @details Lazy grammar sampler, introduced in https://github.com/ggml-org/llama.cpp/pull/9639
     /// @param trigger_patterns A list of patterns that will trigger the grammar sampler. Pattern will be matched from the start of the generation output, and grammar sampler will be fed content starting from its first match group.
     /// @param trigger_tokens A list of tokens that will trigger the grammar sampler. Grammar sampler will be fed content starting from the trigger token included.
+    /// Returns NULL if parsing of grammar_str fails or a trigger pattern is not a valid regex.
     LLAMA_API struct llama_sampler * llama_sampler_init_grammar_lazy_patterns(
         const struct llama_vocab * vocab,
                       const char * grammar_str,

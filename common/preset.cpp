@@ -199,9 +199,12 @@ static std::map<std::string, std::map<std::string, std::string>> parse_ini_from_
         // ident ::= [a-zA-Z_] [a-zA-Z0-9_.-]*
         auto ident = p.rule("ident", p.chars("[a-zA-Z_]", 1, 1) + p.chars("[a-zA-Z0-9_.-]", 0, -1));
 
-        // value ::= (!eol-start .)*
-        auto eol_start = p.rule("eol-start", ws + (p.chars("[;#]", 1, 1) | newline | p.end()));
-        auto value = p.rule("value", p.zero_or_more(p.negate(eol_start) + p.any()));
+        // a comment after a value needs a space before it, so that a value can contain ; and #
+        // eol-start ::= [ \t]+ [;#] / ws (newline / EOF)
+        auto eol_start = p.rule("eol-start", (p.chars("[ \t]", 1, -1) + p.chars("[;#]", 1, 1)) | (ws + (newline | p.end())));
+
+        // value ::= (![;#] (!eol-start .)*)?
+        auto value = p.rule("value", p.optional(p.negate(p.chars("[;#]", 1, 1)) + p.zero_or_more(p.negate(eol_start) + p.any())));
 
         // header-line ::= "[" ws ident ws "]" eol
         auto header_line = p.rule("header-line", "[" + ws + p.tag("section-name", p.chars("[^]]")) + ws + "]" + eol);
@@ -237,7 +240,7 @@ static std::map<std::string, std::map<std::string, std::string>> parse_ini_from_
         if (node.tag == "section-name") {
             const std::string section = std::string(node.text);
             current_section = section;
-            parsed[current_section] = {};
+            parsed.try_emplace(current_section); // a repeated section adds to the first one
         } else if (node.tag == "key") {
             const std::string key = std::string(node.text);
             current_key = key;

@@ -24,7 +24,7 @@ common_chat_params ling3_dialect::init(
     common_chat_params data;
 
     data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs);
-    data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs);
+    data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs, {}, {}, {}, &data.prompt);
     data.format            = COMMON_CHAT_FORMAT_PEG_NATIVE;
     data.supports_thinking = true;
 
@@ -175,8 +175,11 @@ common_chat_params ling3_dialect::init(
                 args = args + p.zero_or_more(p.choice(optional_args));
             }
 
-            auto call = p.tool(p.tool_open(p.literal(CALL_START) + p.tool_name(p.literal(name)) +
-                                           p.optional(p.space())) +
+            // do not emit a name that is only the prefix of a longer one
+            auto name_end = p.peek(p.choice({ p.chars("[ \\n\\r\\t]", 1, 1), p.literal("<") }));
+
+            auto call = p.tool(p.atomic(p.tool_open(p.literal(CALL_START) + p.tool_name(p.literal(name)) + name_end)) +
+                               p.optional(p.space()) +
                                p.tool_args(args) +
                                p.tool_close(p.optional(p.space()) + p.literal(CALL_END)));
 

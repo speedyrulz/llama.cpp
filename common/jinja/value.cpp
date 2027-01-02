@@ -303,6 +303,18 @@ static void common_string_mark(const value & val, uint32_t & mark, bool & has_st
     }
 }
 
+value value_to_output_string(const value & val) {
+    // items are not marked as used: a template that only prints the tool arguments needs them as a JSON string, see caps_get()
+    uint32_t mark = ~0u;
+    bool has_string = false;
+    common_string_mark(val, mark, has_string, /* input_only */ true); // also throws on a value that contains itself
+    auto res = mk_val<value_string>(val->as_string());
+    if (has_string) {
+        res->mark_input(mark | MARK_INPUT);
+    }
+    return res;
+}
+
 static value tojson(const func_args & args) {
     args.ensure_count(1, 5);
     value val_ascii      = args.get_kwarg_or_pos("ensure_ascii", 1);
@@ -1412,7 +1424,7 @@ const func_builtins & value_array_t::get_builtins() const {
             // need to use const_cast here to modify the array
             value_array_t * arr_editable = const_cast<value_array_t *>(arr);
             arr_editable->push_back(args.get_pos(1));
-            return args.get_pos(0);
+            return mk_val<value_none>(); // like python, for {{ arr.append(x) or '' }}
         }},
         {"pop", [](const func_args & args) -> value {
             args.ensure_count(1, 2);
@@ -2043,11 +2055,32 @@ std::string value_to_string_repr(const value & val) {
     if (is_val<value_string>(val)) {
         const std::string val_str = val->as_string().str();
 
-        if (val_str.find('\'') != std::string::npos) {
-            return value_to_json(val);
-        } else {
-            return "'" + val_str + "'";
+        // same rules as python's repr(), but UTF-8 bytes are not checked
+        const bool has_single = val_str.find('\'') != std::string::npos;
+        const bool has_double = val_str.find('"')  != std::string::npos;
+        const char quote = has_single && !has_double ? '"' : '\'';
+
+        static const char hex[] = "0123456789abcdef";
+        std::string res(1, quote);
+        for (const unsigned char c : val_str) {
+            switch (c) {
+                case '\n': res += "\\n"; break;
+                case '\r': res += "\\r"; break;
+                case '\t': res += "\\t"; break;
+                default:
+                    if (c == '\\' || c == quote) {
+                        res += '\\';
+                        res += c;
+                    } else if (c < 0x20 || c == 0x7f) {
+                        res += "\\x";
+                        res += hex[c >> 4];
+                        res += hex[c & 0xf];
+                    } else {
+                        res += c;
+                    }
+            }
         }
+        return res + quote;
     } else {
         return val->as_repr();
     }

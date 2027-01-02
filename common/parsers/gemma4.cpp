@@ -294,7 +294,7 @@ common_chat_params gemma4_dialect::init(
     common_chat_params data;
 
     data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs);
-    data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs);
+    data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs, {}, {}, {}, &data.prompt);
 
     if (inputs.add_generation_prompt && string_ends_with(data.prompt.str(), "<turn|>\n")) {
         // This may happen if the model generates content + tool_call, the

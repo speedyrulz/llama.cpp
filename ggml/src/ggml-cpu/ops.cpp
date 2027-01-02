@@ -2734,12 +2734,10 @@ static void ggml_compute_forward_leaky_relu_f32(
         return;
     }
 
-    assert(ggml_is_contiguous_1(src0));
     assert(ggml_is_contiguous_1(dst));
     assert(ggml_are_same_shape(src0, dst));
 
-    const int n  = ggml_nrows(src0);
-    const int nc = src0->ne[0];
+    GGML_TENSOR_UNARY_OP_LOCALS
 
     float negative_slope;
     memcpy(&negative_slope, dst->op_params, sizeof(float));
@@ -2747,10 +2745,14 @@ static void ggml_compute_forward_leaky_relu_f32(
     assert(dst->nb[0]  == sizeof(float));
     assert(src0->nb[0] == sizeof(float));
 
-    for (int i = 0; i < n; i++) {
-        ggml_vec_leaky_relu_f32(nc,
-                (float *) ((char *) dst->data  + i*( dst->nb[1])),
-                (float *) ((char *) src0->data + i*(src0->nb[1])), negative_slope);
+    for (int64_t i3 = 0; i3 < ne3; i3++) {
+        for (int64_t i2 = 0; i2 < ne2; i2++) {
+            for (int64_t i1 = 0; i1 < ne1; i1++) {
+                ggml_vec_leaky_relu_f32(ne0,
+                        (float *) ((char *) dst->data  + i3*nb3  + i2*nb2  + i1*nb1),
+                        (float *) ((char *) src0->data + i3*nb03 + i2*nb02 + i1*nb01), negative_slope);
+            }
+        }
     }
 }
 
@@ -2765,12 +2767,10 @@ static void ggml_compute_forward_leaky_relu_half(
         return;
     }
 
-    assert(ggml_is_contiguous_1(src0));
     assert(ggml_is_contiguous_1(dst));
     assert(ggml_are_same_shape(src0, dst));
 
-    const int n  = ggml_nrows(src0);
-    const int nc = src0->ne[0];
+    GGML_TENSOR_UNARY_OP_LOCALS
 
     float negative_slope;
     memcpy(&negative_slope, dst->op_params, sizeof(float));
@@ -2778,12 +2778,16 @@ static void ggml_compute_forward_leaky_relu_half(
     assert(dst->nb[0]  == sizeof(T));
     assert(src0->nb[0] == sizeof(T));
 
-    for (int i = 0; i < n; i++) {
-        T       * y = (T *)       ((char *)       dst->data  + i*( dst->nb[1]));
-        const T * x = (const T *) ((const char *) src0->data + i*(src0->nb[1]));
-        for (int k = 0; k < nc; k++) {
-            const float v = type_conversion_table<T>::to_f32(x[k]);
-            y[k] = type_conversion_table<T>::from_f32(((v > 0.f) ? v : 0.f) + negative_slope * ((v < 0.0f) ? v : 0.f));
+    for (int64_t i3 = 0; i3 < ne3; i3++) {
+        for (int64_t i2 = 0; i2 < ne2; i2++) {
+            for (int64_t i1 = 0; i1 < ne1; i1++) {
+                T       * y = (T *)       ((char *)       dst->data  + i3*nb3  + i2*nb2  + i1*nb1);
+                const T * x = (const T *) ((const char *) src0->data + i3*nb03 + i2*nb02 + i1*nb01);
+                for (int64_t k = 0; k < ne0; k++) {
+                    const float v = type_conversion_table<T>::to_f32(x[k]);
+                    y[k] = type_conversion_table<T>::from_f32(((v > 0.f) ? v : 0.f) + negative_slope * ((v < 0.0f) ? v : 0.f));
+                }
+            }
         }
     }
 }
@@ -5587,6 +5591,8 @@ void ggml_compute_forward_get_rows(
 
     const ggml_tensor * src0 = dst->src[0];
 
+    GGML_ASSERT(src0->nb[0] == ggml_type_size(src0->type) || src0->ne[0] == 1);
+
     switch (src0->type) {
         case GGML_TYPE_Q1_0:
         case GGML_TYPE_Q2_0:
@@ -6961,7 +6967,7 @@ static void ggml_compute_forward_im2col_impl(
 
                         // micro kernel
                         TDST * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
-                        const TSRC * const src_data = (const TSRC *)((char *) src1->data + in*ofs0 + iic*ofs1); // [IH, IW]
+                        const char * const src_data = (const char *) src1->data + in*ofs0 + iic*ofs1; // [IH, IW]
 
                         for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
                             for (int64_t ikw = 0; ikw < KW; ikw++) {
@@ -6971,15 +6977,16 @@ static void ggml_compute_forward_im2col_impl(
                                 if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
                                     dst_data[iic*(KH*KW) + ikh*KW + ikw] = TDST();
                                 } else {
+                                    const TSRC * const src_row = (const TSRC *) (src_data + iih*nb11);
                                     if constexpr (std::is_same_v<TSRC, TDST>) {
-                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = src_data[iih*IW + iiw];
+                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = src_row[iiw];
                                     } else if constexpr (std::is_same_v<TSRC, float> && std::is_same_v<TDST, ggml_fp16_t>) {
-                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = GGML_CPU_FP32_TO_FP16(src_data[iih*IW + iiw]);
+                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = GGML_CPU_FP32_TO_FP16(src_row[iiw]);
                                     } else if constexpr (std::is_same_v<TSRC, float> && std::is_same_v<TDST, ggml_bf16_t>) {
-                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = GGML_FP32_TO_BF16(src_data[iih*IW + iiw]);
+                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = GGML_FP32_TO_BF16(src_row[iiw]);
                                     } else {
                                         dst_data[iic*(KH*KW) + ikh*KW + ikw] = type_conversion_table<TDST>::from_f32(
-                                            type_conversion_table<TSRC>::to_f32(src_data[iih*IW + iiw]));
+                                            type_conversion_table<TSRC>::to_f32(src_row[iiw]));
                                     }
                                 }
                             }
@@ -7754,11 +7761,11 @@ static void ggml_compute_forward_conv_transpose_2d_impl(
 
             for (int64_t i03 = 0; i03 < ne03; i03++) {
                 for (int64_t i02 = 0; i02 < ne02; i02++) {
-                    const kernel_t * const src = (kernel_t *)((char *) src0->data + i03*nb03 + i02*nb02);
                     kernel_t * dst_data = wdata + i02*ne01*ne00*ne03;
                     for (int64_t i01 = 0; i01 < ne01; i01++) {
+                        const kernel_t * const src = (kernel_t *)((char *) src0->data + i03*nb03 + i02*nb02 + i01*nb01);
                         for (int64_t i00 = 0; i00 < ne00; i00++) {
-                            dst_data[i01*ne00*ne03 + i00*ne03 + i03] = src[i01 * ne00 + i00];
+                            dst_data[i01*ne00*ne03 + i00*ne03 + i03] = src[i00];
                         }
                     }
                 }
@@ -8017,6 +8024,7 @@ void ggml_compute_forward_conv_2d_dw(
     GGML_ASSERT(dst->ne[3] == p.batch);
 
     if (ggml_is_contiguous(src)) {
+        GGML_ASSERT(ggml_is_contiguous(kernel));
         ggml_compute_forward_conv_2d_dw_whcn(params, src, kernel, dst, p);
     } else if (ggml_is_contiguous_channels(src)) {
         GGML_ASSERT(kernel->nb[0] >= kernel->nb[2] && kernel->nb[1] >= kernel->nb[0]);
@@ -8852,6 +8860,7 @@ static void ggml_compute_forward_argsort_f32(
     GGML_TENSOR_UNARY_OP_LOCALS
 
     GGML_ASSERT(nb0 == sizeof(float));
+    GGML_ASSERT(nb00 == sizeof(float) || ne00 == 1);
 
     const int ith = params->ith;
     const int nth = params->nth;

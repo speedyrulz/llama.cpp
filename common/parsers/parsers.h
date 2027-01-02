@@ -32,12 +32,14 @@ common_chat_prompt common_chat_template_direct_apply_impl(
     const std::optional<json> & additional_context = std::nullopt);
 
 // the suffix a template appends when add_generation_prompt is set
+// rendered: the unmodified result of common_chat_template_direct_apply_impl for the same arguments, saves one render
 std::string common_chat_template_generation_prompt_impl(
     const common_chat_template & tmpl,
     const autoparser::generation_params & inputs,
     const std::optional<json> & messages_override = std::nullopt,
     const std::optional<json> & tools_override = std::nullopt,
-    const std::optional<json> & additional_context = std::nullopt);
+    const std::optional<json> & additional_context = std::nullopt,
+    const common_chat_prompt * rendered = nullptr);
 
 bool is_lfm2_template(const std::string & src);
 

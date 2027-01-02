@@ -323,6 +323,7 @@ export class ChatMessageFlows {
 						content: newContent,
 						convId: msg.convId,
 						model: msg.model,
+						reasoningContent: msg.reasoningContent,
 						role: msg.role,
 						timestamp: Date.now(),
 						toolCalls: msg.toolCalls || '',
@@ -771,6 +772,7 @@ export class ChatMessageFlows {
 				userMessageId
 			);
 
+			activeConv.currNode = assistantMessage.id;
 			conversationsStore.addMessageToActive(assistantMessage);
 
 			await this.host.streamChatCompletion(conversationPath, assistantMessage);

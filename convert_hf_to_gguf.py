@@ -336,6 +336,9 @@ def main() -> None:
                 from conversion.deepseek import DeepseekV4DSparkModel
                 model_class = DeepseekV4DSparkModel
 
+        if args.vocab_only:
+            model_class.weights_optional = True
+
         if args.mtp or args.no_mtp:
             if not model_class.supports_mtp_export:
                 logger.error("--mtp / --no-nextn are not supported for %s", model_architecture)

@@ -716,9 +716,9 @@ common_peg_parser common_chat_peg_builder::build_json_tools_function_is_key(
         }
 
         auto tool_parser = tool(
-            tool_open(literal("{")) + space() +
-            literal("\"") + tool_name(literal(name)) + literal("\"") +
-            space() + literal(":") + space() +
+            atomic(tool_open(literal("{")) + space() +
+                   literal("\"") + tool_name(literal(name)) + literal("\"") +
+                   space() + literal(":")) + space() +
             inner_object +
             space() + tool_close(literal("}"))
         );
@@ -969,7 +969,9 @@ common_peg_parser common_chat_peg_builder::standard_json_tools(
     // Build the section with markers
     auto tool_calls = tool_choices;
     if (parallel_tool_calls) {
-        tool_calls = tool_calls + zero_or_more(space() + literal(",") + space() + tool_choices);
+        // only an array needs the comma, templates without one put the calls on separate lines
+        auto comma = literal(",") + space();
+        tool_calls = tool_calls + zero_or_more(space() + (array_wrapped ? comma : optional(comma)) + tool_choices);
     }
 
     if (array_wrapped) {
