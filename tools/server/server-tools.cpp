@@ -23,6 +23,8 @@
 #include <mutex>
 #include <random>
 #include <climits>
+#include <cmath>
+#include <optional>
 
 #if defined(_WIN32)
 #   ifndef NOMINMAX
@@ -1571,9 +1573,48 @@ static constexpr size_t SERVER_TOOL_GREP_SEARCH_MAX_RESULTS     = 100;
 static constexpr size_t SERVER_TOOL_GREP_SEARCH_MAX_OUTPUT_SIZE = 16 * 1024; // 16 KB
 static constexpr size_t SERVER_TOOL_GREP_SEARCH_MAX_LINE_SIZE   = 500;       // bytes
 
+// the backtracking matcher of libstdc++ is fast, but some patterns take exponential time
+struct search_pattern {
+    std::regex fast;
+    std::optional<std::regex> safe; // never backtracks, 2 to 4 times slower
+    int    n_repeat = 0; // each one can multiply the steps by the length of the text
+    double n_branch = 1;
+
+    search_pattern(const std::string & src, std::regex::flag_type flags, bool literal) : fast(src, flags) {
+#ifdef __GLIBCXX__
+        if (literal) {
+            return;
+        }
+        try {
+            safe.emplace(src, flags | std::regex_constants::__polynomial);
+        } catch (const std::regex_error &) {
+            return; // it does not support back-references
+        }
+        for (size_t i = 0; i < src.size(); i++) {
+            const char c = src[i];
+            if (c == '\\') {
+                i++;
+            } else if (c == '*' || c == '+' || c == '{') {
+                // a repeated group can take exponential time
+                n_repeat += i > 0 && src[i - 1] == ')' ? 100 : 1;
+            } else if (c == '?' || c == '|') {
+                n_branch *= 2;
+            }
+        }
+#else
+        GGML_UNUSED(literal);
+#endif
+    }
+
+    const std::regex & get(size_t n_text) const {
+        const double n_steps = n_branch * std::pow((double) n_text, n_repeat + 1);
+        return safe && n_steps > 1e8 ? *safe : fast;
+    }
+};
+
 // libstdc++ recurses for each char, a long line overflows the stack: search it in overlapping windows
 // returns the position of the match, npos if there is none
-static size_t regex_search_line(const std::string & line, const std::regex & pattern, search_stop & stop) {
+static size_t regex_search_line(const std::string & line, const search_pattern & pattern, search_stop & stop) {
     constexpr size_t n_window = 4096;
     constexpr size_t n_step   = n_window / 2;
     std::smatch match;
@@ -1586,7 +1627,7 @@ static size_t regex_search_line(const std::string & line, const std::regex & pat
         if (end < line.size()) {
             flags |= std::regex_constants::match_not_eol | std::regex_constants::match_not_eow;
         }
-        if (std::regex_search(line.begin() + pos, line.begin() + end, match, pattern, flags)) {
+        if (std::regex_search(line.begin() + pos, line.begin() + end, match, pattern.get(end - pos), flags)) {
             return match[0].first - line.begin();
         }
         if (end == line.size()) {
@@ -1677,21 +1718,11 @@ struct server_tool_grep_search : server_tool {
             pattern_src = escaped;
         }
 
-        std::regex pattern;
+        std::optional<search_pattern> pattern;
         try {
             auto flags = std::regex::ECMAScript;
             if (ignore_case) flags |= std::regex::icase;
-#ifdef __GLIBCXX__
-            // the default matcher can take exponential time, this one can not but it throws on a back-reference
-            if (!literal) {
-                try {
-                    pattern = std::regex(pattern_src, flags | std::regex_constants::__polynomial);
-                } catch (const std::regex_error &) {
-                    pattern = std::regex(pattern_src, flags);
-                }
-            } else
-#endif
-            pattern = std::regex(pattern_src, flags);
+            pattern.emplace(pattern_src, flags, literal);
         } catch (const std::regex_error & e) {
             return {{"error", std::string("invalid regex: ") + e.what()}};
         }
@@ -1749,7 +1780,7 @@ struct server_tool_grep_search : server_tool {
             }
 
             for (size_t i = 0; i < lines.size(); i++) {
-                const size_t match_pos = regex_search_line(lines[i], pattern, stop);
+                const size_t match_pos = regex_search_line(lines[i], *pattern, stop);
                 if (stop.stopped) break;
                 if (match_pos == std::string::npos) continue;
                 if (skipped < offset) {

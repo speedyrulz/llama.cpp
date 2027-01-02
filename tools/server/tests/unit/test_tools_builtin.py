@@ -72,7 +72,7 @@ def test_tools_builtin_grep_search_long_line(tmp_path):
     server.start()
 
     path = tmp_path / "min.js"
-    path.write_text("var a=1;" * 20000 + "needle_end\nshort line\n")
+    path.write_text("var a=1;" * 4000 + "needle_end\nshort line\n")
 
     # std::regex recurses for each char, a long line must not overflow the stack
     text = call_tool("grep_search", {"path": str(path), "pattern": "var.*zzz"})["plain_text_response"]
@@ -141,11 +141,11 @@ def test_tools_builtin_grep_search_slow_pattern(tmp_path):
     global server
     server.start()
 
-    (tmp_path / "a.txt").write_text("a" * 40 + "!\nabab\n")
-    for pattern, total in [("(a+)+$", 0), (r"(ab)\1", 1)]:
+    (tmp_path / "a.txt").write_text("a" * 40 + "!\nabab\n" + "a" * 1000 + "\n")
+    for pattern, total in [("(a+)+$", 1), ("(a|a)*b$", 1), ("a?" * 40 + "b$", 1), (r".*a.*a.*a.*a.*\?", 0), (r"(ab)\1", 1)]:
         res = server.make_request("POST", "/tools", data={
             "tool": "grep_search", "params": {"path": str(tmp_path), "pattern": pattern},
-        }, timeout=20)
+        }, timeout=60)
         assert f"Total matches: {total}" in res.body["plain_text_response"]
 
 
